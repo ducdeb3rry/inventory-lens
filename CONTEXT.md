@@ -53,6 +53,9 @@ A Segmentation Method that classes items by how variable their demand is.
 **VED**:
 A Segmentation Method that classes items as Vital, Essential or Desirable by how critical they are to operations.
 
+**Criticality Rule**:
+A rule, captured in the Interview, that gives a VED class to every item matching a condition (for example, "all Safety items are Vital").
+
 **FSN**:
 A Segmentation Method that classes items as Fast-, Slow- or Non-moving by how often they move.
 
@@ -62,3 +65,11 @@ A Segmentation Method that classes items as High, Medium or Low by unit price.
 **Combined Segmentation**:
 Two or more Segmentation Methods applied together so that each item gets a joint class, such as ABC-XYZ's "AX".
 _Avoid_: Matrix, cross-classification, multi-criteria segmentation
+
+**Segmentation Plan**:
+The editable record of which Segmentation Methods and Combined Segmentations to apply and with which parameters, each with the reasoning behind it. Inventory Lens proposes it from Discovery; the Analyst may change it.
+_Avoid_: Settings, configuration, preferences
+
+**Segmentation Run**:
+Applying a Segmentation Plan to the data to give each item its class. It happens only when the Analyst explicitly asks for it.
+_Avoid_: Analysis, execution, job
