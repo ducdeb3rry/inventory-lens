@@ -14,6 +14,10 @@ _Avoid_: User, customer, operator
 The whole process by which Inventory Lens comes to understand an organization's data and goals, covering Profiling, the Interview, and Confirmation.
 _Avoid_: Onboarding, assessment, intake
 
+**Workspace**:
+The folder in the Analyst's project that holds everything Discovery and Segmentation Runs produce for one organization.
+_Avoid_: Project, session, store
+
 **Data Source**:
 A file or connection the Analyst points Inventory Lens at, which holds inventory-related data such as item master data or transaction history.
 _Avoid_: Dataset, input, feed
@@ -21,6 +25,10 @@ _Avoid_: Dataset, input, feed
 **Profiling**:
 Inventory Lens inspecting Data Sources directly to infer their structure, content and quality, before asking the Analyst anything.
 _Avoid_: Scanning, data audit
+
+**Target KPI**:
+An inventory performance measure the Analyst cares about, such as turnover or fill rate, captured in the Interview to shape the Segmentation Plan. Inventory Lens does not compute it.
+_Avoid_: Metric, goal
 
 **Interview**:
 The questions Inventory Lens asks the Analyst about what Profiling cannot infer, such as business objectives, constraints and preferences.
@@ -39,6 +47,26 @@ The deliverable of Discovery: the Data Landscape, an assessment of data quality,
 _Avoid_: Assessment report, findings, summary
 
 ## Segmentation
+
+**Item**:
+A distinct stocked product, identified by its item code across all locations.
+_Avoid_: SKU, product, material, part
+
+**Stocking Point**:
+An Item held at one specific location, such as a warehouse or store.
+_Avoid_: SKU-location, item-location, node
+
+**Segmentation Level**:
+Whether a Segmentation Run classes Items or Stocking Points. It is chosen in the Segmentation Plan, with Item as the default.
+_Avoid_: Granularity, grain
+
+**Method Requirements**:
+The data a Segmentation Method needs in order to be applied, such as required fields and minimum history.
+_Avoid_: Prerequisites, preconditions
+
+**Feasibility Verdict**:
+Whether the Data Landscape meets a Segmentation Method's Method Requirements: Feasible, Feasible with Caveats, or Infeasible with a stated reason. The Analyst may override an Infeasible verdict, and the override is recorded in the Segmentation Plan.
+_Avoid_: Eligibility, readiness score
 
 **Segmentation Method**:
 A rule for sorting items into classes along one dimension. The supported methods are ABC, XYZ, VED, FSN and HML.
@@ -73,3 +101,11 @@ _Avoid_: Settings, configuration, preferences
 **Segmentation Run**:
 Applying a Segmentation Plan to the data to give each item its class. It happens only when the Analyst explicitly asks for it.
 _Avoid_: Analysis, execution, job
+
+**Class Summary**:
+Per-class counts and value shares produced by a Segmentation Run, including grids for Combined Segmentations.
+_Avoid_: Dashboard, overview
+
+**Class Policy**:
+A recommended way to manage the Items in one class, such as how often to review them and how much safety stock to hold.
+_Avoid_: Strategy, rule, playbook
