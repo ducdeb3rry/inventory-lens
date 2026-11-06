@@ -8,6 +8,10 @@ An AI consultant that works out what inventory data an organization has, what it
 The person using Inventory Lens: a supply-chain, inventory or finance practitioner who knows the business domain but is not expected to know statistics or data science.
 _Avoid_: User, customer, operator
 
+**Client**:
+The company that owns the stock a 3PL operator holds and handles on its behalf.
+_Avoid_: Owner, depositor, customer
+
 ## Discovery
 
 **Discovery**:
@@ -31,8 +35,20 @@ The list of Items with their descriptive attributes, such as code, description, 
 _Avoid_: Product master, material master, catalogue
 
 **Movement**:
-One recorded quantity of an Item entering or leaving stock on a date, such as an issue, receipt or sale.
+One recorded quantity of an Item moving on a date, with its Movement Type and, where known, the order and line it belongs to.
 _Avoid_: Transaction, event, line
+
+**Movement Type**:
+What kind of Movement it is: receipt, pick, internal move, adjustment or return. Only picks count as demand by default.
+_Avoid_: Transaction type, reason code
+
+**Hit**:
+One order line picked for an Item, regardless of quantity.
+_Avoid_: Pick, visit, line count
+
+**Handling Attribute**:
+A physical or regulatory property of an Item that limits where and how it may be stored, such as hazardous, temperature-controlled or high-security.
+_Avoid_: Criticality, storage class
 
 **Stock Snapshot**:
 The quantity of an Item on hand at a location on a given date.
@@ -77,7 +93,7 @@ _Avoid_: Assessment report, findings, summary
 ## Segmentation
 
 **Item**:
-A distinct stocked product, identified by its item code across all locations.
+A distinct stocked product, identified by its Client together with its item code, across all locations.
 _Avoid_: SKU, product, material, part
 
 **Stocking Point**:
@@ -85,7 +101,7 @@ An Item held at one specific location, such as a warehouse or store.
 _Avoid_: SKU-location, item-location, node
 
 **Segmentation Level**:
-Whether a Segmentation Run classes Items or Stocking Points. It is chosen in the Segmentation Plan, with Item as the default.
+What a Segmentation Run classes and across what scope: Items warehouse-wide, Items within each Client, or Stocking Points. It is chosen in the Segmentation Plan, with Items warehouse-wide as the default.
 _Avoid_: Granularity, grain
 
 **Method Requirements**:
@@ -101,13 +117,17 @@ A rule for sorting items into classes along one dimension. The supported methods
 _Avoid_: Technique, algorithm, model
 
 **ABC**:
-A Segmentation Method that classes items by their share of total consumption value.
+A Segmentation Method that classes items by their share of total volume on the ABC Basis.
+
+**ABC Basis**:
+The measure ABC ranks items by: units picked (the default), Hits, cube moved, or value.
+_Avoid_: ABC criterion, ranking metric
 
 **XYZ**:
 A Segmentation Method that classes items by how variable their demand is.
 
 **VED**:
-A Segmentation Method that classes items as Vital, Essential or Desirable by how critical they are to operations.
+A Segmentation Method that classes items as Vital, Essential or Desirable by how critical they are to the Client's service commitments.
 
 **Criticality Rule**:
 A rule, captured in the Interview, that gives a VED class to every item matching a condition (for example, "all Safety items are Vital").
@@ -151,7 +171,11 @@ Per-class counts and value shares produced by a Segmentation Run, including grid
 _Avoid_: Dashboard, overview
 
 **Class Policy**:
-A recommended way to manage the Items in one class, such as how often to review them and how much safety stock to hold.
+A recommended way to handle the Items in one class: their Storage Zone, cycle-count frequency, pick-face replenishment approach, and review of slow and non-moving stock.
+
+**Storage Zone**:
+A band of storage locations ranked by how fast they are to pick from: golden, standard or reserve.
+_Avoid_: Slot class, area, aisle
 _Avoid_: Strategy, rule, playbook
 
 **Policy Library**:
