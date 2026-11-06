@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "inventory-lens": {
+      "command": "uvx",
+      "args": ["--from", "${CLAUDE_PLUGIN_ROOT}", "inventory-lens-mcp"]
+    }
+  }
+}
