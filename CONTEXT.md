@@ -58,6 +58,10 @@ _Avoid_: Questionnaire, survey, chat
 One area the Interview must cover, such as objectives, operating model or criticality. Each is marked covered, inferred from data, or not applicable before Discovery is complete.
 _Avoid_: Question, section, step
 
+**Discrepancy**:
+A conflict between what Profiling measured and what the Analyst stated, for example about how much history exists. The measured value is used, and the Analyst is shown the Discrepancy and asked to check it and confirm.
+_Avoid_: Conflict, mismatch, inconsistency
+
 **Confirmation**:
 The Analyst explicitly agreeing, or correcting, what Inventory Lens has inferred about their data and situation.
 _Avoid_: Validation, approval, sign-off
@@ -118,13 +122,29 @@ A Segmentation Method that classes items as High, Medium or Low by unit price.
 Two or more Segmentation Methods applied together so that each item gets a joint class, such as ABC-XYZ's "AX".
 _Avoid_: Matrix, cross-classification, multi-criteria segmentation
 
+**Defaults**:
+The versioned, source-cited starting values Inventory Lens uses for method parameters, Method Requirements, Data Treatments and the Policy Library. Each Segmentation Plan records which version of the Defaults it was built from.
+_Avoid_: Settings, presets, config
+
+**Data Treatment**:
+A stated rule in the Segmentation Plan for handling one kind of data issue, such as returns, negative quantities, outliers or internal transfers.
+_Avoid_: Cleaning, preprocessing, fix
+
+**Lifecycle Class**:
+A class, New or Obsolete, given to Items whose history is too short or has stopped, which keeps them out of methods that would misclassify them.
+_Avoid_: Pseudo-class, exclusion, status
+
 **Segmentation Plan**:
 The editable record of which Segmentation Methods and Combined Segmentations to apply and with which parameters, each with the reasoning behind it. Inventory Lens proposes it from Discovery; the Analyst may change it.
 _Avoid_: Settings, configuration, preferences
 
 **Segmentation Run**:
-Applying a Segmentation Plan to the data to give each item its class. It happens only when the Analyst explicitly asks for it.
+Applying a Segmentation Plan to the data to give each item its class. It happens only when the Analyst explicitly asks for it. Every Segmentation Run is kept, together with the plan it used and a fingerprint of the Data Sources.
 _Avoid_: Analysis, execution, job
+
+**Stale Plan**:
+A Segmentation Plan whose Data Sources have changed since it was proposed, so it needs Profiling again before the next Segmentation Run.
+_Avoid_: Outdated plan, invalid plan
 
 **Class Summary**:
 Per-class counts and value shares produced by a Segmentation Run, including grids for Combined Segmentations.
