@@ -8,14 +8,15 @@ from pathlib import Path
 import pytest
 from mcp import Client, StdioServerParameters
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.packaging]
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.skipif(shutil.which("uvx") is None, reason="uvx is how the plugin launches the engine")
 async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools() -> None:
-    config = json.loads((PLUGIN_ROOT / ".mcp.json").read_text())["mcpServers"]["inventory-lens"]
+    assert shutil.which("uvx"), "uvx is how the plugin launches the engine"
+    manifest = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())
+    config = manifest["mcpServers"]["inventory-lens"]
     args = [arg.replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN_ROOT)) for arg in config["args"]]
     server = StdioServerParameters(command=config["command"], args=args, env=dict(os.environ))
 

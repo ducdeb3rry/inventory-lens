@@ -11,7 +11,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from inventory_lens import data_sources, profiler
 from inventory_lens.errors import EngineError
-from inventory_lens.workspace import NOTICE, Workspace
+from inventory_lens.notice import NOTICE
+from inventory_lens.workspace import Workspace
 
 
 ToolFn = Callable[..., dict[str, Any]]
@@ -26,17 +27,17 @@ def create_server() -> MCPServer:
 
         @functools.wraps(fn)
         def wrapper(**arguments: Any) -> dict[str, Any]:
-            sent = {key: value for key, value in arguments.items() if value is not None}
+            given = {key: value for key, value in arguments.items() if value is not None}
             try:
                 response = fn(**arguments)
             except EngineError as error:
-                _log(fn.__name__, sent, str(error), is_error=True)
+                _log(fn.__name__, given, str(error), is_error=True)
                 raise ToolError(str(error)) from error
             except Exception:
                 # The host shows the LLM only a generic failure for unexpected errors.
-                _log(fn.__name__, sent, f"Error executing tool {fn.__name__}", is_error=True)
+                _log(fn.__name__, given, f"Error executing tool {fn.__name__}", is_error=True)
                 raise
-            _log(fn.__name__, sent, response, is_error=False)
+            _log(fn.__name__, given, response, is_error=False)
             return response
 
         server.tool()(wrapper)

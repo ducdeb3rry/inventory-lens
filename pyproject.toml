@@ -30,8 +30,9 @@ packages = ["src/inventory_lens"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["packaging: launches the engine the way the plugin does (stdio via uvx); not part of Seam 1"]
 
 [tool.mypy]
 strict = true
-mypy_path = "src"
-packages = ["inventory_lens"]
+mypy_path = "src:tests"
+files = ["src", "tests"]

@@ -46,10 +46,11 @@ Every tool result the engine returns is appended to `llm_log.jsonl` in the Works
 ```bash
 uv sync
 uv run mypy
-uv run pytest
+uv run pytest -m "not packaging"   # Seam 1
+uv run pytest -m packaging         # the plugin launches the engine through uvx
 ```
 
-Tests drive the engine's MCP tools through an in-process MCP client and assert only on tool results and Workspace files (Seam 1). Shared fixtures are Synthetic Organizations, generated deterministically from a seed in `tests/synthetic/`.
+Tests drive the engine's MCP tools through an in-process MCP client and assert only on tool results and Workspace files (Seam 1). They run against Synthetic Organizations, generated deterministically from a seed in `tests/synthetic/`.
 
 Vocabulary is defined in [CONTEXT.md](CONTEXT.md) and decisions in [docs/adr/](docs/adr/).
 

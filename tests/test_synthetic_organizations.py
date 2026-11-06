@@ -24,7 +24,7 @@ def test_the_generator_is_deterministic_for_a_seed(tmp_path: Path) -> None:
 async def test_the_clean_baseline_3pl_profiles_as_specified(
     engine: Engine, tmp_path: Path
 ) -> None:
-    # Spec of the clean baseline 3PL: 3 Clients x 40 Items, 5,400 picks and 600 receipts
+    # Spec of the clean baseline 3PL: 3 Clients x 40 Items, 5,400 Hits and 600 receipts
     # over calendar 2025, nothing missing.
     organization = generate("clean-baseline-3pl", tmp_path / "data", seed=1)
     workspace = str(tmp_path / "inventory-lens")

@@ -15,27 +15,24 @@ from mcp import Client
 from inventory_lens.server import create_server
 
 
+def _text(result: Any) -> str:
+    return " ".join(getattr(block, "text", "") for block in result.content)
+
+
 class Engine:
     def __init__(self, client: Client) -> None:
         self._client = client
 
     async def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
         result = await self._client.call_tool(tool, arguments)
-        text = " ".join(getattr(block, "text", "") for block in result.content)
-        assert not result.is_error, f"{tool} failed: {text}"
+        assert not result.is_error, f"{tool} failed: {_text(result)}"
         assert result.structured_content is not None
         return dict(result.structured_content)
 
     async def call_error(self, tool: str, **arguments: Any) -> str:
         result = await self._client.call_tool(tool, arguments)
         assert result.is_error, f"{tool} unexpectedly succeeded: {result.structured_content}"
-        return " ".join(getattr(block, "text", "") for block in result.content)
-
-    async def tool_names(self) -> list[str]:
-        listed = await self._client.list_tools()
-        tools = listed if isinstance(listed, list) else listed.tools
-        return sorted(tool.name for tool in tools)
-
+        return _text(result)
 
 @pytest.fixture
 def anyio_backend() -> str:

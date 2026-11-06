@@ -13,17 +13,6 @@ from inventory_lens.errors import EngineError
 
 FORMAT_VERSION = 1
 
-NOTICE = (
-    "Inventory Lens runs its calculations locally, but every tool result it returns is "
-    "sent to the LLM that your host (Claude Code) uses. That includes Data Source file "
-    "names, column names, inferred types, row counts, date ranges and missing-value rates, "
-    "and in later steps item codes, Client names, descriptions and class results. Raw "
-    "files are never uploaded as a whole. Every tool result is also appended to "
-    "llm_log.jsonl in this Workspace, so you can review exactly what was sent to the LLM. "
-    "Acknowledge this notice before any Data Source is profiled."
-)
-
-
 class WorkspaceError(EngineError):
     """A request the Workspace cannot satisfy, phrased for the Analyst."""
 
@@ -37,10 +26,18 @@ class Workspace:
         self.root = root
 
     @classmethod
+    def _at(cls, path: str) -> Workspace:
+        return cls(Path(path).expanduser().resolve())
+
+    @property
+    def _is_open(self) -> bool:
+        return self._state_file.exists()
+
+    @classmethod
     def open(cls, path: str) -> tuple[Workspace, bool]:
         """Open the Workspace at `path`, creating its layout if it does not exist yet."""
-        workspace = cls(Path(path).expanduser().resolve())
-        created = not workspace._state_file.exists()
+        workspace = cls._at(path)
+        created = not workspace._is_open
         if created:
             workspace.root.mkdir(parents=True, exist_ok=True)
             workspace._write_yaml(
@@ -53,16 +50,16 @@ class Workspace:
     @classmethod
     def find(cls, path: str) -> Workspace | None:
         """The Workspace at `path` if it has been opened, else None."""
-        workspace = cls(Path(path).expanduser().resolve())
-        return workspace if workspace._state_file.exists() else None
+        workspace = cls._at(path)
+        return workspace if workspace._is_open else None
 
     @classmethod
     def existing(cls, path: str) -> Workspace:
         """The Workspace at `path`, which must already have been opened."""
-        workspace = cls(Path(path).expanduser().resolve())
-        if not workspace._state_file.exists():
+        workspace = cls.find(path)
+        if workspace is None:
             raise WorkspaceError(
-                f"No Workspace at {workspace.root}. Call open_workspace first."
+                f"No Workspace at {cls._at(path).root}. Call open_workspace first."
             )
         return workspace
 

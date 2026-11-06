@@ -35,7 +35,7 @@ def generate(name: str, directory: Path, *, seed: int) -> SyntheticOrganization:
 
 CLIENTS = {"ACME": "ACM", "BOREAL": "BOR", "CASCADE": "CAS"}
 ITEMS_PER_CLIENT = 40
-PICK_LINES = 5400
+HITS = 5400  # order lines picked
 RECEIPTS = 600
 FIRST_DAY, LAST_DAY = date(2025, 1, 1), date(2025, 12, 31)
 
@@ -43,52 +43,54 @@ _CATEGORIES = ["Apparel", "Electronics", "Home", "Personal Care", "Grocery", "To
 _ADJECTIVES = ["Compact", "Deluxe", "Classic", "Organic", "Portable", "Heavy-duty", "Mini"]
 _NOUNS = ["Kettle", "Jacket", "Charger", "Shampoo", "Blender", "Notebook", "Lamp", "Puzzle"]
 
+# movement_date, client, item_code, movement_type, quantity, order_ref, order_line
+_Movement = tuple[date, str, str, str, int, str, int]
+
 
 def _clean_baseline_3pl(directory: Path, rng: random.Random) -> SyntheticOrganization:
-    items: list[tuple[str, str]] = []
-    popularity: dict[tuple[str, str], float] = {}
-    item_rows = []
+    items_by_client: dict[str, list[str]] = {}
+    popularity: dict[str, float] = {}
+    item_rows: list[list[object]] = []
     for client, prefix in CLIENTS.items():
-        for number in range(1, ITEMS_PER_CLIENT + 1):
-            item = (client, f"{prefix}-{number:04d}")
-            items.append(item)
-            popularity[item] = rng.paretovariate(1.2)  # a few Items dominate picks
+        codes = [f"{prefix}-{number:04d}" for number in range(1, ITEMS_PER_CLIENT + 1)]
+        items_by_client[client] = codes
+        for code in codes:
+            popularity[code] = rng.paretovariate(1.2)  # a few Items dominate the Hits
             item_rows.append([
                 client,
-                item[1],
+                code,
                 f"{rng.choice(_ADJECTIVES)} {rng.choice(_NOUNS)}",
                 rng.choice(_CATEGORIES),
                 f"{rng.uniform(0.5, 250):.2f}",
             ])
 
     days = (LAST_DAY - FIRST_DAY).days
-    movements: list[list[object]] = []
-    order_number = 0
-    while len([row for row in movements if row[3] == "PICK"]) < PICK_LINES:
+    movements: list[_Movement] = []
+    hits = order_number = 0
+    while hits < HITS:
         order_number += 1
         client = rng.choice(list(CLIENTS))
         # The first two orders pin the history to the full calendar year.
         offset = {1: 0, 2: days}.get(order_number, rng.randint(0, days))
         day = FIRST_DAY + timedelta(days=offset)
-        client_items = [item for item in items if item[0] == client]
-        weights = [popularity[item] for item in client_items]
-        remaining = PICK_LINES - sum(1 for row in movements if row[3] == "PICK")
-        lines = min(rng.randint(1, 4), remaining)
-        chosen: list[tuple[str, str]] = []
+        codes = items_by_client[client]
+        weights = [popularity[code] for code in codes]
+        lines = min(rng.randint(1, 4), HITS - hits)
+        chosen: list[str] = []
         while len(chosen) < lines:
-            candidate = rng.choices(client_items, weights)[0]
+            candidate = rng.choices(codes, weights)[0]
             if candidate not in chosen:
                 chosen.append(candidate)
-        for line, (_, code) in enumerate(chosen, start=1):
+        for line, code in enumerate(chosen, start=1):
             movements.append(
-                [day, client, code, "PICK", rng.randint(1, 24), f"SO-{order_number:06d}", line]
+                (day, client, code, "PICK", rng.randint(1, 24), f"SO-{order_number:06d}", line)
             )
+        hits += lines
+    all_items = [(client, code) for client, codes in items_by_client.items() for code in codes]
     for number in range(1, RECEIPTS + 1):
-        client, code = rng.choice(items)
+        client, code = rng.choice(all_items)
         day = FIRST_DAY + timedelta(days=rng.randint(0, days))
-        movements.append(
-            [day, client, code, "RCV", rng.randint(2, 40) * 12, f"PO-{number:06d}", 1]
-        )
+        movements.append((day, client, code, "RCV", rng.randint(2, 40) * 12, f"PO-{number:06d}", 1))
     movements.sort(key=lambda row: (row[0], row[1], row[5], row[6]))
 
     item_master = directory / "item_master.csv"
@@ -98,14 +100,14 @@ def _clean_baseline_3pl(directory: Path, rng: random.Random) -> SyntheticOrganiz
         movement_file,
         ["movement_date", "client", "item_code", "movement_type", "quantity", "order_ref",
          "order_line"],
-        [[row[0].isoformat(), *row[1:]] for row in movements],  # type: ignore[attr-defined]
+        [[row[0].isoformat(), *row[1:]] for row in movements],
     )
     return SyntheticOrganization(
         name="clean-baseline-3pl",
         description=(
             "A tidy 3PL export: 3 Clients with separate item code spaces, 40 Items each, "
-            "5,400 pick lines and 600 receipts over calendar 2025, with order references "
-            "and unit costs and no missing values."
+            "5,400 Hits and 600 receipts over calendar 2025, with order references and "
+            "unit costs and no missing values."
         ),
         data_sources={"item_master": item_master, "movements": movement_file},
     )

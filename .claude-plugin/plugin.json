@@ -7,5 +7,22 @@
   },
   "repository": "https://github.com/ducdeb3rry/inventory-lens",
   "license": "MIT",
-  "keywords": ["inventory", "segmentation", "3pl", "warehouse", "abc-analysis", "mcp"]
+  "keywords": [
+    "inventory",
+    "segmentation",
+    "3pl",
+    "warehouse",
+    "abc-analysis",
+    "mcp"
+  ],
+  "mcpServers": {
+    "inventory-lens": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "inventory-lens-mcp"
+      ]
+    }
+  }
 }
