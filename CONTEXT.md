@@ -22,6 +22,26 @@ _Avoid_: Project, session, store
 A file or connection the Analyst points Inventory Lens at, which holds inventory-related data such as item master data or transaction history.
 _Avoid_: Dataset, input, feed
 
+**Canonical Model**:
+The fixed shape every Data Source is mapped into: an Item Master, Movements, and optional Stock Snapshots and Locations.
+_Avoid_: Schema, data model, standard format
+
+**Item Master**:
+The list of Items with their descriptive attributes, such as code, description, category and unit cost.
+_Avoid_: Product master, material master, catalogue
+
+**Movement**:
+One recorded quantity of an Item entering or leaving stock on a date, such as an issue, receipt or sale.
+_Avoid_: Transaction, event, line
+
+**Stock Snapshot**:
+The quantity of an Item on hand at a location on a given date.
+_Avoid_: Inventory level, balance, on-hand report
+
+**Field Mapping**:
+Which column of which Data Source supplies each field of the Canonical Model. Inventory Lens proposes it and the Analyst confirms it.
+_Avoid_: Column mapping, schema mapping
+
 **Profiling**:
 Inventory Lens inspecting Data Sources directly to infer their structure, content and quality, before asking the Analyst anything.
 _Avoid_: Scanning, data audit
@@ -33,6 +53,10 @@ _Avoid_: Metric, goal
 **Interview**:
 The questions Inventory Lens asks the Analyst about what Profiling cannot infer, such as business objectives, constraints and preferences.
 _Avoid_: Questionnaire, survey, chat
+
+**Interview Topic**:
+One area the Interview must cover, such as objectives, operating model or criticality. Each is marked covered, inferred from data, or not applicable before Discovery is complete.
+_Avoid_: Question, section, step
 
 **Confirmation**:
 The Analyst explicitly agreeing, or correcting, what Inventory Lens has inferred about their data and situation.
@@ -109,3 +133,21 @@ _Avoid_: Dashboard, overview
 **Class Policy**:
 A recommended way to manage the Items in one class, such as how often to review them and how much safety stock to hold.
 _Avoid_: Strategy, rule, playbook
+
+**Policy Library**:
+The curated default Class Policies that Inventory Lens ships with, one per class or Combined Segmentation cell.
+_Avoid_: Playbook, rulebook
+
+**Advice**:
+Context-specific guidance the LLM adds to a Class Policy, always labelled as Advice and never containing policy numbers.
+_Avoid_: Insight, recommendation, tip
+
+## Quality
+
+**Synthetic Organization**:
+A generated set of Data Sources with known characteristics, plus the Feasibility Verdicts and Segmentation Plan expected for it.
+_Avoid_: Fixture, test dataset, sample data
+
+**Persona Sheet**:
+A description of a simulated Analyst and their organization, used to answer Interview questions consistently during evaluation.
+_Avoid_: Script, character, user profile
