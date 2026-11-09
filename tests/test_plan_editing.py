@@ -313,14 +313,17 @@ async def test_a_plan_edited_by_hand_runs_with_its_values(engine: Engine, tmp_pa
 
     workspace = await _hand_edited(engine, tmp_path, edit)
 
+    unconfirmed = await engine.call_error("run_segmentation", workspace=workspace)
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
     run = await engine.call("run_segmentation", workspace=workspace)
 
+    assert "changed since the Analyst confirmed it" in unconfirmed
     # As worked by hand in the first test: Cut-offs of 70% and 90%.
     classes = run["class_summary"]["ABC"]["classes"]
     assert [(c["class"], c["items"]) for c in classes] == [("A", 1), ("B", 2), ("C", 5)]
 
 
-def _set(path: list[str], value: Any) -> Any:
+def _set(path: list[Any], value: Any) -> Any:
     def edit(plan: dict[str, Any]) -> None:
         target = plan
         for key in path[:-1]:
@@ -329,7 +332,7 @@ def _set(path: list[str], value: Any) -> Any:
     return edit
 
 
-def _delete(path: list[str]) -> Any:
+def _delete(path: list[Any]) -> Any:
     def edit(plan: dict[str, Any]) -> None:
         target = plan
         for key in path[:-1]:
@@ -364,6 +367,20 @@ ABC_PARAMETERS = ["methods", "ABC", "parameters"]
      "`status` must be draft or confirmed"),
     (_delete(["choices"]),
      "The plan has no `choices`"),
+    (_set(["methods", "ABC", "verdict"], ["infeasible"]),
+     "ABC `verdict` must be one of"),
+    (_set([2024], "x"),
+     "The plan has 2024, which a plan does not take"),
+    (_set([*ABC_PARAMETERS, "abc.cut_offs", "value"], {"A": 80, "B": 95, 3: 1}),
+     "needs a Cut-off for A and for B"),
+    (_set([*ABC_PARAMETERS, "abc.cut_offs", "value"], {"A": float("nan"), "B": 95}),
+     "A (nan) must be a percentage"),
+    (_set(["data_sources"], ["moves"]),
+     "`data_sources` must give each Data Source's fingerprint"),
+    (_set(["field_mapping"], 3),
+     "`field_mapping` must be the digest of the confirmed Field Mapping"),
+    (_set(["methods", "ABC", "override"], {"reason": OVERRIDE}),
+     "ABC `override` needs the Analyst's `reason` and the `verdict_reason` it overrides"),
 ])
 async def test_a_plan_edited_by_hand_is_refused_before_a_run_naming_the_problem(
     engine: Engine, tmp_path: Path, edit: Any, problem: str
@@ -377,26 +394,69 @@ async def test_a_plan_edited_by_hand_is_refused_before_a_run_naming_the_problem(
     assert not (Path(workspace) / "runs").exists()
 
 
+def _infeasible_reason(workspace: str) -> str:
+    """Why ABC was Infeasible when the plan was drafted, as feasibility.yaml records it."""
+    (abc,) = _yaml(Path(workspace) / "feasibility.yaml")["verdicts"]
+    return str(abc["reason"])
+
+
 async def test_a_plan_edited_by_hand_to_include_an_infeasible_method_needs_an_override(
     engine: Engine, tmp_path: Path
 ) -> None:
     def include(plan: dict[str, Any]) -> None:
         plan["methods"]["ABC"]["included"] = True
 
-    def override(plan: dict[str, Any]) -> None:
-        plan["methods"]["ABC"].update(
-            included=True, override={"reason": OVERRIDE, "verdict_reason": "Negative picks."},
-        )
-
-    without = await _hand_edited(engine, tmp_path / "without", include, NEGATIVE_PICKS)
-    with_override = await _hand_edited(engine, tmp_path / "with", override, NEGATIVE_PICKS)
+    without = await _hand_edited(engine, tmp_path, include, NEGATIVE_PICKS)
 
     error = await engine.call_error("run_segmentation", workspace=without)
-    run = await engine.call("run_segmentation", workspace=with_override)
 
     assert "ABC is included although it is Infeasible" in error
     assert "`override`" in error
+
+
+async def test_an_override_written_by_hand_runs_only_if_it_overrides_the_current_reason(
+    engine: Engine, tmp_path: Path
+) -> None:
+    def override(verdict_reason: str | None) -> Any:
+        def edit(plan: dict[str, Any]) -> None:
+            reason = verdict_reason or _infeasible_reason(str(tmp_path / "current" / "inventory-lens"))
+            plan["methods"]["ABC"].update(
+                included=True, override={"reason": OVERRIDE, "verdict_reason": reason},
+            )
+        return edit
+
+    stale = await _hand_edited(engine, tmp_path / "stale", override("Negative picks."), NEGATIVE_PICKS)
+    current = await _hand_edited(engine, tmp_path / "current", override(None), NEGATIVE_PICKS)
+    for workspace in (stale, current):
+        await engine.call("confirm_segmentation_plan", workspace=workspace)
+
+    error = await engine.call_error("run_segmentation", workspace=stale)
+    run = await engine.call("run_segmentation", workspace=current)
+
+    assert "The override recorded was of: Negative picks." in error
+    assert "negative quantities" in error
     assert run["class_summary"]["ABC"]["override"]["reason"] == OVERRIDE
+    assert _yaml(Path(current) / "runs" / run["run"] / "run.yaml")["overrides"] == {"ABC": OVERRIDE}
+
+
+async def test_an_override_of_a_verdict_that_no_longer_holds_is_not_shown_in_the_run(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # ABC is Feasible for HAND_MOVEMENTS whatever the plan file says.
+    def stale(plan: dict[str, Any]) -> None:
+        plan["methods"]["ABC"].update(
+            verdict="infeasible", override={"reason": OVERRIDE, "verdict_reason": "Old."},
+        )
+
+    workspace = await _hand_edited(engine, tmp_path, stale)
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+
+    run = await engine.call("run_segmentation", workspace=workspace)
+
+    summary = run["class_summary"]["ABC"]
+    assert summary["verdict"] == "feasible"
+    assert "override" not in summary
+    assert _yaml(Path(workspace) / "runs" / run["run"] / "run.yaml")["overrides"] == {}
 
 
 async def test_a_plan_edited_by_hand_to_say_an_infeasible_method_is_feasible_still_needs_an_override(
@@ -406,6 +466,7 @@ async def test_a_plan_edited_by_hand_to_say_an_infeasible_method_is_feasible_sti
         plan["methods"]["ABC"].update(included=True, verdict="feasible")
 
     workspace = await _hand_edited(engine, tmp_path, feasible, NEGATIVE_PICKS)
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
 
     error = await engine.call_error("run_segmentation", workspace=workspace)
 

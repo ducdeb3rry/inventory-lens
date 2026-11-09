@@ -389,14 +389,18 @@ def create_server() -> MCPServer:
         plans.validate(opened.plan())
         _require_current(opened, opened.plan())
         _completed_discovery(opened)
-        return opened.confirm_plan()
+        return opened.confirm_plan(plans.digest(opened.plan()))
 
     @tool
     def run_segmentation(workspace: str) -> dict[str, Any]:
         """Perform a Segmentation Run with the confirmed Segmentation Plan. Call this ONLY
         when the Analyst explicitly asks for a Segmentation Run. Refused unless Discovery is
-        complete. Writes the Item classes (CSV and Excel), the Class Summary and a frozen
-        copy of the plan to a new folder under runs/, and returns the Class Summary."""
+        complete, if the plan file does not pass its checks (each problem is named), or if
+        it was edited since the Analyst confirmed it. An Infeasible method runs only under
+        the Analyst's override of the reason it is Infeasible now. Writes the Item classes
+        (CSV and Excel), the Class Summary (with each method's verdict and any override
+        applied) and a frozen copy of the plan to a new folder under runs/, and returns the
+        Class Summary."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         plan = opened.plan()
@@ -406,11 +410,17 @@ def create_server() -> MCPServer:
                 "The Segmentation Plan is still a draft. Show it to the Analyst and confirm "
                 "it with confirm_segmentation_plan before any Segmentation Run."
             )
+        if opened.confirmed_plan_digest != plans.digest(plan):
+            raise EngineError(
+                "segmentation_plan.yaml changed since the Analyst confirmed it. Show them the "
+                "plan as it is now and confirm it again with confirm_segmentation_plan before "
+                "any Segmentation Run."
+            )
         confirmed = _require_current(opened, plan)
         _completed_discovery(opened)
         result = segmentation.run(confirmed, plan, defaults.load())
         run_id = opened.record_run(
-            plan, result.header, result.rows, result.class_summary, plans.overrides(plan)
+            plan, result.header, result.rows, result.class_summary, result.overrides
         )
         return {
             "run": run_id,

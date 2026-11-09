@@ -218,11 +218,21 @@ class Workspace:
             )
         return plan
 
-    def confirm_plan(self) -> dict[str, Any]:
+    def confirm_plan(self, digest: str) -> dict[str, Any]:
+        """Mark the plan confirmed, remembering the `digest` of what the Analyst confirmed
+        so that an edit to the file afterwards can be told apart."""
         plan = self.plan()
         plan["status"] = "confirmed"
         plan["confirmed_at"] = now()
+        state = self._read_yaml(self._state_file)
+        state["segmentation_plan"] = {"confirmed_digest": digest}
+        self._write_yaml(self._state_file, state)
         return self.record_plan(plan)
+
+    @property
+    def confirmed_plan_digest(self) -> str | None:
+        confirmed = self._read_yaml(self._state_file).get("segmentation_plan", {})
+        return confirmed.get("confirmed_digest") if isinstance(confirmed, dict) else None
 
     def record_run(
         self,

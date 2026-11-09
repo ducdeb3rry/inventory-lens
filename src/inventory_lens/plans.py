@@ -4,8 +4,10 @@ the Feasibility Verdicts. Each choice records its value, its reasoning and its s
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TypeGuard
 
 from inventory_lens.canonical_model import MOVEMENT_TYPES
 from inventory_lens.defaults import Defaults
@@ -83,11 +85,11 @@ def _left_out(name: str, verdict: dict[str, Any]) -> str:
 VERDICTS = {FEASIBLE: "Feasible", WITH_CAVEATS: "Feasible with Caveats", INFEASIBLE: "Infeasible"}
 
 # Gives each method's Feasibility Verdict under a plan.
-Check = Callable[[dict[str, Any]], dict[str, dict[str, Any]]]
+VerdictCheck = Callable[[dict[str, Any]], dict[str, dict[str, Any]]]
 
 
 def update(
-    plan: dict[str, Any], changes: dict[str, Any], at: str, check: Check
+    plan: dict[str, Any], changes: dict[str, Any], at: str, check: VerdictCheck
 ) -> dict[str, Any]:
     """`plan` with the Analyst's `changes` applied, back to a draft for them to confirm.
     Every method's Feasibility Verdict is checked again with the changed plan by `check`,
@@ -96,10 +98,10 @@ def update(
     cannot be used, or includes an Infeasible method without an override."""
     updated = copy.deepcopy(plan)
     problems = []
-    unknown = sorted(set(changes) - {"choices", "methods"})
+    unknown = set(changes) - {"choices", "methods"}
     if unknown:
         problems.append(
-            f"Changes may only name `choices` and `methods`, not {', '.join(unknown)}."
+            f"Changes may only name `choices` and `methods`, not {_names(unknown)}."
         )
     for key, change in _mapping(changes, "choices", problems).items():
         if key not in CHOICES:
@@ -138,11 +140,11 @@ def _change_method(
     if not isinstance(changes, dict):
         problems.append(f"The changes to {method.name} must be a mapping.")
         return {}
-    unknown = sorted(set(changes) - {"parameters", *INCLUSION})
+    unknown = set(changes) - {"parameters", *INCLUSION}
     if unknown:
         problems.append(
             f"The changes to {method.name} may only name `parameters`, "
-            f"{', '.join(f'`{key}`' for key in INCLUSION)}; not {', '.join(unknown)}."
+            f"{', '.join(f'`{key}`' for key in INCLUSION)}; not {_names(unknown)}."
         )
     for key, change in _mapping(changes, "parameters", problems).items():
         if key not in method.parameters:
@@ -159,9 +161,7 @@ def _change_method(
     if "included" in inclusion and not isinstance(inclusion["included"], bool):
         problems.append(f"{method.name} `included` must be true or false.")
     for key in ("override", "reasoning"):
-        if key in inclusion and (
-            not isinstance(inclusion[key], str) or not inclusion[key].strip()
-        ):
+        if key in inclusion and not _is_text(inclusion[key]):
             problems.append(f"{method.name} `{key}` must give the Analyst's reason, in English.")
     left_out = inclusion.get("included") is False
     if left_out and "override" in inclusion:
@@ -220,37 +220,52 @@ def _settle(
         if (previous == INFEASIBLE) != infeasible:
             entry["reasoning"] = _left_out(name, verdict)
         return
-    if infeasible:
-        if override is None:
-            problems.append(
-                f"{name} is Infeasible with this plan: {verdict['reason']} Including it "
-                "needs an `override` with the Analyst's reason."
-            )
-            return
-        if override["verdict_reason"] != verdict["reason"]:
-            problems.append(
-                f"{name} is now Infeasible for another reason: {verdict['reason']} The "
-                f"override recorded was of: {override['verdict_reason']} Give a new "
-                "`override` with the Analyst's reason, or leave it out."
-            )
-            return
+    problem = override_problem(name, verdict, override, "this plan")
+    if problem:
+        problems.append(problem)
+        return
     entry["reasoning"] = _reasoning(name, verdict, override)
+
+
+def override_problem(
+    name: str, verdict: dict[str, Any], override: dict[str, Any] | None, under: str
+) -> str | None:
+    """Why included method `name` cannot be applied with its `verdict` under `under` (the
+    plan being changed or run), or None. An Infeasible method needs the Analyst's
+    override of the reason it is Infeasible now: an override of another reason, from
+    before the data or the plan changed, does not hold."""
+    if verdict["verdict"] != INFEASIBLE:
+        return None
+    if override is None:
+        return (
+            f"{name} is Infeasible with {under}: {verdict['reason']} Including it needs an "
+            "`override` with the Analyst's reason, recorded with update_segmentation_plan."
+        )
+    if override["verdict_reason"] != verdict["reason"]:
+        return (
+            f"{name} is Infeasible with {under}: {verdict['reason']} The override recorded "
+            f"was of: {override['verdict_reason']} Record a new `override` with the "
+            "Analyst's reason with update_segmentation_plan, or leave it out."
+        )
+    return None
 
 
 def _change_choice(
     choices: dict[str, Any], key: str, accepts: Accepts, change: Any, at: str, what: str,
     problems: list[str],
 ) -> None:
+    """Set entry `key` of `choices` to the Analyst's `change`: a usable `value` with
+    their `reasoning`, recorded with source "Analyst"."""
     if not isinstance(change, dict) or "value" not in change:
         problems.append(f"{what} needs a `value` and the Analyst's `reasoning`.")
         return
     reasoning = change.get("reasoning")
-    if not isinstance(reasoning, str) or not reasoning.strip():
+    if not _is_text(reasoning):
         problems.append(f"{what} needs the Analyst's reasoning for the change, in English.")
         return
-    unknown = sorted(set(change) - {"value", "reasoning"})
+    unknown = set(change) - {"value", "reasoning"}
     if unknown:
-        problems.append(f"{what} takes only `value` and `reasoning`, not {', '.join(unknown)}.")
+        problems.append(f"{what} takes only `value` and `reasoning`, not {_names(unknown)}.")
         return
     problem = accepts(change["value"])
     if problem:
@@ -265,6 +280,7 @@ def _change_choice(
 
 
 def _mapping(data: dict[str, Any], key: str, problems: list[str]) -> dict[str, Any]:
+    """`data[key]`, which must be a mapping, or nothing if it is missing."""
     value = data.get(key, {})
     if isinstance(value, dict):
         return value
@@ -273,6 +289,7 @@ def _mapping(data: dict[str, Any], key: str, problems: list[str]) -> dict[str, A
 
 
 def _movement_types(value: Any) -> str | None:
+    """Demand is a list of distinct Movement Types."""
     if not isinstance(value, list) or not value:
         return "needs at least one Movement Type, such as [pick]."
     for type_ in value:
@@ -293,14 +310,19 @@ CHOICES: dict[str, Accepts] = {
 }
 
 
-def overrides(plan: dict[str, Any]) -> dict[str, str]:
-    """The Analyst's reason for each included method whose Infeasible verdict they
-    overrode."""
-    return {
-        name: entry["override"]["reason"]
-        for name, entry in plan["methods"].items()
-        if entry["included"] and entry.get("override") is not None
-    }
+def parameters(plan: dict[str, Any], name: str) -> dict[str, Any]:
+    """The values `plan` gives method `name`, with the plan's demand Movement Types."""
+    values = {key: entry["value"] for key, entry in plan["methods"][name]["parameters"].items()}
+    values["demand.movement_types"] = list(plan["choices"]["demand.movement_types"]["value"])
+    return values
+
+
+def digest(plan: dict[str, Any]) -> str:
+    """Identifies what the plan says, whether or not it is confirmed, so that a plan
+    edited after its Confirmation can be told apart."""
+    content = {key: value for key, value in plan.items() if key not in ("status", "confirmed_at")}
+    encoded = json.dumps(content, sort_keys=True, default=str).encode("utf-8")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def validate(plan: dict[str, Any]) -> None:
@@ -310,9 +332,19 @@ def validate(plan: dict[str, Any]) -> None:
     problems: list[str] = []
     missing = [key for key in PLAN_KEYS if key not in plan]
     problems += [f"The plan has no `{key}`." for key in missing]
-    unknown = sorted(set(plan) - set(PLAN_KEYS) - {"confirmed_at"})
+    unknown = set(plan) - set(PLAN_KEYS) - {"confirmed_at"}
     if unknown:
-        problems.append(f"The plan has {', '.join(unknown)}, which a plan does not take.")
+        problems.append(f"The plan has {_names(unknown)}, which a plan does not take.")
+    sources = plan.get("data_sources", {})
+    if not isinstance(sources, dict) or not all(
+        isinstance(name, str) and isinstance(fingerprint, str)
+        for name, fingerprint in sources.items()
+    ):
+        problems.append("`data_sources` must give each Data Source's fingerprint.")
+    if not _is_text(plan.get("field_mapping", "-")):
+        problems.append("`field_mapping` must be the digest of the confirmed Field Mapping.")
+    if not _is_text(plan.get("defaults_version", "-")):
+        problems.append("`defaults_version` must name the version of the Defaults.")
     if plan.get("format_version", FORMAT_VERSION) != FORMAT_VERSION:
         problems.append(f"`format_version` must be {FORMAT_VERSION}.")
     if plan.get("status", "draft") not in ("draft", "confirmed"):
@@ -344,17 +376,19 @@ METHOD_KEYS = ("included", "verdict", "reasoning", "parameters")
 
 
 def _check_method(method: Method, entry: Any, problems: list[str]) -> None:
+    """Check one method's plan entry: its fields, its parameters, and that it is included
+    while Infeasible only with an override."""
     name = method.name
     if not isinstance(entry, dict):
         problems.append(f"{name} must be a mapping.")
         return
     problems += [f"{name} has no `{key}`." for key in METHOD_KEYS if key not in entry]
-    unknown = sorted(set(entry) - {*METHOD_KEYS, "override"})
+    unknown = set(entry) - {*METHOD_KEYS, "override"}
     if unknown:
-        problems.append(f"{name} has {', '.join(unknown)}, which a method does not take.")
+        problems.append(f"{name} has {_names(unknown)}, which a method does not take.")
     if "included" in entry and not isinstance(entry["included"], bool):
         problems.append(f"{name} `included` must be true or false.")
-    if "verdict" in entry and entry["verdict"] not in VERDICTS:
+    if "verdict" in entry and not (isinstance(entry["verdict"], str) and entry["verdict"] in VERDICTS):
         problems.append(f"{name} `verdict` must be one of {', '.join(VERDICTS)}.")
     if "reasoning" in entry and not _is_text(entry["reasoning"]):
         problems.append(f"{name} needs its reasoning.")
@@ -363,8 +397,14 @@ def _check_method(method: Method, entry: Any, problems: list[str]) -> None:
         "parameter", problems,
     )
     override = entry.get("override")
-    if override is not None and not (isinstance(override, dict) and _is_text(override.get("reason"))):
-        problems.append(f"{name} `override` needs the Analyst's `reason`.")
+    if override is not None and not (
+        isinstance(override, dict)
+        and _is_text(override.get("reason")) and _is_text(override.get("verdict_reason"))
+    ):
+        problems.append(
+            f"{name} `override` needs the Analyst's `reason` and the `verdict_reason` it "
+            "overrides, as the Feasibility Verdict gave it."
+        )
     if entry.get("included") is True and entry.get("verdict") == INFEASIBLE and override is None:
         problems.append(
             f"{name} is included although it is Infeasible. Include it only with an "
@@ -398,8 +438,11 @@ def _check_entries(
         if not isinstance(entry, dict):
             problems.append(f"{what} must have a `value`, `reasoning` and `source`.")
             continue
-        unknown = sorted(set(entry) - {"value", "reasoning", "source", "changed_at"})
-        problems += [f"{what} has {field!r}, which a plan entry does not take." for field in unknown]
+        unknown = set(entry) - {"value", "reasoning", "source", "changed_at"}
+        problems += [
+            f"{what} has {field!r}, which a plan entry does not take."
+            for field in sorted(unknown, key=str)
+        ]
         for field in ("reasoning", "source"):
             if not _is_text(entry.get(field)):
                 problems.append(f"{what} needs its {field}.")
@@ -411,5 +454,10 @@ def _check_entries(
             problems.append(f"{what}: {problem}")
 
 
-def _is_text(value: Any) -> bool:
+def _is_text(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _names(keys: set[Any]) -> str:
+    """Keys from a hand-edited file, which YAML may read as numbers, for a message."""
+    return ", ".join(sorted(str(key) for key in keys))

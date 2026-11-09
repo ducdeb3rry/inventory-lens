@@ -3,6 +3,7 @@ parameters (as Defaults keys) and its classing logic."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
@@ -50,17 +51,21 @@ def one_of(*supported: str) -> Accepts:
 
 
 def whole_weeks(value: Any) -> str | None:
+    """A Look-back Window is a whole number of weeks."""
     if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
         return None
     return f"{shown(value)} must be a whole number of weeks, at least 1."
 
 
 def shown(value: Any) -> str:
+    """A value as the Analyst wrote it, for a message: text quoted."""
     return repr(value) if isinstance(value, str) else str(value)
 
 
 def _is_percentage(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    )
 
 
 # --- ABC by units picked ---------------------------------------------------------------
@@ -68,7 +73,7 @@ def _is_percentage(value: Any) -> bool:
 def _abc_cut_offs(value: Any) -> str | None:
     """Cut-offs on the cumulative share, in percent: A below B, both between 0 and 100,
     so that each class holds some share."""
-    if not isinstance(value, dict) or sorted(value) != ["A", "B"]:
+    if not isinstance(value, dict) or set(value) != {"A", "B"}:
         return f"{shown(value)} needs a Cut-off for A and for B, such as {{A: 80, B: 95}}."
     for name in ("A", "B"):
         if not _is_percentage(value[name]):

@@ -8,7 +8,7 @@ from typing import Any
 
 import duckdb
 
-from inventory_lens import canonical, feasibility
+from inventory_lens import canonical, feasibility, plans
 from inventory_lens.canonical import ConfirmedMapping
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError
@@ -44,13 +44,7 @@ class RunResult:
     header: list[str]
     rows: list[list[Any]]  # for CSV and Excel: numbers as Decimal, rounded
     class_summary: dict[str, Any]
-
-
-def _parameters(plan: dict[str, Any], name: str) -> dict[str, Any]:
-    """The values `plan` gives method `name`, with the plan's demand Movement Types."""
-    parameters = {key: entry["value"] for key, entry in plan["methods"][name]["parameters"].items()}
-    parameters["demand.movement_types"] = list(plan["choices"]["demand.movement_types"]["value"])
-    return parameters
+    overrides: dict[str, str]  # method -> the Analyst's reason, for each override applied
 
 
 def _measured_for(
@@ -70,7 +64,7 @@ def plan_verdicts(
     verdicts = {}
     for name, method in REGISTRY.items():
         with duckdb.connect() as con:
-            measured = _measured_for(con, confirmed, method, _parameters(plan, name))
+            measured = _measured_for(con, confirmed, method, plans.parameters(plan, name))
         verdicts[name] = feasibility.verdict(method, measured, defaults)
     return verdicts
 
@@ -89,17 +83,17 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
     # v1 has one method, ABC; other methods and Combined Segmentations come later.
     (name,) = included
     method = REGISTRY[name]
-    parameters = _parameters(plan, name)
-    override = plan["methods"][name].get("override")
+    parameters = plans.parameters(plan, name)
     with duckdb.connect() as con:
         measured = _measured_for(con, confirmed, method, parameters)
         verdict = feasibility.verdict(method, measured, defaults)
-        if verdict["verdict"] == feasibility.INFEASIBLE and override is None:
-            raise EngineError(
-                f"{name} is Infeasible with this Segmentation Plan: {verdict['reason']} "
-                "Change the plan, or record the Analyst's override of the verdict with "
-                "update_segmentation_plan."
-            )
+        # An override counts only while the method is Infeasible for the reason overridden.
+        override = plan["methods"][name].get("override")
+        problem = plans.override_problem(name, verdict, override, "this Segmentation Plan")
+        if problem:
+            raise EngineError(problem)
+        if verdict["verdict"] != feasibility.INFEASIBLE:
+            override = None
         classed = method.classify(con, parameters, measured)
     start = measured.look_back_start
     header = [*CLASS_COLUMNS, "abc_class"]
@@ -133,7 +127,7 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
         "total_units_picked": _number(total),
         "classes": classes,
     }}
-    return RunResult(header, rows, summary)
+    return RunResult(header, rows, summary, {name: override["reason"]} if override else {})
 
 
 def _rounded(value: Decimal) -> Decimal:
