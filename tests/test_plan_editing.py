@@ -499,3 +499,47 @@ async def test_confirming_a_plan_edited_by_hand_checks_it_first(
 
     assert "ABC parameter abc.look_back_weeks: 2.5 must be a whole number" in error
     assert _yaml(_plan_file(workspace))["status"] == "draft"
+
+
+async def test_reformatting_or_commenting_a_confirmed_plan_does_not_need_confirming_again(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _hand_edited(engine, tmp_path, lambda plan: None)
+    text = _plan_file(workspace).read_text(encoding="utf-8")
+    _plan_file(workspace).write_text("# Checked with the Analyst.\n" + text, encoding="utf-8")
+
+    run = await engine.call("run_segmentation", workspace=workspace)
+
+    assert run["run"] == "0001"
+
+
+async def test_undoing_an_edit_to_a_confirmed_plan_lets_it_run(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _hand_edited(
+        engine, tmp_path, _set([*ABC_PARAMETERS, "abc.look_back_weeks", "value"], 26)
+    )
+    refused = await engine.call_error("run_segmentation", workspace=workspace)
+    plan = _yaml(_plan_file(workspace))
+    _abc_parameter(plan, "abc.look_back_weeks")["value"] = 52
+    _plan_file(workspace).write_text(yaml.safe_dump(plan, sort_keys=False), encoding="utf-8")
+
+    run = await engine.call("run_segmentation", workspace=workspace)
+
+    assert "changed since the Analyst confirmed it" in refused
+    assert run["run"] == "0001"
+
+
+async def test_an_override_with_fields_it_does_not_take_is_refused_naming_them(
+    engine: Engine, tmp_path: Path
+) -> None:
+    def extra(plan: dict[str, Any]) -> None:
+        plan["methods"]["ABC"].update(included=True, override={
+            "reason": OVERRIDE, "verdict_reason": "x", "recorded_at": "2026-11-09", 5: "x",
+        })
+
+    workspace = await _hand_edited(engine, tmp_path, extra, NEGATIVE_PICKS)
+
+    error = await engine.call_error("run_segmentation", workspace=workspace)
+
+    assert "ABC `override` has 5, which an override does not take" in error

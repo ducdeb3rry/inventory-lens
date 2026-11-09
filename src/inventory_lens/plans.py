@@ -321,7 +321,7 @@ def digest(plan: dict[str, Any]) -> str:
     """Identifies what the plan says, whether or not it is confirmed, so that a plan
     edited after its Confirmation can be told apart."""
     content = {key: value for key, value in plan.items() if key not in ("status", "confirmed_at")}
-    encoded = json.dumps(content, sort_keys=True, default=str).encode("utf-8")
+    encoded = json.dumps(_canonical(content), default=str).encode("utf-8")
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
@@ -405,6 +405,12 @@ def _check_method(method: Method, entry: Any, problems: list[str]) -> None:
             f"{name} `override` needs the Analyst's `reason` and the `verdict_reason` it "
             "overrides, as the Feasibility Verdict gave it."
         )
+    elif override is not None:
+        unknown = set(override) - {"reason", "verdict_reason", "recorded_at"}
+        if unknown:
+            problems.append(
+                f"{name} `override` has {_names(unknown)}, which an override does not take."
+            )
     if entry.get("included") is True and entry.get("verdict") == INFEASIBLE and override is None:
         problems.append(
             f"{name} is included although it is Infeasible. Include it only with an "
@@ -456,6 +462,16 @@ def _check_entries(
 
 def _is_text(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _canonical(value: Any) -> Any:
+    """`value` with every mapping as its items sorted by key as text, so that a file
+    edited by hand, whose keys YAML may read as numbers, still has one digest."""
+    if isinstance(value, dict):
+        return sorted(([str(key), _canonical(item)] for key, item in value.items()), key=str)
+    if isinstance(value, list):
+        return [_canonical(item) for item in value]
+    return value
 
 
 def _names(keys: set[Any]) -> str:
