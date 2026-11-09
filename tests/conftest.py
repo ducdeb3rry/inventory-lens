@@ -50,6 +50,24 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+INTERVIEW_TOPICS = (
+    "objectives", "operating_model", "target_kpis", "client_service_commitments", "preferences",
+)
+
+
+async def complete_discovery(engine: Engine, workspace: str) -> None:
+    """Confirm the Data Landscape as measured and complete Discovery with every Interview
+    Topic marked not applicable, for tests that need recommendations."""
+    await engine.call("summarize_data_landscape", workspace=workspace)
+    await engine.call("confirm_data_landscape", workspace=workspace)
+    for topic in INTERVIEW_TOPICS:
+        await engine.call(
+            "set_interview_topic_status", workspace=workspace, topic=topic,
+            status="not_applicable", reason="Not relevant for this test.",
+        )
+    await engine.call("complete_discovery", workspace=workspace)
+
+
 @asynccontextmanager
 async def new_session() -> AsyncIterator[Engine]:
     """A fresh engine, as a later host session would start it."""

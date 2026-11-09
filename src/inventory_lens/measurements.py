@@ -28,6 +28,7 @@ class Measurements:
     unmapped_codes: tuple[str, ...]
     units_of_measure: tuple[str, ...] | None  # None when not mapped
     items: int
+    clients: int  # distinct Clients in the Movements and the Item Master
     largest_data_source_rows: int
 
     @property
@@ -110,6 +111,13 @@ def measure(
                 "WHERE unit_of_measure IS NOT NULL ORDER BY 1"
             ).fetchall()
         )
+    client_sources = ["SELECT client FROM movements"]
+    if confirmed.has("item_master"):
+        client_sources.append("SELECT client FROM item_master")
+    (clients,) = con.execute(
+        f"SELECT count(DISTINCT client) FROM ({' UNION '.join(client_sources)}) "
+        "WHERE client IS NOT NULL"
+    ).fetchall()[0]
     evidence = confirmed.evidence
     return Measurements(
         mapped_fields={part: tuple(spec["columns"]) for part, spec in confirmed.mapping.items()},
@@ -127,5 +135,6 @@ def measure(
         unmapped_codes=unmapped_codes,
         units_of_measure=units,
         items=int(evidence["items"]["count"]),
+        clients=int(clients),
         largest_data_source_rows=max(int(part["rows"]) for part in evidence["parts"].values()),
     )

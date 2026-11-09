@@ -139,6 +139,7 @@ class Workspace:
 
     def confirm_field_mapping(self, proposal: dict[str, Any]) -> dict[str, Any]:
         """Store the validated `proposal` as the Data Landscape's Field Mapping."""
+        self.reopen_discovery()
         landscape = self.data_landscape()
         landscape["field_mapping"] = {
             "confirmed_at": now(),
@@ -149,6 +150,45 @@ class Workspace:
         self._write_yaml(self._landscape_file, landscape)
         self.discard_field_mapping_proposal()
         return dict(landscape["field_mapping"])
+
+    def record_landscape_summary(self, summary: dict[str, Any]) -> None:
+        """Keep the Data Landscape summary last shown to the Analyst until they confirm it."""
+        self._write_yaml(self._summary_file, {**summary, "summarized_at": now()})
+
+    def landscape_summary(self) -> dict[str, Any]:
+        if not self._summary_file.exists():
+            raise WorkspaceError(
+                "No Data Landscape summary is waiting for Confirmation. Call "
+                "summarize_data_landscape, show the Analyst the summary, and confirm once "
+                "they agree."
+            )
+        return self._read_yaml(self._summary_file)
+
+    def confirm_data_landscape(self, summary: dict[str, Any]) -> dict[str, Any]:
+        """Store `summary` as the Data Landscape the Analyst confirmed."""
+        landscape = self.data_landscape()
+        confirmation = {key: value for key, value in summary.items() if key != "summarized_at"}
+        landscape["confirmation"] = {"confirmed_at": now(), **confirmation}
+        self._write_yaml(self._landscape_file, landscape)
+        self._summary_file.unlink(missing_ok=True)
+        return dict(landscape["confirmation"])
+
+    def landscape_confirmation(self) -> dict[str, Any] | None:
+        """The Data Landscape summary the Analyst confirmed, with the Field Mapping digest
+        and Data Source fingerprints it was measured from, or None."""
+        confirmation = self.data_landscape().get("confirmation")
+        return dict(confirmation) if confirmation is not None else None
+
+    def reopen_discovery(self) -> None:
+        """Drop the Data Landscape's Confirmation, any summary waiting for it, and
+        Discovery's completion: what the Analyst confirmed no longer holds."""
+        self._summary_file.unlink(missing_ok=True)
+        landscape = self.data_landscape()
+        if landscape.pop("confirmation", None) is not None:
+            self._write_yaml(self._landscape_file, landscape)
+        state = self._read_yaml(self._state_file)
+        if state.pop("discovery", None) is not None:
+            self._write_yaml(self._state_file, state)
 
     def record_feasibility(self, result: dict[str, Any]) -> None:
         self._write_yaml(self.root / "feasibility.yaml", {**result, "checked_at": now()})
@@ -263,6 +303,10 @@ class Workspace:
     @property
     def _landscape_file(self) -> Path:
         return self.root / "data_landscape.yaml"
+
+    @property
+    def _summary_file(self) -> Path:
+        return self.root / "proposals" / "data_landscape.yaml"
 
     @property
     def _interview_file(self) -> Path:
