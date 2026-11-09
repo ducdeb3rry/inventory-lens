@@ -8,12 +8,12 @@ from typing import Any
 
 import duckdb
 
-from inventory_lens import canonical, feasibility
+from inventory_lens import canonical, feasibility, plans
 from inventory_lens.canonical import ConfirmedMapping
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError
 from inventory_lens.measurements import Measurements, measure
-from inventory_lens.methods import REGISTRY
+from inventory_lens.methods import REGISTRY, Method
 
 CLASS_COLUMNS = ("rank", "client", "item_code", "units_picked", "share", "cumulative_share")
 
@@ -44,31 +44,57 @@ class RunResult:
     header: list[str]
     rows: list[list[Any]]  # for CSV and Excel: numbers as Decimal, rounded
     class_summary: dict[str, Any]
+    overrides: dict[str, str]  # method -> the Analyst's reason, for each override applied
+
+
+def _measured_for(
+    con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping, method: Method,
+    parameters: dict[str, Any],
+) -> Measurements:
+    return _measured(
+        con, confirmed, parameters["demand.movement_types"], int(parameters[method.look_back])
+    )
+
+
+def plan_verdicts(
+    confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults
+) -> dict[str, dict[str, Any]]:
+    """Each method's Feasibility Verdict with the demand and Look-back Window `plan` gives
+    it, rather than the Defaults'."""
+    verdicts = {}
+    for name, method in REGISTRY.items():
+        with duckdb.connect() as con:
+            measured = _measured_for(con, confirmed, method, plans.parameters(plan, name))
+        verdicts[name] = feasibility.verdict(method, measured, defaults)
+    return verdicts
 
 
 def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -> RunResult:
     """Apply the confirmed `plan`: class every Item with each included method, using the
     parameter values frozen in the plan, not the current Defaults. The method's Method
-    Requirements are checked again first, against the data as it is now."""
+    Requirements are checked again first, against the data as it is now; an Infeasible
+    method runs only with the Analyst's override recorded in the plan."""
     included = [name for name, entry in plan["methods"].items() if entry["included"]]
     if not included:
         raise EngineError(
             "The Segmentation Plan includes no Segmentation Method, so there is nothing to "
-            "run. Every method was Infeasible; see the plan's reasoning."
+            "run. See the plan's reasoning for each method."
         )
-    demand = list(plan["choices"]["demand.movement_types"]["value"])
     # v1 has one method, ABC; other methods and Combined Segmentations come later.
     (name,) = included
-    parameters = {key: entry["value"] for key, entry in plan["methods"][name]["parameters"].items()}
-    parameters["demand.movement_types"] = demand
+    method = REGISTRY[name]
+    parameters = plans.parameters(plan, name)
     with duckdb.connect() as con:
-        measured = _measured(con, confirmed, demand, int(parameters["abc.look_back_weeks"]))
-        verdict = feasibility.verdict(REGISTRY[name], measured, defaults)
-        if verdict["verdict"] == feasibility.INFEASIBLE:
-            raise EngineError(
-                f"{name} is now Infeasible: {verdict['reason']} Draft a new Segmentation Plan."
-            )
-        classed = REGISTRY[name].classify(con, parameters, measured)
+        measured = _measured_for(con, confirmed, method, parameters)
+        verdict = feasibility.verdict(method, measured, defaults)
+        # An override counts only while the method is Infeasible for the reason overridden.
+        override = plan["methods"][name].get("override")
+        problem = plans.override_problem(name, verdict, override, "this Segmentation Plan")
+        if problem:
+            raise EngineError(problem)
+        if verdict["verdict"] != feasibility.INFEASIBLE:
+            override = None
+        classed = method.classify(con, parameters, measured)
     start = measured.look_back_start
     header = [*CLASS_COLUMNS, "abc_class"]
     rows = [
@@ -89,6 +115,8 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
             "units_share": _number(units / total) if total > 0 else 0,
         })
     summary = {name: {
+        "verdict": verdict["verdict"],
+        **({"override": override} if override is not None else {}),
         "basis": parameters["abc.basis"],
         "segmentation_level": plan["choices"]["segmentation_level"]["value"],
         "look_back_window": {
@@ -99,7 +127,7 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
         "total_units_picked": _number(total),
         "classes": classes,
     }}
-    return RunResult(header, rows, summary)
+    return RunResult(header, rows, summary, {name: override["reason"]} if override else {})
 
 
 def _rounded(value: Decimal) -> Decimal:

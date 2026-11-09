@@ -2,7 +2,7 @@
 
 Inventory Lens is an inventory-segmentation consultant for Analysts at third-party logistics (3PL) warehouses. Point it at your WMS exports and it profiles them with a deterministic engine, then guides you through Discovery towards a Segmentation Plan for slotting, Cycle Counts and Pick-Face Replenishment. Every number comes from the engine, never from the LLM (see [ADR-0001](docs/adr/0001-deterministic-computation-llm-interprets.md)).
 
-> **Status:** first segmentation end to end. You can create a Workspace, register CSV, Parquet and Excel Data Sources, profile them, confirm a Field Mapping onto the Canonical Model, get a Feasibility Verdict for ABC, confirm a drafted Segmentation Plan and run ABC by units picked, warehouse-wide. The Interview and the other Segmentation Methods are still to come.
+> **Status:** first segmentation end to end. You can create a Workspace, register CSV, Parquet and Excel Data Sources, profile them, confirm a Field Mapping onto the Canonical Model, get a Feasibility Verdict for ABC, confirm a drafted Segmentation Plan, change it (through Inventory Lens or by editing the file), and run ABC by units picked, warehouse-wide. The Interview and the other Segmentation Methods are still to come.
 
 ## Install
 
@@ -35,7 +35,8 @@ Ask Claude Code to start Inventory Lens Discovery. It will:
 8. summarize the Data Landscape as measured (each Data Source, the Movements, picks, dates, history, Clients and Items) for you to confirm. Discovery is complete once you confirm it and every Interview Topic is settled; no Segmentation Plan is drafted before then,
 9. give a Feasibility Verdict for ABC (Feasible, Feasible with Caveats, or Infeasible with the reason), measured from the data only,
 10. draft a Segmentation Plan in which every choice comes with its reasoning and source, the version of the Defaults it uses, and the fingerprints of the Data Sources; you confirm it,
-11. only when you ask for it, perform a Segmentation Run: ABC by units picked, warehouse-wide, over the last 52 weeks of Movements. Each run is kept in its own folder.
+11. change the plan when you ask, such as ABC's Cut-offs, its Look-back Window or which Movement Types count as demand, each change with your reasoning. You can also edit `segmentation_plan.yaml` yourself. Every change is checked, and one that cannot be used (unknown parameters, Cut-offs that do not rise from A to B below 100%) is rejected with the reason; a plan edited by hand is checked before it is confirmed or run, and confirmed again if you edit it after confirming. Feasibility is checked again with the changed plan. A method that is Infeasible stays out unless you override the verdict, giving your reason; the override is kept in the plan and shown in the run's outputs,
+12. only when you ask for it, perform a Segmentation Run: ABC by units picked, warehouse-wide, over the last 52 weeks of Movements unless you changed the plan. Each run is kept in its own folder.
 
 The starting values come from the versioned [Defaults](src/inventory_lens/defaults/base.yaml); each one cites a source or says it is a convention (see [the research](docs/research/3pl-defaults.md)). The plugin does not pre-approve the run tool, so unless you allow it yourself, Claude Code asks your permission before every Segmentation Run.
 
@@ -55,8 +56,8 @@ Every tool result the engine returns is appended to `llm_log.jsonl` in the Works
 | `data_landscape.yaml` | The confirmed Field Mapping, with its evidence and the fingerprints of the Data Sources it was checked against, and the Data Landscape summary you confirmed |
 | `interview.yaml` | The Interview: each Interview Topic's status with its answers or reason, the Target KPIs, and every Discrepancy with its statement, measured value and resolution |
 | `feasibility.yaml` | The latest Feasibility Verdicts, with each Method Requirement checked |
-| `segmentation_plan.yaml` | The Segmentation Plan: draft or confirmed, every choice with its reasoning and source |
-| `runs/<NNNN>/` | One Segmentation Run: `classes.csv`, `classes.xlsx`, `class_summary.yaml`, a frozen `plan.yaml` and `run.yaml` |
+| `segmentation_plan.yaml` | The Segmentation Plan: draft or confirmed, every choice with its reasoning and source (the Defaults, or "Analyst" for a value you changed), and any override of an Infeasible verdict with your reason |
+| `runs/<NNNN>/` | One Segmentation Run: `classes.csv`, `classes.xlsx`, `class_summary.yaml` (with each method's Feasibility Verdict at run time and any override), a frozen `plan.yaml` and `run.yaml` (with the overrides it ran under) |
 | `llm_log.jsonl` | Every tool response sent to the LLM |
 
 ## Develop
