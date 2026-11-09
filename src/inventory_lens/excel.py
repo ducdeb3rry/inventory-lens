@@ -16,6 +16,7 @@ from typing import Any
 import duckdb
 import openpyxl
 
+from inventory_lens import sql
 from inventory_lens.errors import EngineError
 
 
@@ -41,10 +42,11 @@ def _open_workbook(file: Path) -> Any:
 
 
 def read_sheet(
-    con: duckdb.DuckDBPyConnection, file: Path, title: str
+    con: duckdb.DuckDBPyConnection, file: Path, title: str, table: str = "excel_sheet"
 ) -> duckdb.DuckDBPyRelation | None:
-    """The sheet `title` of the workbook `file` as a DuckDB relation, with its first
-    non-blank row as the header, or None if the sheet is empty."""
+    """The sheet `title` of the workbook `file` as a DuckDB relation over the temporary
+    table `table`, with its first non-blank row as the header, or None if the sheet is
+    empty."""
     workbook = _open_workbook(file)
     try:
         if title not in workbook.sheetnames:
@@ -78,9 +80,8 @@ def read_sheet(
 
     if not columns:
         return None
-    table = "excel_sheet"
-    definition = ", ".join(f"{_quoted(column)} {type_}" for column, type_ in zip(columns, types))
-    con.execute(f"CREATE OR REPLACE TEMP TABLE {table} ({definition})")
+    definition = ", ".join(f"{sql.quoted(column)} {type_}" for column, type_ in zip(columns, types))
+    con.execute(f"CREATE OR REPLACE TEMP TABLE {sql.quoted(table)} ({definition})")
     appender = con.appender(table)
     appender.append_rows(
         [[_converted(value, type_) for value, type_ in zip(row, types)] for row in data]
@@ -147,7 +148,3 @@ def _converted(value: Any, type_: str) -> Any:
     if type_ == "TIMESTAMP" and not isinstance(value, datetime):
         return datetime.combine(value, time())
     return value
-
-
-def _quoted(identifier: str) -> str:
-    return '"' + identifier.replace('"', '""') + '"'

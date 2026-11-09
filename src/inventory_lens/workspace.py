@@ -117,6 +117,39 @@ class Workspace:
     def record_profile(self, profile: dict[str, Any]) -> None:
         self._write_yaml(self.root / "profiles" / f"{profile['data_source']}.yaml", profile)
 
+    def record_field_mapping_proposal(self, proposal: dict[str, Any]) -> None:
+        """Keep the most recently validated Field Mapping until the Analyst confirms it.
+        It is not part of the Data Landscape."""
+        self._write_yaml(self._proposal_file, {**proposal, "validated_at": _now()})
+
+    def discard_field_mapping_proposal(self) -> None:
+        self._proposal_file.unlink(missing_ok=True)
+
+    def field_mapping_proposal(self) -> dict[str, Any]:
+        if not self._proposal_file.exists():
+            raise WorkspaceError(
+                "No Field Mapping is waiting for Confirmation. Propose one and check it with "
+                "validate_field_mapping, show the Analyst the evidence, and confirm once they "
+                "agree."
+            )
+        return self._read_yaml(self._proposal_file)
+
+    def confirm_field_mapping(self, proposal: dict[str, Any]) -> dict[str, Any]:
+        """Store the validated `proposal` as the Data Landscape's Field Mapping."""
+        landscape = self.data_landscape()
+        landscape["field_mapping"] = {
+            "confirmed_at": _now(),
+            "mapping": proposal["field_mapping"],
+            "data_sources": proposal["data_sources"],
+            "evidence": proposal["evidence"],
+        }
+        self._write_yaml(self._landscape_file, landscape)
+        self.discard_field_mapping_proposal()
+        return dict(landscape["field_mapping"])
+
+    def data_landscape(self) -> dict[str, Any]:
+        return self._read_yaml(self._landscape_file) if self._landscape_file.exists() else {}
+
     def log_response(
         self, tool: str, arguments: dict[str, Any], response: dict[str, Any] | str, is_error: bool
     ) -> None:
@@ -142,6 +175,14 @@ class Workspace:
     @property
     def _data_sources_file(self) -> Path:
         return self.root / "data_sources.yaml"
+
+    @property
+    def _landscape_file(self) -> Path:
+        return self.root / "data_landscape.yaml"
+
+    @property
+    def _proposal_file(self) -> Path:
+        return self.root / "proposals" / "field_mapping.yaml"
 
     @staticmethod
     def _read_yaml(path: Path) -> dict[str, Any]:

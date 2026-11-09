@@ -2,7 +2,7 @@
 
 Inventory Lens is an inventory-segmentation consultant for Analysts at third-party logistics (3PL) warehouses. Point it at your WMS exports and it profiles them with a deterministic engine, then guides you through Discovery towards a Segmentation Plan for slotting, Cycle Counts and Pick-Face Replenishment. Every number comes from the engine, never from the LLM (see [ADR-0001](docs/adr/0001-deterministic-computation-llm-interprets.md)).
 
-> **Status:** walking skeleton. You can create a Workspace, register CSV, Parquet and Excel Data Sources and profile them. Field Mapping, the Interview and Segmentation Runs are still to come.
+> **Status:** walking skeleton. You can create a Workspace, register CSV, Parquet and Excel Data Sources, profile them, and confirm a Field Mapping onto the Canonical Model. The Interview and Segmentation Runs are still to come.
 
 ## Install
 
@@ -28,9 +28,10 @@ Ask Claude Code to start Inventory Lens Discovery. It will:
 1. create a Workspace (by default `inventory-lens/` in your project),
 2. show you a one-time notice about what is sent to the LLM, which you must acknowledge before any Data Source is profiled,
 3. register your exports as Data Sources, each with a fingerprint: CSV and Parquet files, and Excel workbooks (.xlsx, .xlsm), where each sheet becomes its own Data Source,
-4. profile each one: row count, columns, inferred types, date ranges and missing-value rates.
+4. profile each one: row count, columns, inferred types, date ranges and missing-value rates,
+5. propose a Field Mapping of your columns onto the Canonical Model (Item Master, Movements, and optionally Stock Snapshots and Locations), including your WMS movement codes onto Movement Types. Headers in English and Vietnamese are recognized. The engine checks the mapping and shows you the evidence: how many values fit each field, how many dates parse, how many Movements have a mapped Movement Type, how many Movements and Items are found in the Item Master, and which item codes more than one Client uses. You confirm it or correct it.
 
-Inventory Lens supports up to about 50,000 Items and 10,000,000 Movements. A Data Source with more rows than that is still profiled, and the profile reports its size and the limit.
+Inventory Lens supports up to about 50,000 Items and 10,000,000 Movements. A Data Source with more rows than that is still profiled, and the profile reports its size and the limit. Items are identified by their Client together with their item code, so they are counted once the Field Mapping says which columns hold those; more Items than the limit are reported the same way.
 
 Every tool result the engine returns is appended to `llm_log.jsonl` in the Workspace, so you can check exactly what was sent to the LLM.
 
@@ -41,6 +42,8 @@ Every tool result the engine returns is appended to `llm_log.jsonl` in the Works
 | `workspace.yaml` | Format version and whether the notice was acknowledged |
 | `data_sources.yaml` | Registered Data Sources with their fingerprints |
 | `profiles/<name>.yaml` | The latest Profiling result for each Data Source |
+| `proposals/field_mapping.yaml` | The last validated Field Mapping, waiting for your Confirmation |
+| `data_landscape.yaml` | The confirmed Field Mapping, with its evidence and the fingerprints of the Data Sources it was checked against |
 | `llm_log.jsonl` | Every tool response sent to the LLM |
 
 ## Develop

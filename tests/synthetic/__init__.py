@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import csv
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -115,7 +115,7 @@ def _clean_baseline_3pl(directory: Path, rng: random.Random) -> SyntheticOrganiz
     )
 
 
-def _write(path: Path, header: list[str], rows: list[list[object]]) -> None:
+def _write(path: Path, header: list[str], rows: Sequence[Sequence[object]]) -> None:
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(header)
@@ -175,7 +175,107 @@ def _above_supported_scale(directory: Path, rng: random.Random) -> SyntheticOrga
     )
 
 
+# --- Vietnamese headers ---------------------------------------------------------------
+
+# Spec: 2 Clients x 25 Items. 1,400 Movements over 2025 with dd/mm/yyyy dates, of which 7
+# have the date "chưa rõ" (unknown). Movement codes and their counts:
+VIETNAMESE_CODES = {"XUAT": 1200, "NHAP": 150, "CHUYEN": 40, "DIEUCHINH": 6, "TRAHANG": 4}
+VIETNAMESE_BAD_DATES = 7
+# Two item codes that the Item Master does not have, with their number of Movements.
+VIETNAMESE_UNKNOWN_ITEMS = {("ANPHAT", "AP-901"): 8, ("BINHMINH", "BM-901"): 6}
+
+
+def _vietnamese_headers(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    clients = {"ANPHAT": "AP", "BINHMINH": "BM"}
+    items = [(client, f"{prefix}-{n:03d}") for client, prefix in clients.items() for n in range(1, 26)]
+    item_rows = [
+        [client, code, f"{rng.choice(_ADJECTIVES)} {rng.choice(_NOUNS)}",
+         rng.choice(_CATEGORIES), rng.choice(["Cái", "Thùng", "Hộp"]), f"{rng.uniform(5, 900):.2f}"]
+        for client, code in items
+    ]
+    codes = [code for code, count in VIETNAMESE_CODES.items() for _ in range(count)]
+    known_rows = len(codes) - sum(VIETNAMESE_UNKNOWN_ITEMS.values())
+    # Every Item moves at least once; the rest are drawn at random.
+    references = items + [rng.choice(items) for _ in range(known_rows - len(items))]
+    references += [item for item, count in VIETNAMESE_UNKNOWN_ITEMS.items() for _ in range(count)]
+    rng.shuffle(codes)
+    days = (LAST_DAY - FIRST_DAY).days
+    rows: list[list[object]] = []
+    for number, ((client, code), movement_code) in enumerate(zip(references, codes), start=1):
+        day = FIRST_DAY + timedelta(days=rng.randint(0, days))
+        rows.append([day.strftime("%d/%m/%Y"), client, code, movement_code,
+                     rng.randint(1, 48), f"DH-{number:05d}", 1])
+    rng.shuffle(rows)
+    for row in rows[:VIETNAMESE_BAD_DATES]:
+        row[0] = "chưa rõ"
+    rows.sort(key=lambda row: str(row[5]))  # spread the unreadable dates through the file
+
+    item_master = directory / "danh_muc_hang.csv"
+    _write(item_master, ["Chủ hàng", "Mã hàng", "Tên hàng", "Nhóm hàng", "Đơn vị tính", "Đơn giá"],
+           item_rows)
+    movements = directory / "giao_dich_kho.csv"
+    _write(movements, ["Ngày chứng từ", "Chủ hàng", "Mã hàng", "Loại giao dịch", "Số lượng",
+                       "Số đơn hàng", "Dòng"], rows)
+    return SyntheticOrganization(
+        name="vietnamese-headers",
+        description=(
+            "A Vietnamese WMS export: 2 Clients x 25 Items, 1,400 Movements in 2025 with "
+            "dd/mm/yyyy dates (7 unreadable) and Vietnamese movement codes, 14 of them for "
+            "2 item codes missing from the Item Master."
+        ),
+        data_sources={"danh_muc_hang": item_master, "giao_dich_kho": movements},
+    )
+
+
+# --- several Clients sharing item codes ------------------------------------------------
+
+# Spec: ACME stocks SKU-0001..0030, BOREAL SKU-0021..0040, CASCADE SKU-0026..0035. That is
+# 60 Items but only 40 item codes, 15 of which (SKU-0021..0035) belong to more than one
+# Client. 2,000 Movements, 5 of which are BOREAL picks of SKU-0005, a code only ACME stocks.
+SHARED_CODE_RANGES = {"ACME": (1, 30), "BOREAL": (21, 40), "CASCADE": (26, 35)}
+SHARED_MOVEMENTS = 2000
+SHARED_MISMATCHED = 5
+
+
+def _shared_item_codes(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    items = [
+        (client, f"SKU-{n:04d}")
+        for client, (first, last) in SHARED_CODE_RANGES.items()
+        for n in range(first, last + 1)
+    ]
+    item_rows = [
+        [client, code, f"{rng.choice(_ADJECTIVES)} {rng.choice(_NOUNS)}", rng.choice(_CATEGORIES)]
+        for client, code in items
+    ]
+    known = SHARED_MOVEMENTS - SHARED_MISMATCHED
+    references = items + [rng.choice(items) for _ in range(known - len(items))]
+    references += [("BOREAL", "SKU-0005")] * SHARED_MISMATCHED
+    days = (LAST_DAY - FIRST_DAY).days
+    rows: list[list[object]] = []
+    for number, (client, code) in enumerate(references, start=1):
+        receipt = rng.random() < 0.1 and number <= known
+        day = FIRST_DAY + timedelta(days=rng.randint(0, days))
+        rows.append([day.isoformat(), client, code, "RECEIVE" if receipt else "PICK",
+                     rng.randint(1, 30), f"ORD{number:06d}", 1])
+    rows.sort(key=lambda row: (str(row[0]), str(row[5])))
+
+    item_master = directory / "sku_list.csv"
+    _write(item_master, ["Customer", "SKU", "Description", "Category"], item_rows)
+    movements = directory / "transactions.csv"
+    _write(movements, ["Date", "Customer", "SKU", "Type", "Qty", "Order No", "Line"], rows)
+    return SyntheticOrganization(
+        name="shared-item-codes",
+        description=(
+            "3 Clients whose item codes overlap: 60 Items under 40 item codes, 15 codes "
+            "shared, and 2,000 Movements of which 5 name a Client that does not stock the code."
+        ),
+        data_sources={"sku_list": item_master, "transactions": movements},
+    )
+
+
 ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]] = {
     "clean-baseline-3pl": _clean_baseline_3pl,
     "above-supported-scale": _above_supported_scale,
+    "vietnamese-headers": _vietnamese_headers,
+    "shared-item-codes": _shared_item_codes,
 }
