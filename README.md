@@ -30,9 +30,10 @@ Ask Claude Code to start Inventory Lens Discovery. It will:
 3. register your exports as Data Sources, each with a fingerprint: CSV and Parquet files, and Excel workbooks (.xlsx, .xlsm), where each sheet becomes its own Data Source,
 4. profile each one: row count, columns, inferred types, date ranges and missing-value rates,
 5. propose a Field Mapping of your columns onto the Canonical Model (Item Master, Movements, and optionally Stock Snapshots and Locations), including your WMS movement codes onto Movement Types. Headers in English and Vietnamese are recognized. The engine checks the mapping and shows you the evidence: how many values fit each field, how many dates parse, how many Movements have a mapped Movement Type, how many Movements and Items are found in the Item Master, and which item codes more than one Client uses. You confirm it or correct it,
-6. give a Feasibility Verdict for ABC (Feasible, Feasible with Caveats, or Infeasible with the reason), measured from the data only,
-7. draft a Segmentation Plan in which every choice comes with its reasoning and source, the version of the Defaults it uses, and the fingerprints of the Data Sources; you confirm it,
-8. only when you ask for it, perform a Segmentation Run: ABC by units picked, warehouse-wide, over the last 52 weeks of Movements. Each run is kept in its own folder.
+6. interview you, in your own language, only about what Profiling could not answer: your objectives, your operating model, the Target KPIs that matter to you, your Client service commitments, and your preferences. Each Interview Topic is covered, inferred from data (which you confirm), or not applicable when you say it does not apply. Answers are written to the Workspace in English, and Discovery cannot be completed while any topic is uncovered. If you stop midway, the Interview carries on from where you left off in a later session,
+7. give a Feasibility Verdict for ABC (Feasible, Feasible with Caveats, or Infeasible with the reason), measured from the data only,
+8. draft a Segmentation Plan in which every choice comes with its reasoning and source, the version of the Defaults it uses, and the fingerprints of the Data Sources; you confirm it,
+9. only when you ask for it, perform a Segmentation Run: ABC by units picked, warehouse-wide, over the last 52 weeks of Movements. Each run is kept in its own folder.
 
 The starting values come from the versioned [Defaults](src/inventory_lens/defaults/base.yaml); each one cites a source or says it is a convention (see [the research](docs/research/3pl-defaults.md)). The plugin does not pre-approve the run tool, so unless you allow it yourself, Claude Code asks your permission before every Segmentation Run.
 
@@ -44,11 +45,12 @@ Every tool result the engine returns is appended to `llm_log.jsonl` in the Works
 
 | File | Holds |
 | --- | --- |
-| `workspace.yaml` | Format version and whether the notice was acknowledged |
+| `workspace.yaml` | Format version, whether the notice was acknowledged, and whether Discovery is complete |
 | `data_sources.yaml` | Registered Data Sources with their fingerprints |
 | `profiles/<name>.yaml` | The latest Profiling result for each Data Source |
 | `proposals/field_mapping.yaml` | The last validated Field Mapping, waiting for your Confirmation |
 | `data_landscape.yaml` | The confirmed Field Mapping, with its evidence and the fingerprints of the Data Sources it was checked against |
+| `interview.yaml` | The Interview: each Interview Topic's status with its answers or reason, and the Target KPIs |
 | `feasibility.yaml` | The latest Feasibility Verdicts, with each Method Requirement checked |
 | `segmentation_plan.yaml` | The Segmentation Plan: draft or confirmed, every choice with its reasoning and source |
 | `runs/<NNNN>/` | One Segmentation Run: `classes.csv`, `classes.xlsx`, `class_summary.yaml`, a frozen `plan.yaml` and `run.yaml` |

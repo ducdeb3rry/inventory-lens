@@ -19,3 +19,31 @@ def test_the_instructions_forbid_a_segmentation_run_unless_the_analyst_asks() ->
     skill = (PLUGIN_ROOT / "skills" / "discovery" / "SKILL.md").read_text(encoding="utf-8")
 
     assert "Never call `run_segmentation` unless the Analyst explicitly asks" in skill
+
+
+SKILL = PLUGIN_ROOT / "skills" / "discovery" / "SKILL.md"
+
+
+def test_the_interview_instructions_are_host_neutral_markdown() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    # ADR-0002: another MCP host needs only packaging around the same instructions.
+    for host_specific in ("Claude", "claude", "slash command", "/discovery"):
+        assert host_specific not in skill, host_specific
+
+
+def test_the_interview_is_conducted_in_the_analysts_language_with_english_artifacts() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    assert "Talk with the Analyst in their language." in skill
+    assert "Write every Workspace artifact in English" in skill
+    assert "Record every answer and reason in English" in skill
+
+
+def test_the_interview_instructions_cover_topics_profiling_could_not_answer() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    for tool in ("record_interview_answer", "set_interview_topic_status", "complete_discovery"):
+        assert f"`{tool}`" in skill, tool
+    assert "Ask only about what Profiling could not answer" in skill
+    assert "`uncovered`" in skill

@@ -7,6 +7,7 @@ They never import engine internals other than the server factory.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,14 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-@pytest.fixture
-async def engine() -> AsyncIterator[Engine]:
+@asynccontextmanager
+async def new_session() -> AsyncIterator[Engine]:
+    """A fresh engine, as a later host session would start it."""
     async with Client(create_server()) as client:
         yield Engine(client)
+
+
+@pytest.fixture
+async def engine() -> AsyncIterator[Engine]:
+    async with new_session() as session:
+        yield session
