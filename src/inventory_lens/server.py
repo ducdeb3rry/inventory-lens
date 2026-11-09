@@ -71,18 +71,23 @@ def create_server() -> MCPServer:
     def register_data_source(
         workspace: str, path: str, name: str | None = None
     ) -> dict[str, Any]:
-        """Register a CSV file as a Data Source in the Workspace and record its
-        fingerprint. `name` defaults to the file name without its extension."""
+        """Register a file as Data Sources in the Workspace and record their fingerprints.
+        A CSV or Parquet file is one Data Source, named `name`; each sheet of an Excel
+        workbook (.xlsx, .xlsm) is its own Data Source, named `<name>.<sheet>`. `name`
+        defaults to the file name without its extension."""
         opened = Workspace.existing(workspace)
-        record = data_sources.describe(path, name)
-        opened.record_data_source(record)
-        return {"data_source": record}
+        records = data_sources.describe(path, name)
+        opened.record_data_sources(records)
+        return {"data_sources": records}
 
     @tool
     def profile_data_source(workspace: str, name: str) -> dict[str, Any]:
         """Profile a registered Data Source: row count, and for each column its inferred
-        type, missing-value rate and (for date columns) date range. All figures are
-        computed deterministically by the engine; report them as returned."""
+        type, missing-value rate and (for date columns) date range. `scale` says whether
+        the Data Source is within the supported row limit; when it is not, its `report`
+        must be shown to the Analyst. The Item limit is not checked at Profiling
+        (`items_checked` is false). All figures are computed deterministically by the
+        engine; report them as returned."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         result = profiler.profile(opened.data_source(name))

@@ -31,7 +31,7 @@ async def test_registering_a_csv_records_it_in_the_workspace_with_a_fingerprint(
         "fingerprint": f"sha256:{SMALL_CSV_SHA256}",
         "size_bytes": len(SMALL_CSV),
     }
-    assert result["data_source"] == expected
+    assert result["data_sources"] == [expected]
     recorded = yaml.safe_load((tmp_path / "inventory-lens" / "data_sources.yaml").read_text())
     assert recorded == {"data_sources": [expected]}
 
@@ -54,7 +54,7 @@ async def test_a_second_file_cannot_take_the_name_of_a_registered_data_source(
     assert [source["path"] for source in recorded["data_sources"]] == [str(first)]
 
 
-async def test_a_file_that_is_not_csv_is_refused_with_the_supported_formats(
+async def test_a_file_of_an_unsupported_format_is_refused_with_the_supported_formats(
     engine: Engine, tmp_path: Path
 ) -> None:
     workspace = str(tmp_path / "inventory-lens")
@@ -65,7 +65,8 @@ async def test_a_file_that_is_not_csv_is_refused_with_the_supported_formats(
     error = await engine.call_error("register_data_source", workspace=workspace, path=str(notes))
 
     assert "not a supported Data Source" in error
-    assert ".csv" in error
+    for extension in (".csv", ".parquet", ".xlsx"):
+        assert extension in error
 
 
 @pytest.mark.parametrize("name", ["../../escaped", "profiles/nested", "..\\escaped", ".hidden"])

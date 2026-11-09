@@ -70,21 +70,29 @@ class Workspace:
             state["notice"] = {"acknowledged": True, "acknowledged_at": _now()}
             self._write_yaml(self._state_file, state)
 
-    def record_data_source(self, record: dict[str, Any]) -> None:
-        """Add a Data Source, or refresh it if the same file is registered again."""
+    def record_data_sources(self, records: list[dict[str, Any]]) -> None:
+        """Add the Data Sources one file holds, or refresh them if the file is registered
+        again. Sheets a workbook no longer has are dropped. Nothing is recorded if any
+        name is already taken by another file."""
         sources = self.data_sources()
-        for index, existing in enumerate(sources):
-            if existing["name"] == record["name"]:
-                if existing["path"] != record["path"]:
+        for record in records:
+            for existing in sources:
+                if existing["name"] == record["name"] and existing["path"] != record["path"]:
                     raise WorkspaceError(
                         f"A Data Source named {record['name']!r} is already registered "
                         f"for {existing['path']}. Register this file under another name."
                     )
-                sources[index] = record
-                break
-        else:
-            sources.append(record)
-        self._write_yaml(self._data_sources_file, {"data_sources": sources})
+        paths = {record["path"] for record in records}
+        sheets = {record.get("sheet") for record in records}
+        kept = [
+            source
+            for source in sources
+            if not ("sheet" in source and source["path"] in paths and source["sheet"] not in sheets)
+        ]
+        incoming = {record["name"]: record for record in records}
+        merged = [incoming.pop(source["name"], source) for source in kept]
+        merged += incoming.values()
+        self._write_yaml(self._data_sources_file, {"data_sources": merged})
 
     def data_sources(self) -> list[dict[str, Any]]:
         return list(self._read_yaml(self._data_sources_file)["data_sources"])

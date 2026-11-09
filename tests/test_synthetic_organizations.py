@@ -12,10 +12,11 @@ def _contents(directory: Path) -> dict[str, bytes]:
     return {file.name: file.read_bytes() for file in sorted(directory.iterdir())}
 
 
-def test_the_generator_is_deterministic_for_a_seed(tmp_path: Path) -> None:
-    generate("clean-baseline-3pl", tmp_path / "first", seed=7)
-    generate("clean-baseline-3pl", tmp_path / "second", seed=7)
-    generate("clean-baseline-3pl", tmp_path / "other", seed=8)
+@pytest.mark.parametrize("organization", ["clean-baseline-3pl", "above-supported-scale"])
+def test_the_generator_is_deterministic_for_a_seed(tmp_path: Path, organization: str) -> None:
+    generate(organization, tmp_path / "first", seed=7)
+    generate(organization, tmp_path / "second", seed=7)
+    generate(organization, tmp_path / "other", seed=8)
 
     assert _contents(tmp_path / "first") == _contents(tmp_path / "second")
     assert _contents(tmp_path / "first") != _contents(tmp_path / "other")
