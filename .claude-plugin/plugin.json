@@ -1,0 +1,28 @@
+{
+  "name": "inventory-lens",
+  "version": "0.0.1",
+  "description": "An inventory-segmentation consultant for 3PL Analysts: profiles your WMS exports with a deterministic engine and guides you through Discovery.",
+  "author": {
+    "name": "ducdeb3rry"
+  },
+  "repository": "https://github.com/ducdeb3rry/inventory-lens",
+  "license": "MIT",
+  "keywords": [
+    "inventory",
+    "segmentation",
+    "3pl",
+    "warehouse",
+    "abc-analysis",
+    "mcp"
+  ],
+  "mcpServers": {
+    "inventory-lens": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "inventory-lens-mcp"
+      ]
+    }
+  }
+}

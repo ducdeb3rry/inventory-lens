@@ -1,0 +1,16 @@
+{
+  "name": "inventory-lens",
+  "owner": {
+    "name": "ducdeb3rry"
+  },
+  "description": "Inventory Lens, as an installable Claude Code plugin.",
+  "plugins": [
+    {
+      "name": "inventory-lens",
+      "source": "./",
+      "description": "An inventory-segmentation consultant for 3PL Analysts, backed by a deterministic MCP engine.",
+      "category": "data",
+      "keywords": ["inventory", "segmentation", "3pl", "warehouse"]
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  seam-1:
+    name: Typecheck, Seam 1 and packaging tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run mypy
+      - name: Seam 1
+        run: uv run pytest -m "not packaging"
+      - name: Plugin launches the engine
+        run: uv run pytest -m packaging
