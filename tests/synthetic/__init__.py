@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
+import duckdb
+
 
 @dataclass(frozen=True)
 class SyntheticOrganization:
@@ -120,6 +122,60 @@ def _write(path: Path, header: list[str], rows: list[list[object]]) -> None:
         writer.writerows(rows)
 
 
+# --- above the supported scale --------------------------------------------------------
+
+LARGE_ITEMS = 60_000  # above the supported scale of about 50,000 Items
+LARGE_MOVEMENTS = 10_500_000  # above the supported scale of about 10,000,000 Movements
+
+
+def _above_supported_scale(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    # Python cannot write ten million rows quickly, so DuckDB generates the Movements from
+    # arithmetic on the row number, offset by values drawn from the seed. One thread keeps
+    # the Parquet file byte-identical between runs.
+    item_offset, day_offset, quantity_offset = (rng.randrange(1_000_000) for _ in range(3))
+    clients = ["NORTHWIND", "SOUTHGATE"]
+    item_master = directory / "item_master.csv"
+    _write(
+        item_master,
+        ["client", "item_code", "description", "category"],
+        [
+            [clients[number % 2], f"IT-{number:05d}",
+             f"{rng.choice(_ADJECTIVES)} {rng.choice(_NOUNS)}", rng.choice(_CATEGORIES)]
+            for number in range(LARGE_ITEMS)
+        ],
+    )
+    movements = directory / "movements.parquet"
+    item = f"(i * 104729 + {item_offset}) % {LARGE_ITEMS}"
+    with duckdb.connect() as con:
+        con.execute("SET threads = 1")
+        con.execute(f"""
+            COPY (
+                SELECT
+                    DATE '2024-01-01' + CAST((i * 7919 + {day_offset}) % 731 AS INTEGER)
+                        AS movement_date,
+                    CASE WHEN {item} % 2 = 0 THEN '{clients[0]}' ELSE '{clients[1]}' END
+                        AS client,
+                    'IT-' || lpad(CAST({item} AS VARCHAR), 5, '0') AS item_code,
+                    CASE WHEN i % 17 = 0 THEN 'RCV' ELSE 'PICK' END AS movement_type,
+                    CAST(1 + (i * 31 + {quantity_offset}) % 24 AS BIGINT) AS quantity,
+                    'SO-' || CAST(i // 3 AS VARCHAR) AS order_ref,
+                    CAST(1 + i % 3 AS BIGINT) AS order_line
+                FROM range({LARGE_MOVEMENTS}) AS rows(i)
+                ORDER BY i
+            ) TO '{movements}' (FORMAT parquet)
+        """)
+    return SyntheticOrganization(
+        name="above-supported-scale",
+        description=(
+            f"A 3PL export larger than Inventory Lens supports: {LARGE_ITEMS:,} Items for 2 "
+            f"Clients in a CSV Item Master, and {LARGE_MOVEMENTS:,} Movements over 2024 and "
+            "2025 in Parquet."
+        ),
+        data_sources={"item_master": item_master, "movements": movements},
+    )
+
+
 ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]] = {
     "clean-baseline-3pl": _clean_baseline_3pl,
+    "above-supported-scale": _above_supported_scale,
 }

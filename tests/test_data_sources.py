@@ -31,7 +31,7 @@ async def test_registering_a_csv_records_it_in_the_workspace_with_a_fingerprint(
         "fingerprint": f"sha256:{SMALL_CSV_SHA256}",
         "size_bytes": len(SMALL_CSV),
     }
-    assert result["data_source"] == expected
+    assert result["data_sources"] == [expected]
     recorded = yaml.safe_load((tmp_path / "inventory-lens" / "data_sources.yaml").read_text())
     assert recorded == {"data_sources": [expected]}
 

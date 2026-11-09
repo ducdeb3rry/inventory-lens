@@ -75,17 +75,24 @@ class _Column:
 
 def profile(record: dict[str, Any]) -> dict[str, Any]:
     """Profile the Data Source described by `record`: row count, and for each column its
-    inferred type, missing-value rate and, for date columns, the date range."""
+    inferred type, missing-value rate and, for date columns, the date range; and whether
+    it is within the supported scale."""
     fingerprint = data_sources.fingerprint(Path(record["path"]))
     with duckdb.connect() as con:
+        columns: list[_Column] = []
+        row: tuple[Any, ...] | None = (0,)
         try:
-            data_sources.read(con, record).create_view("source")
-            columns = [
-                _Column(str(row[0]), str(row[1]))
-                for row in con.execute("DESCRIBE source").fetchall()
-            ]
-            aggregates = ["count(*)"] + [sql for column in columns for sql in column.aggregates()]
-            row = con.execute(f"SELECT {', '.join(aggregates)} FROM source").fetchone()
+            source = data_sources.read(con, record)
+            if source is not None:
+                source.create_view("source")
+                columns = [
+                    _Column(str(name), str(duckdb_type))
+                    for name, duckdb_type, *_ in con.execute("DESCRIBE source").fetchall()
+                ]
+                aggregates = ["count(*)"] + [
+                    sql for column in columns for sql in column.aggregates()
+                ]
+                row = con.execute(f"SELECT {', '.join(aggregates)} FROM source").fetchone()
         except duckdb.Error as error:
             raise data_sources.unreadable(record, error) from error
     assert row is not None
@@ -101,5 +108,6 @@ def profile(record: dict[str, Any]) -> dict[str, Any]:
         "data_source": record["name"],
         "fingerprint": fingerprint,
         "row_count": row_count,
+        "scale": data_sources.scale(record, row_count),
         "columns": described,
     }
