@@ -139,7 +139,7 @@ class Workspace:
 
     def confirm_field_mapping(self, proposal: dict[str, Any]) -> dict[str, Any]:
         """Store the validated `proposal` as the Data Landscape's Field Mapping."""
-        self.withdraw_confirmation()
+        self.reopen_discovery()
         landscape = self.data_landscape()
         landscape["field_mapping"] = {
             "confirmed_at": now(),
@@ -173,11 +173,13 @@ class Workspace:
         self._summary_file.unlink(missing_ok=True)
         return dict(landscape["confirmation"])
 
-    @property
-    def data_landscape_confirmed(self) -> bool:
-        return "confirmation" in self.data_landscape()
+    def landscape_confirmation(self) -> dict[str, Any] | None:
+        """The Data Landscape summary the Analyst confirmed, with the Field Mapping digest
+        and Data Source fingerprints it was measured from, or None."""
+        confirmation = self.data_landscape().get("confirmation")
+        return dict(confirmation) if confirmation is not None else None
 
-    def withdraw_confirmation(self) -> None:
+    def reopen_discovery(self) -> None:
         """Drop the Data Landscape's Confirmation, any summary waiting for it, and
         Discovery's completion: what the Analyst confirmed no longer holds."""
         self._summary_file.unlink(missing_ok=True)

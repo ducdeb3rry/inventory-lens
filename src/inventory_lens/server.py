@@ -65,9 +65,9 @@ def create_server() -> MCPServer:
             "notice": NOTICE,
             "notice_acknowledged": opened.notice_acknowledged,
             "interview": interview.progress(opened.interview()),
-            "discrepancies": discrepancies.listed(opened.interview()),
-            "data_landscape_confirmed": opened.data_landscape_confirmed,
-            "discovery_complete": opened.discovery_complete,
+            "discrepancies": discrepancies.recorded(opened.interview()),
+            "data_landscape_confirmed": _confirmation_holds(opened),
+            "discovery_complete": opened.discovery_complete and _confirmation_holds(opened),
         }
 
     @tool
@@ -242,8 +242,8 @@ def create_server() -> MCPServer:
         })
         return {
             **summary,
-            "discrepancies": discrepancies.listed(opened.interview()),
-            "confirmed": opened.data_landscape_confirmed,
+            "discrepancies": discrepancies.recorded(opened.interview()),
+            "confirmed": _confirmation_holds(opened),
         }
 
     @tool
@@ -256,13 +256,13 @@ def create_server() -> MCPServer:
         completion. Show the Analyst the Discrepancy and ask them to check it."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
-        measured = landscape.value(_summary(_confirmed_mapping(opened)), measure)
+        measured = landscape.measured_value(_summary(_confirmed_mapping(opened)), measure)
         record, discrepancy = discrepancies.record(
             opened.interview(), measure, statement, measured, now()
         )
         opened.record_interview(record)
-        opened.withdraw_confirmation()
-        return {"discrepancy": discrepancy, "discrepancies": discrepancies.listed(record)}
+        opened.reopen_discovery()
+        return {"discrepancy": discrepancy, "discrepancies": discrepancies.recorded(record)}
 
     @tool
     def resolve_discrepancy(
@@ -278,7 +278,7 @@ def create_server() -> MCPServer:
             opened.interview(), discrepancy, resolution, now()
         )
         opened.record_interview(record)
-        return {"discrepancy": resolved, "discrepancies": discrepancies.listed(record)}
+        return {"discrepancy": resolved, "discrepancies": discrepancies.recorded(record)}
 
     @tool
     def confirm_data_landscape(workspace: str) -> dict[str, Any]:
@@ -334,8 +334,9 @@ def create_server() -> MCPServer:
     @tool
     def draft_segmentation_plan(workspace: str) -> dict[str, Any]:
         """Draft the Segmentation Plan from the Defaults and fresh Feasibility Verdicts,
-        replacing any earlier plan. Refused until Discovery is complete. Every choice carries its value, reasoning and source;
-        Infeasible methods are left out with the reason. The plan records the Defaults
+        replacing any earlier plan. Refused until Discovery is complete. Every choice
+        carries its value, reasoning and source; Infeasible methods are left out with the
+        reason. The plan records the Defaults
         version and the Data Source fingerprints, and starts as a draft: show it to the
         Analyst and confirm it with confirm_segmentation_plan only once they agree."""
         opened = Workspace.existing(workspace)
@@ -360,9 +361,9 @@ def create_server() -> MCPServer:
     @tool
     def run_segmentation(workspace: str) -> dict[str, Any]:
         """Perform a Segmentation Run with the confirmed Segmentation Plan. Call this ONLY
-        when the Analyst explicitly asks for a Segmentation Run. Writes the Item classes
-        (CSV and Excel), the Class Summary and a frozen copy of the plan to a new folder
-        under runs/, and returns the Class Summary."""
+        when the Analyst explicitly asks for a Segmentation Run. Refused unless Discovery is
+        complete. Writes the Item classes (CSV and Excel), the Class Summary and a frozen
+        copy of the plan to a new folder under runs/, and returns the Class Summary."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         plan = opened.plan()
@@ -372,6 +373,7 @@ def create_server() -> MCPServer:
                 "it with confirm_segmentation_plan before any Segmentation Run."
             )
         confirmed = _require_current(opened, plan)
+        _completed_discovery(opened)
         result = segmentation.run(confirmed, plan, defaults.load())
         run_id = opened.record_run(plan, result.header, result.rows, result.class_summary)
         return {
@@ -421,14 +423,22 @@ def _confirmed_mapping(workspace: Workspace) -> ConfirmedMapping:
 
 
 def _summary(confirmed: ConfirmedMapping) -> dict[str, Any]:
-    return landscape.summarize(segmentation.measure_landscape(confirmed, defaults.load()), confirmed)
+    measured = segmentation.measure_landscape(confirmed, defaults.load())
+    return landscape.summarize(measured, confirmed)
+
+
+def _confirmation_holds(workspace: Workspace) -> bool:
+    """Whether the Analyst confirmed the Data Landscape and its Data Sources are unchanged
+    since."""
+    confirmation = workspace.landscape_confirmation()
+    return confirmation is not None and not _changed(workspace, confirmation["data_sources"])
 
 
 def _confirmed_landscape(workspace: Workspace) -> ConfirmedMapping:
     """The confirmed Field Mapping, provided the Analyst confirmed the Data Landscape
     measured through it and its Data Sources are unchanged since."""
     confirmed = _confirmed_mapping(workspace)
-    confirmation = workspace.data_landscape().get("confirmation")
+    confirmation = workspace.landscape_confirmation()
     if confirmation is None or confirmation["field_mapping"] != confirmed.digest:
         raise EngineError(
             "The Data Landscape is not confirmed. Summarize it with "

@@ -113,7 +113,7 @@ def _tidy_3pl(
     while hits < total_hits:
         order_number += 1
         client = rng.choice(list(CLIENTS))
-        # The first two orders pin the history to the full calendar year.
+        # The first two orders pin the history to the first and last day.
         offset = {1: 0, 2: days}.get(order_number, rng.randint(0, days))
         day = first_day + timedelta(days=offset)
         codes = items_by_client[client]

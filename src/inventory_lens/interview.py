@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from inventory_lens.errors import EngineError
+from inventory_lens.errors import EngineError, required_text
 
 UNCOVERED = "uncovered"
 COVERED = "covered"
@@ -82,7 +82,7 @@ def record_answer(
     """Add `answer` to `topic` and mark it covered. The target_kpis topic also takes the
     full list of Target KPIs, which replaces any recorded before."""
     _require_topic(topic)
-    answer = _required_text(answer, "The answer")
+    answer = required_text(answer, "The answer")
     kpis = None
     if topic == TARGET_KPIS:
         kpis = _target_kpis(target_kpis)
@@ -123,7 +123,7 @@ def set_status(
         raise InterviewError(
             f"Unknown status {status!r}. Use {NOT_APPLICABLE!r} or {INFERRED_FROM_DATA!r}."
         )
-    reason = _required_text(reason, "The reason")
+    reason = required_text(reason, "The reason")
     if status == INFERRED_FROM_DATA:
         if not TOPICS[topic].can_be_inferred_from_data:
             raise InterviewError(
@@ -187,12 +187,6 @@ def _require_topic(topic: str) -> None:
         raise InterviewError(
             f"Unknown Interview Topic {topic!r}. The topics are: {', '.join(TOPICS)}."
         )
-
-
-def _required_text(value: str, what: str) -> str:
-    if not value.strip():
-        raise InterviewError(f"{what} is empty. Give it in English.")
-    return value.strip()
 
 
 def _target_kpis(given: list[dict[str, Any]] | None) -> list[dict[str, Any]]:

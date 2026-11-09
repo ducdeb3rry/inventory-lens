@@ -295,3 +295,40 @@ async def test_the_short_history_organization_goes_from_discrepancy_to_a_plan(
     assert summary["discrepancies"][0]["status"] == "resolved"
     assert plan["methods"]["ABC"]["included"] is True
     assert plan["methods"]["ABC"]["verdict"] == "feasible_with_caveats"
+
+
+async def test_a_run_is_refused_once_a_new_discrepancy_withdraws_the_confirmation(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _short_history(engine, tmp_path)
+    await _interviewed(engine, workspace)
+    await engine.call("summarize_data_landscape", workspace=workspace)
+    await engine.call("confirm_data_landscape", workspace=workspace)
+    await engine.call("complete_discovery", workspace=workspace)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    await engine.call(
+        "record_discrepancy", workspace=workspace, measure="history_days", statement=THREE_YEARS,
+    )
+
+    error = await engine.call_error("run_segmentation", workspace=workspace)
+
+    assert "Discovery is not complete" in error
+    assert not (Path(workspace) / "runs").exists()
+
+
+async def test_reopening_reports_the_confirmation_withdrawn_once_the_data_changed(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _short_history(engine, tmp_path)
+    await _interviewed(engine, workspace)
+    await engine.call("summarize_data_landscape", workspace=workspace)
+    await engine.call("confirm_data_landscape", workspace=workspace)
+    await engine.call("complete_discovery", workspace=workspace)
+    with (tmp_path / "data" / "movements.csv").open("a") as movements:
+        movements.write("2026-01-05,ACME,ACM-0001,PICK,1,SO-999999,1\n")
+
+    reopened = await engine.call("open_workspace", workspace=workspace)
+
+    assert reopened["data_landscape_confirmed"] is False
+    assert reopened["discovery_complete"] is False

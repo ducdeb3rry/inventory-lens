@@ -10,7 +10,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from inventory_lens.errors import EngineError
+from inventory_lens.errors import EngineError, required_text
 
 OPEN, RESOLVED = "open", "resolved"
 
@@ -20,7 +20,7 @@ def record(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Add an open Discrepancy between `statement` and the `measured` value of `measure`.
     Returns the new record and the Discrepancy."""
-    statement = _required_text(statement, "The statement")
+    statement = required_text(statement, "The statement")
     updated = copy.deepcopy(interview)
     existing = updated.setdefault("discrepancies", [])
     discrepancy = {
@@ -37,27 +37,27 @@ def record(
 
 
 def resolve(
-    interview: dict[str, Any], discrepancy: int, resolution: str, at: str
+    interview: dict[str, Any], discrepancy_id: int, resolution: str, at: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Record how the Analyst resolved Discrepancy `discrepancy`. Returns the new record
-    and the Discrepancy."""
-    resolution = _required_text(resolution, "The resolution")
+    """Record how the Analyst resolved the Discrepancy numbered `discrepancy_id`. Returns
+    the new record and the Discrepancy."""
+    resolution = required_text(resolution, "The resolution")
     updated = copy.deepcopy(interview)
     for entry in updated.get("discrepancies", []):
-        if entry["id"] == discrepancy:
+        if entry["id"] == discrepancy_id:
             entry.update({"status": RESOLVED, "resolution": resolution, "resolved_at": at})
             return updated, dict(entry)
-    known = ", ".join(str(d["id"]) for d in listed(interview)) or "none"
-    raise EngineError(f"There is no Discrepancy {discrepancy}. Recorded: {known}.")
+    known = ", ".join(str(d["id"]) for d in recorded(interview)) or "none"
+    raise EngineError(f"There is no Discrepancy {discrepancy_id}. Recorded: {known}.")
 
 
-def listed(interview: dict[str, Any]) -> list[dict[str, Any]]:
+def recorded(interview: dict[str, Any]) -> list[dict[str, Any]]:
     return [dict(d) for d in interview.get("discrepancies", [])]
 
 
 def require_none_open(interview: dict[str, Any]) -> None:
     """Refuse, naming them, while any Discrepancy is unresolved."""
-    unresolved = [d for d in listed(interview) if d["status"] == OPEN]
+    unresolved = [d for d in recorded(interview) if d["status"] == OPEN]
     if unresolved:
         named = "; ".join(
             f"Discrepancy {d['id']} on {d['measure']}: stated {d['statement']!r}, "
@@ -69,9 +69,3 @@ def require_none_open(interview: dict[str, Any]) -> None:
             "Show each to the Analyst, ask them to check it, and record how they resolve it "
             "with resolve_discrepancy."
         )
-
-
-def _required_text(value: str, what: str) -> str:
-    if not value.strip():
-        raise EngineError(f"{what} is empty. Give it in English.")
-    return value.strip()
