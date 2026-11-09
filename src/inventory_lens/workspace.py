@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from inventory_lens import excel
 from inventory_lens.errors import EngineError
 
 FORMAT_VERSION = 1
@@ -147,6 +150,64 @@ class Workspace:
         self.discard_field_mapping_proposal()
         return dict(landscape["field_mapping"])
 
+    def record_feasibility(self, result: dict[str, Any]) -> None:
+        self._write_yaml(self.root / "feasibility.yaml", {**result, "checked_at": _now()})
+
+    def record_plan(self, plan: dict[str, Any]) -> dict[str, Any]:
+        """Store `plan` as the Workspace's Segmentation Plan and return it as stored."""
+        self._write_yaml(self._plan_file, plan)
+        return self._read_yaml(self._plan_file)
+
+    def plan(self) -> dict[str, Any]:
+        if not self._plan_file.exists():
+            raise WorkspaceError(
+                "There is no Segmentation Plan yet. Draft one with draft_segmentation_plan."
+            )
+        return self._read_yaml(self._plan_file)
+
+    def confirm_plan(self) -> dict[str, Any]:
+        plan = self.plan()
+        plan["status"] = "confirmed"
+        plan["confirmed_at"] = _now()
+        return self.record_plan(plan)
+
+    def record_run(
+        self,
+        plan: dict[str, Any],
+        header: list[str],
+        rows: list[list[Any]],
+        class_summary: dict[str, Any],
+    ) -> str:
+        """Keep a Segmentation Run in a new folder under runs/, numbered 0001, 0002, ...:
+        the classes as CSV and Excel, the Class Summary and a frozen copy of the plan."""
+        runs = self.root / "runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        numbers = [int(path.name) for path in runs.iterdir() if path.name.isdigit()]
+        run_id = f"{max(numbers, default=0) + 1:04d}"
+        folder = self.run_folder(run_id)
+        folder.mkdir()
+        with (folder / "classes.csv").open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(header)
+            writer.writerows([[_cell(value) for value in row] for row in rows])
+        excel.write_table(
+            folder / "classes.xlsx", "classes", header,
+            [[float(value) if isinstance(value, Decimal) else value for value in row]
+             for row in rows],
+        )
+        self._write_yaml(folder / "class_summary.yaml", class_summary)
+        self._write_yaml(folder / "plan.yaml", plan)
+        self._write_yaml(folder / "run.yaml", {
+            "run": run_id,
+            "ran_at": _now(),
+            "defaults_version": plan["defaults_version"],
+            "data_sources": plan["data_sources"],
+        })
+        return run_id
+
+    def run_folder(self, run_id: str) -> Path:
+        return self.root / "runs" / run_id
+
     def data_landscape(self) -> dict[str, Any]:
         return self._read_yaml(self._landscape_file) if self._landscape_file.exists() else {}
 
@@ -177,6 +238,10 @@ class Workspace:
         return self.root / "data_sources.yaml"
 
     @property
+    def _plan_file(self) -> Path:
+        return self.root / "segmentation_plan.yaml"
+
+    @property
     def _landscape_file(self) -> Path:
         return self.root / "data_landscape.yaml"
 
@@ -196,3 +261,7 @@ class Workspace:
         path.write_text(
             yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8"
         )
+
+
+def _cell(value: Any) -> Any:
+    return format(value, "f") if isinstance(value, Decimal) else value

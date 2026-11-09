@@ -148,3 +148,13 @@ def _converted(value: Any, type_: str) -> Any:
     if type_ == "TIMESTAMP" and not isinstance(value, datetime):
         return datetime.combine(value, time())
     return value
+
+
+def write_table(file: Path, title: str, header: Sequence[str], rows: Sequence[Sequence[Any]]) -> None:
+    """Write `rows` under `header` to a new workbook `file` with one sheet, `title`."""
+    workbook = openpyxl.Workbook(write_only=True)
+    sheet = workbook.create_sheet(title)
+    sheet.append(list(header))
+    for row in rows:
+        sheet.append(list(row))
+    workbook.save(file)

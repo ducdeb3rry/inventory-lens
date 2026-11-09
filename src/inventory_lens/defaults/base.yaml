@@ -1,0 +1,73 @@
+# Inventory Lens Defaults: the versioned, source-cited starting values for method
+# parameters, Method Requirements, Data Treatments and the Policy Library.
+#
+# Every entry has a `value` and a `source`: a citation, or "convention, no source".
+# Sources are detailed in docs/research/3pl-defaults.md. Change a value by pull request
+# and bump `version`; every Segmentation Plan records the version it was built from.
+#
+# Overlays: another file in this folder may declare `extends: base` with its own
+# `version` and only the `values` it changes, for example an industry overlay. Its
+# version is recorded as "<base version>+<name>.<overlay version>".
+#
+# The v1 values target the 3PL warehouse operator (ADR-0003).
+version: 1.0.0
+values:
+  segmentation_level:
+    applies_to: Segmentation Plan
+    value: items_warehouse_wide
+    source: convention, no source
+    reasoning: >-
+      Storage Zones and pick faces are shared by every Client in the warehouse, so Items
+      are classed warehouse-wide unless the Analyst asks for another Segmentation Level.
+  demand.movement_types:
+    applies_to: Data Treatment
+    value: [pick]
+    source: convention, no source
+    reasoning: >-
+      Only picks count as demand: receipts, internal moves, adjustments and returns do not
+      take labour at the pick face in the same way.
+  abc.basis:
+    applies_to: "Segmentation Method: ABC"
+    value: units_picked
+    source: >-
+      ADR-0003; Bartholdi & Hackman, Warehouse & Distribution Science 0.98.1, §14.2.1,
+      p. 234
+    reasoning: >-
+      WMS exports almost always hold pick quantities but often lack unit cost, and the
+      operator's goals (slotting, cycle counting, labour) follow pick activity, not value.
+  abc.cut_off_rule:
+    applies_to: "Segmentation Method: ABC"
+    value: cumulative_share
+    source: >-
+      SAP, ABC Analysis (Extended Warehouse Management), S/4HANA 2025; Oracle, Inventory
+      User's Guide R12.1, ABC Analysis
+    reasoning: >-
+      Items are ranked by their share of the ABC Basis, and the classes are cut on the
+      running total of those shares, as in SAP EWM's pick-activity ABC.
+  abc.cut_offs:
+    applies_to: "Segmentation Method: ABC"
+    value: {A: 80, B: 95}
+    source: >-
+      SAP, ABC Analysis (Extended Warehouse Management), S/4HANA 2025: A = 80%, B = 15%,
+      C = 5% of pick warehouse tasks
+    reasoning: >-
+      A holds the Items making up the first 80% of units picked, B the next 15%, and C the
+      rest, including Items with no picks.
+  abc.boundary_item:
+    applies_to: "Segmentation Method: ABC"
+    value: lower_class
+    source: >-
+      SAP, ABC Analysis (Extended Warehouse Management), S/4HANA 2025, worked example; the
+      first-Item exception is convention, no source (docs/research/3pl-defaults.md, Open
+      question 2)
+    reasoning: >-
+      An Item whose share takes the running total past a Cut-off goes one class down. The
+      exception is the first Item of a class: it stays in that class even if it crosses the
+      Cut-off, so that a dominant top Item is classed A rather than leaving A empty.
+  abc.look_back_weeks:
+    applies_to: "Segmentation Method: ABC"
+    value: 52
+    source: convention, no source
+    reasoning: >-
+      The last 52 weeks (364 days) of Movements, ending on and including the latest
+      Movement date, cover one full season; with less history, all of it is used.

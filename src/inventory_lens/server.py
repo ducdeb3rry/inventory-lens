@@ -9,7 +9,8 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from inventory_lens import data_sources, field_mapping, profiler
+from inventory_lens import data_sources, defaults, field_mapping, plans, profiler, segmentation
+from inventory_lens.canonical import ConfirmedMapping
 from inventory_lens.canonical_model import ITEM_IDENTITY
 from inventory_lens.errors import EngineError
 from inventory_lens.notice import NOTICE
@@ -170,7 +171,121 @@ def create_server() -> MCPServer:
             "scale": scales,
         }
 
+    @tool
+    def check_feasibility(workspace: str) -> dict[str, Any]:
+        """Give a Feasibility Verdict for each Segmentation Method: feasible,
+        feasible_with_caveats or infeasible, with the `reason`, the `caveats`, and each
+        Method Requirement's status and detail. Verdicts are computed from the data as
+        measured through the confirmed Field Mapping, never from what the Analyst said;
+        report them as returned."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        return _checked_feasibility(opened, _confirmed_mapping(opened), defaults.load())
+
+    @tool
+    def draft_segmentation_plan(workspace: str) -> dict[str, Any]:
+        """Draft the Segmentation Plan from the Defaults and fresh Feasibility Verdicts,
+        replacing any earlier plan. Every choice carries its value, reasoning and source;
+        Infeasible methods are left out with the reason. The plan records the Defaults
+        version and the Data Source fingerprints, and starts as a draft: show it to the
+        Analyst and confirm it with confirm_segmentation_plan only once they agree."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        confirmed = _confirmed_mapping(opened)
+        loaded = defaults.load()
+        verdicts = _checked_feasibility(opened, confirmed, loaded)
+        plan = plans.draft(loaded, verdicts, confirmed.fingerprints, confirmed.digest)
+        return opened.record_plan(plan)
+
+    @tool
+    def confirm_segmentation_plan(workspace: str) -> dict[str, Any]:
+        """Mark the drafted Segmentation Plan as confirmed. Call this only after showing
+        the Analyst the plan's choices with their reasoning and getting their explicit
+        agreement. Refused if its Data Sources or the Field Mapping changed since it was
+        drafted."""
+        opened = Workspace.existing(workspace)
+        _require_current(opened, opened.plan())
+        return opened.confirm_plan()
+
+    @tool
+    def run_segmentation(workspace: str) -> dict[str, Any]:
+        """Perform a Segmentation Run with the confirmed Segmentation Plan. Call this ONLY
+        when the Analyst explicitly asks for a Segmentation Run. Writes the Item classes
+        (CSV and Excel), the Class Summary and a frozen copy of the plan to a new folder
+        under runs/, and returns the Class Summary."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        plan = opened.plan()
+        if plan["status"] != "confirmed":
+            raise EngineError(
+                "The Segmentation Plan is still a draft. Show it to the Analyst and confirm "
+                "it with confirm_segmentation_plan before any Segmentation Run."
+            )
+        confirmed = _require_current(opened, plan)
+        result = segmentation.run(confirmed, plan, defaults.load())
+        run_id = opened.record_run(plan, result.header, result.rows, result.class_summary)
+        return {
+            "run": run_id,
+            "folder": str(opened.run_folder(run_id)),
+            "class_summary": result.class_summary,
+        }
+
     return server
+
+
+def _checked_feasibility(
+    workspace: Workspace, confirmed: ConfirmedMapping, loaded: defaults.Defaults
+) -> dict[str, Any]:
+    result = segmentation.check_feasibility(confirmed, loaded)
+    workspace.record_feasibility(result)
+    return result
+
+
+def _changed(workspace: Workspace, fingerprints: dict[str, str]) -> list[str]:
+    """The Data Sources whose files no longer have the recorded fingerprints."""
+    return [
+        name for name, fingerprint in fingerprints.items()
+        if data_sources.has_changed(workspace.data_source(name), fingerprint)
+    ]
+
+
+def _confirmed_mapping(workspace: Workspace) -> ConfirmedMapping:
+    """The Data Landscape's confirmed Field Mapping, provided its Data Sources are
+    unchanged since it was confirmed."""
+    confirmed = workspace.data_landscape().get("field_mapping")
+    if confirmed is None:
+        raise EngineError(
+            "There is no confirmed Field Mapping yet. Propose one, validate it, show the "
+            "Analyst the evidence and confirm it first."
+        )
+    changed = _changed(workspace, confirmed["data_sources"])
+    if changed:
+        raise EngineError(
+            f"{', '.join(changed)} changed since the Field Mapping was confirmed. Profile "
+            "it again, then validate and confirm the Field Mapping again."
+        )
+    records = {name: workspace.data_source(name) for name in confirmed["data_sources"]}
+    return ConfirmedMapping(
+        confirmed["mapping"], confirmed["evidence"], dict(confirmed["data_sources"]), records
+    )
+
+
+def _require_current(workspace: Workspace, plan: dict[str, Any]) -> ConfirmedMapping:
+    """The confirmed Field Mapping `plan` was drafted from, refused if the plan's Data
+    Sources changed or the Field Mapping was confirmed again since."""
+    changed = _changed(workspace, plan["data_sources"])
+    if changed:
+        raise EngineError(
+            f"{', '.join(changed)} changed since the Segmentation Plan was drafted. Profile "
+            "it again, confirm the Field Mapping again and draft a new Segmentation Plan."
+        )
+    confirmed = _confirmed_mapping(workspace)
+    if confirmed.digest != plan.get("field_mapping"):
+        raise EngineError(
+            "A different Field Mapping was confirmed after the Segmentation Plan was drafted. "
+            "Draft a new Segmentation Plan from it and confirm that."
+        )
+    return confirmed
 
 
 def _item_identity(workspace: Workspace, name: str) -> tuple[str, str] | None:

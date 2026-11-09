@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -77,17 +78,23 @@ def has_changed(record: dict[str, Any], expected: str) -> bool:
 
 
 def read(
-    con: duckdb.DuckDBPyConnection, record: dict[str, Any], table: str = "excel_sheet"
+    con: duckdb.DuckDBPyConnection,
+    record: dict[str, Any],
+    table: str = "excel_sheet",
+    text_columns: Sequence[str] = (),
 ) -> duckdb.DuckDBPyRelation | None:
     """Read the Data Source described by `record`, or None if it holds no columns at all
     (an empty sheet). Column types are inferred from every row, so the result does not
     depend on sampling; Parquet carries its own types. An Excel sheet is loaded into the
-    temporary table `table`, so Data Sources read on one connection need distinct names."""
+    temporary table `table`, so Data Sources read on one connection need distinct names.
+    A CSV's `text_columns` are read as the text they hold, so that a date column can be
+    parsed with a format the Analyst confirmed rather than the one DuckDB guessed."""
     if record["format"] == "parquet":
         return con.read_parquet(record["path"])
     if record["format"] == "excel":
         return excel.read_sheet(con, Path(record["path"]), record["sheet"], table)
-    return con.read_csv(record["path"], header=True, sample_size=-1)
+    dtype = {column: "VARCHAR" for column in text_columns}
+    return con.read_csv(record["path"], header=True, sample_size=-1, dtype=dtype or None)
 
 
 def scale(record: dict[str, Any], row_count: int, item_count: int | None = None) -> dict[str, Any]:

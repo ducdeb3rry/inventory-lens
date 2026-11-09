@@ -18,3 +18,8 @@ def items(view: str, client: str, item_code: str) -> str:
         f"count(*) AS rows FROM {view} "
         f"WHERE {client} IS NOT NULL AND {item_code} IS NOT NULL GROUP BY ALL"
     )
+
+
+def literal(text: str) -> str:
+    """`text` as a DuckDB string literal."""
+    return "'" + text.replace("'", "''") + "'"
