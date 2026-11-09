@@ -17,6 +17,7 @@ class Measurements:
     movements: int
     earliest: date | None  # of every Movement with a readable date
     latest: date | None
+    demand_types: tuple[str, ...]  # the Movement Types that count as demand
     pick_codes: tuple[str, ...]  # movement codes mapped to a demand Movement Type
     pick_movements: int
     unreadable_picks: int  # picks whose date or quantity cannot be read
@@ -124,6 +125,7 @@ def measure(
         movements=int(row[0]),
         earliest=row[1],
         latest=row[2],
+        demand_types=tuple(demand_types),
         pick_codes=tuple(demand),
         pick_movements=int(row[3]),
         unreadable_picks=int(row[4]),

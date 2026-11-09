@@ -203,7 +203,20 @@ class Workspace:
             raise WorkspaceError(
                 "There is no Segmentation Plan yet. Draft one with draft_segmentation_plan."
             )
-        return self._read_yaml(self._plan_file)
+        # The Analyst may edit the plan by hand, so it may not even be YAML.
+        try:
+            plan = yaml.safe_load(self._plan_file.read_text(encoding="utf-8"))
+        except yaml.YAMLError as error:
+            raise WorkspaceError(
+                f"{self._plan_file.name} is not valid YAML: {error} Fix the file, or draft a "
+                "new Segmentation Plan with draft_segmentation_plan."
+            ) from error
+        if not isinstance(plan, dict):
+            raise WorkspaceError(
+                f"{self._plan_file.name} must hold a Segmentation Plan: a mapping with its "
+                "`choices` and `methods`. Fix the file, or draft a new one."
+            )
+        return plan
 
     def confirm_plan(self) -> dict[str, Any]:
         plan = self.plan()
@@ -217,9 +230,11 @@ class Workspace:
         header: list[str],
         rows: list[list[Any]],
         class_summary: dict[str, Any],
+        overrides: dict[str, str],
     ) -> str:
         """Keep a Segmentation Run in a new folder under runs/, numbered 0001, 0002, ...:
-        the classes as CSV and Excel, the Class Summary and a frozen copy of the plan."""
+        the classes as CSV and Excel, the Class Summary, a frozen copy of the plan and the
+        Analyst's `overrides` of Infeasible verdicts it ran with."""
         runs = self.root / "runs"
         runs.mkdir(parents=True, exist_ok=True)
         numbers = [int(path.name) for path in runs.iterdir() if path.name.isdigit()]
@@ -242,6 +257,7 @@ class Workspace:
             "ran_at": now(),
             "defaults_version": plan["defaults_version"],
             "data_sources": plan["data_sources"],
+            "overrides": overrides,
         })
         return run_id
 

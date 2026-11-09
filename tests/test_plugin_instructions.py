@@ -58,3 +58,12 @@ def test_the_instructions_surface_every_discrepancy_and_ask_for_confirmation() -
     assert "Show the Analyst every Discrepancy" in skill
     assert "the measured value is the one used" in skill
     assert "Call `confirm_data_landscape` only after they explicitly confirm" in skill
+
+
+def test_the_instructions_change_the_plan_only_as_the_analyst_asks() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    assert "`update_segmentation_plan`" in skill
+    assert "Never override a verdict on your own." in skill
+    assert "record their decision as an `override` with their reason" in skill
+    assert "A plan edited by hand is checked before it is confirmed or run" in skill

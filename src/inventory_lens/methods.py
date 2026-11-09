@@ -19,6 +19,9 @@ MET, CAVEAT, UNMET = "met", "caveat", "unmet"
 # A check gives a status and a sentence for the Analyst, with numbers from the data.
 Check = Callable[[Measurements, Defaults], tuple[str, str]]
 
+# A parameter's check gives what is wrong with a value, for the Analyst, or None.
+Accepts = Callable[[Any], str | None]
+
 
 @dataclass(frozen=True)
 class Requirement:
@@ -31,12 +34,54 @@ class Requirement:
 class Method:
     name: str
     description: str
-    parameters: tuple[str, ...]  # Defaults keys, in plan order
+    parameters: dict[str, Accepts]  # Defaults keys, in plan order, with their checks
+    look_back: str  # the parameter giving the Look-back Window in weeks
     requirements: tuple[Requirement, ...]
     classify: Callable[[duckdb.DuckDBPyConnection, dict[str, Any], Measurements], list[dict[str, Any]]]
 
 
+def one_of(*supported: str) -> Accepts:
+    """Accepts only the `supported` values: the ones the engine implements."""
+    def accepts(value: Any) -> str | None:
+        if value in supported:
+            return None
+        return f"{shown(value)} is not supported. Supported: {', '.join(supported)}."
+    return accepts
+
+
+def whole_weeks(value: Any) -> str | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return None
+    return f"{shown(value)} must be a whole number of weeks, at least 1."
+
+
+def shown(value: Any) -> str:
+    return repr(value) if isinstance(value, str) else str(value)
+
+
+def _is_percentage(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 # --- ABC by units picked ---------------------------------------------------------------
+
+def _abc_cut_offs(value: Any) -> str | None:
+    """Cut-offs on the cumulative share, in percent: A below B, both between 0 and 100,
+    so that each class holds some share."""
+    if not isinstance(value, dict) or sorted(value) != ["A", "B"]:
+        return f"{shown(value)} needs a Cut-off for A and for B, such as {{A: 80, B: 95}}."
+    for name in ("A", "B"):
+        if not _is_percentage(value[name]):
+            return f"{name} ({shown(value[name])}) must be a percentage, such as 80."
+    a, b = value["A"], value["B"]
+    if a <= 0:
+        return f"A ({shown(a)}) must be above 0."
+    if b <= a:
+        return f"B ({shown(b)}) must be above A ({shown(a)}): it is the cumulative share at the end of B."
+    if b >= 100:
+        return f"B ({shown(b)}) must be below 100, so that C holds the rest."
+    return None
+
 
 _ABC_FIELDS = ("date", "client", "item_code", "quantity", "movement_type")
 
@@ -51,9 +96,10 @@ def _required_fields(measured: Measurements, _: Defaults) -> tuple[str, str]:
 
 def _picks(measured: Measurements, _: Defaults) -> tuple[str, str]:
     if not measured.pick_codes:
+        types = ", ".join(measured.demand_types)
         return UNMET, (
-            "No movement code is mapped to the pick Movement Type, so there is no demand "
-            "to rank Items by."
+            f"No movement code is mapped to a Movement Type that counts as demand ({types}), "
+            "so there is no demand to rank Items by."
         )
     readable = measured.pick_movements - measured.unreadable_picks
     if readable <= 0:
@@ -213,10 +259,14 @@ def _abc_class(
 ABC = Method(
     name="ABC",
     description="Classes Items by their share of units picked: A, B and C.",
-    parameters=(
-        "abc.basis", "abc.cut_off_rule", "abc.cut_offs", "abc.boundary_item",
-        "abc.look_back_weeks",
-    ),
+    parameters={
+        "abc.basis": one_of("units_picked"),
+        "abc.cut_off_rule": one_of("cumulative_share"),
+        "abc.cut_offs": _abc_cut_offs,
+        "abc.boundary_item": one_of("lower_class"),
+        "abc.look_back_weeks": whole_weeks,
+    },
+    look_back="abc.look_back_weeks",
     requirements=(
         Requirement("required_fields", "Movements map date, Client, item code, quantity and "
                     "Movement Type.", _required_fields),

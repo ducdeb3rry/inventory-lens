@@ -1,0 +1,440 @@
+"""Segmentation Plan editing: through update_segmentation_plan or by hand in
+segmentation_plan.yaml, and overrides of an Infeasible verdict."""
+
+import csv
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from conftest import Engine
+from test_segmentation import HAND_ITEMS, HAND_MOVEMENTS, _hand_made
+
+pytestmark = pytest.mark.anyio
+
+
+def _yaml(path: Path) -> dict[str, Any]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def _plan_file(workspace: str) -> Path:
+    return Path(workspace) / "segmentation_plan.yaml"
+
+
+async def _drafted(engine: Engine, tmp_path: Path) -> str:
+    workspace = await _hand_made(engine, tmp_path, HAND_MOVEMENTS, items=HAND_ITEMS)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    return workspace
+
+
+async def _run(engine: Engine, workspace: str) -> dict[str, Any]:
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    run = await engine.call("run_segmentation", workspace=workspace)
+    with (Path(workspace) / "runs" / run["run"] / "classes.csv").open(newline="") as stream:
+        run["rows"] = list(csv.DictReader(stream))
+    return run
+
+
+def _classes(run: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(row["item_code"], row["abc_class"]) for row in run["rows"]]
+
+
+def _cut_offs(a: float, b: float, reasoning: str = "The Analyst wants a smaller A class.") -> dict[str, Any]:
+    return {"methods": {"ABC": {"parameters": {
+        "abc.cut_offs": {"value": {"A": a, "B": b}, "reasoning": reasoning},
+    }}}}
+
+
+async def test_the_analyst_changes_the_cut_offs_and_the_run_uses_them(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # HAND_MOVEMENTS' running totals of units picked are 50, 75, 85, 93, 98 and 100 (of
+    # 100). With Cut-offs of 70% and 90%: A1 (50) is A; A2 takes the total past 70%
+    # while A already has an Item, so it is B; A3 (85) is B; A4 takes it past 90% while
+    # B already has Items, so it is C, with every Item after it.
+    workspace = await _drafted(engine, tmp_path)
+
+    plan = await engine.call(
+        "update_segmentation_plan", workspace=workspace,
+        changes=_cut_offs(70, 90, "Golden-zone space holds only about 70% of picks."),
+    )
+    stored = _yaml(_plan_file(workspace))
+    run = await _run(engine, workspace)
+
+    cut_offs = plan["methods"]["ABC"]["parameters"]["abc.cut_offs"]
+    assert cut_offs["value"] == {"A": 70, "B": 90}
+    assert cut_offs["reasoning"] == "Golden-zone space holds only about 70% of picks."
+    assert cut_offs["source"] == "Analyst"
+    assert plan == stored
+    assert _classes(run)[:5] == [
+        ("A1", "A"), ("A2", "B"), ("A3", "B"), ("A4", "C"), ("A5", "C"),
+    ]
+
+
+@pytest.mark.parametrize(("value", "problem"), [
+    ({"A": 95, "B": 90}, "B (90) must be above A (95)"),
+    ({"A": 80, "B": 100}, "B (100) must be below 100"),
+    ({"A": 0, "B": 95}, "A (0) must be above 0"),
+    ({"A": 80}, "needs a Cut-off for A and for B"),
+    ({"A": 80, "B": 95, "C": 100}, "needs a Cut-off for A and for B"),
+    ({"A": "eighty", "B": 95}, "A ('eighty') must be a percentage"),
+    (80, "needs a Cut-off for A and for B"),
+])
+async def test_cut_offs_that_do_not_add_up_are_rejected_and_the_plan_is_unchanged(
+    engine: Engine, tmp_path: Path, value: Any, problem: str
+) -> None:
+    workspace = await _drafted(engine, tmp_path)
+    before = _plan_file(workspace).read_text(encoding="utf-8")
+
+    error = await engine.call_error(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"methods": {"ABC": {"parameters": {
+            "abc.cut_offs": {"value": value, "reasoning": "Asked by the Analyst."},
+        }}}},
+    )
+
+    assert "abc.cut_offs" in error
+    assert problem in error
+    assert _plan_file(workspace).read_text(encoding="utf-8") == before
+
+
+REASON = "Asked by the Analyst."
+
+
+@pytest.mark.parametrize(("changes", "problem"), [
+    ({"methods": {"ABC": {"parameters": {"abc.cutoffs": {"value": 1, "reasoning": REASON}}}}},
+     "ABC has no parameter 'abc.cutoffs'. Its parameters: abc.basis, abc.cut_off_rule, "
+     "abc.cut_offs, abc.boundary_item, abc.look_back_weeks."),
+    ({"methods": {"XYZ": {"parameters": {}}}},
+     "There is no Segmentation Method 'XYZ' in the plan. Methods: ABC."),
+    ({"choices": {"demand": {"value": ["pick"], "reasoning": REASON}}},
+     "There is no plan choice 'demand'. Choices: segmentation_level, demand.movement_types."),
+    ({"methods": {"ABC": {"parameters": {"abc.basis": {"value": "hits", "reasoning": REASON}}}}},
+     "ABC parameter abc.basis: 'hits' is not supported. Supported: units_picked."),
+    ({"methods": {"ABC": {"parameters": {"abc.look_back_weeks": {"value": 0, "reasoning": REASON}}}}},
+     "ABC parameter abc.look_back_weeks: 0 must be a whole number of weeks, at least 1."),
+    ({"methods": {"ABC": {"parameters": {"abc.look_back_weeks": {"value": 26}}}}},
+     "ABC parameter abc.look_back_weeks needs the Analyst's reasoning"),
+    ({"choices": {"segmentation_level": {"value": "stocking_points", "reasoning": REASON}}},
+     "segmentation_level: 'stocking_points' is not supported. Supported: items_warehouse_wide."),
+    ({"choices": {"demand.movement_types": {"value": ["pick", "sale"], "reasoning": REASON}}},
+     "demand.movement_types: 'sale' is not a Movement Type."),
+    ({"choices": {"demand.movement_types": {"value": [], "reasoning": REASON}}},
+     "demand.movement_types: needs at least one Movement Type"),
+    ({"plan": "replace"},
+     "Changes may only name `choices` and `methods`"),
+])
+async def test_changes_naming_unknown_parameters_or_values_are_rejected(
+    engine: Engine, tmp_path: Path, changes: dict[str, Any], problem: str
+) -> None:
+    workspace = await _drafted(engine, tmp_path)
+    before = _plan_file(workspace).read_text(encoding="utf-8")
+
+    error = await engine.call_error("update_segmentation_plan", workspace=workspace, changes=changes)
+
+    assert problem in error
+    assert _plan_file(workspace).read_text(encoding="utf-8") == before
+
+
+async def test_every_problem_in_a_change_is_named_at_once(engine: Engine, tmp_path: Path) -> None:
+    workspace = await _drafted(engine, tmp_path)
+
+    error = await engine.call_error(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"methods": {"ABC": {"parameters": {
+            "abc.cut_offs": {"value": {"A": 95, "B": 90}, "reasoning": REASON},
+            "abc.look_back_weeks": {"value": -1, "reasoning": REASON},
+        }}}},
+    )
+
+    assert "abc.cut_offs" in error and "abc.look_back_weeks" in error
+
+
+# Every pick is recorded as a negative quantity, so ABC is Infeasible: no Item's picks
+# add up to more than zero.
+NEGATIVE_PICKS = "2025-06-01,ACME,A1,PICK,-5\n2025-06-02,ACME,A2,PICK,-3\n"
+OVERRIDE = "The Analyst wants every Item listed in C to review its negative picks."
+
+
+async def test_an_overridden_infeasible_method_is_included_and_the_override_shows_in_the_run(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _hand_made(engine, tmp_path, NEGATIVE_PICKS)
+    drafted = await engine.call("draft_segmentation_plan", workspace=workspace)
+
+    plan = await engine.call(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"methods": {"ABC": {"override": OVERRIDE}}},
+    )
+    run = await _run(engine, workspace)
+
+    assert drafted["methods"]["ABC"]["included"] is False
+    abc = plan["methods"]["ABC"]
+    assert abc["included"] is True
+    assert abc["verdict"] == "infeasible"
+    assert abc["override"]["reason"] == OVERRIDE
+    assert "negative" in abc["override"]["verdict_reason"]
+    assert OVERRIDE in abc["reasoning"]
+    folder = Path(workspace) / "runs" / run["run"]
+    summary = run["class_summary"]["ABC"]
+    assert summary["verdict"] == "infeasible"
+    assert summary["override"]["reason"] == OVERRIDE
+    assert _yaml(folder / "class_summary.yaml") == run["class_summary"]
+    assert _yaml(folder / "run.yaml")["overrides"] == {"ABC": OVERRIDE}
+    assert _yaml(folder / "plan.yaml")["methods"]["ABC"]["override"]["reason"] == OVERRIDE
+    assert _classes(run) == [("A2", "C"), ("A1", "C")]
+
+
+async def test_an_infeasible_method_cannot_be_included_without_an_override(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _hand_made(engine, tmp_path, NEGATIVE_PICKS)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    before = _plan_file(workspace).read_text(encoding="utf-8")
+
+    error = await engine.call_error(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"methods": {"ABC": {"included": True}}},
+    )
+
+    assert "ABC is Infeasible with this plan" in error
+    assert "negative" in error
+    assert "`override`" in error
+    assert _plan_file(workspace).read_text(encoding="utf-8") == before
+
+
+async def test_a_feasible_method_has_no_verdict_to_override(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _drafted(engine, tmp_path)
+
+    error = await engine.call_error(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"methods": {"ABC": {"override": OVERRIDE}}},
+    )
+
+    assert "no Infeasible verdict to override" in error
+
+
+async def test_a_change_that_makes_an_included_method_infeasible_needs_an_override(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # HAND_MOVEMENTS map no movement code to return, so with returns as the only demand
+    # ABC has nothing to rank.
+    workspace = await _drafted(engine, tmp_path)
+    returns = {"demand.movement_types": {"value": ["return"], "reasoning": REASON}}
+
+    refused = await engine.call_error(
+        "update_segmentation_plan", workspace=workspace, changes={"choices": returns},
+    )
+    plan = await engine.call(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"choices": returns, "methods": {"ABC": {"override": OVERRIDE}}},
+    )
+
+    assert "ABC is Infeasible with this plan" in refused
+    assert "return" in refused
+    assert plan["methods"]["ABC"]["verdict"] == "infeasible"
+    assert plan["methods"]["ABC"]["override"]["reason"] == OVERRIDE
+
+
+async def test_a_longer_look_back_window_lets_the_analyst_include_a_method_left_out(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # The only pick is on 2024-01-01, outside the 52 weeks ending 2025-06-01, but inside
+    # 104 weeks (from 2023-06-05). With 518 days of history, less than 104 weeks, ABC is
+    # Feasible with Caveats.
+    workspace = await _hand_made(
+        engine, tmp_path, "2024-01-01,ACME,A1,PICK,5\n2025-06-01,ACME,A1,RCV,5\n"
+    )
+    drafted = await engine.call("draft_segmentation_plan", workspace=workspace)
+
+    plan = await engine.call(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"methods": {"ABC": {"included": True, "parameters": {
+            "abc.look_back_weeks": {"value": 104, "reasoning": "Two seasons of picks."},
+        }}}},
+    )
+    run = await _run(engine, workspace)
+
+    assert drafted["methods"]["ABC"]["verdict"] == "infeasible"
+    abc = plan["methods"]["ABC"]
+    assert (abc["included"], abc["verdict"]) == (True, "feasible_with_caveats")
+    assert "override" not in abc
+    assert "518 days" in abc["reasoning"]
+    assert run["class_summary"]["ABC"]["look_back_window"]["start"] == "2024-01-01"
+    assert _classes(run) == [("A1", "A")]
+
+
+async def test_leaving_a_method_out_records_the_analysts_reason(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _drafted(engine, tmp_path)
+
+    plan = await engine.call(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"methods": {"ABC": {"included": False, "reasoning": "Slotting is fixed."}}},
+    )
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    error = await engine.call_error("run_segmentation", workspace=workspace)
+
+    assert plan["methods"]["ABC"]["included"] is False
+    assert "Slotting is fixed." in plan["methods"]["ABC"]["reasoning"]
+    assert "no Segmentation Method" in error
+
+
+async def _hand_edited(
+    engine: Engine, tmp_path: Path, edit: Any, movements: str = HAND_MOVEMENTS
+) -> str:
+    """A confirmed plan, then edited by hand: `edit` changes the YAML data in place."""
+    workspace = await _hand_made(engine, tmp_path, movements, items=HAND_ITEMS)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    plan = _yaml(_plan_file(workspace))
+    edit(plan)
+    _plan_file(workspace).write_text(yaml.safe_dump(plan, sort_keys=False), encoding="utf-8")
+    return workspace
+
+
+def _abc_parameter(plan: dict[str, Any], key: str) -> dict[str, Any]:
+    parameter = plan["methods"]["ABC"]["parameters"][key]
+    assert isinstance(parameter, dict)
+    return parameter
+
+
+async def test_a_plan_edited_by_hand_runs_with_its_values(engine: Engine, tmp_path: Path) -> None:
+    def edit(plan: dict[str, Any]) -> None:
+        _abc_parameter(plan, "abc.cut_offs").update(
+            value={"A": 70, "B": 90}, reasoning="Golden-zone space.", source="Analyst",
+        )
+
+    workspace = await _hand_edited(engine, tmp_path, edit)
+
+    run = await engine.call("run_segmentation", workspace=workspace)
+
+    # As worked by hand in the first test: Cut-offs of 70% and 90%.
+    classes = run["class_summary"]["ABC"]["classes"]
+    assert [(c["class"], c["items"]) for c in classes] == [("A", 1), ("B", 2), ("C", 5)]
+
+
+def _set(path: list[str], value: Any) -> Any:
+    def edit(plan: dict[str, Any]) -> None:
+        target = plan
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+    return edit
+
+
+def _delete(path: list[str]) -> Any:
+    def edit(plan: dict[str, Any]) -> None:
+        target = plan
+        for key in path[:-1]:
+            target = target[key]
+        del target[path[-1]]
+    return edit
+
+
+ABC_PARAMETERS = ["methods", "ABC", "parameters"]
+
+
+@pytest.mark.parametrize(("edit", "problem"), [
+    (_set([*ABC_PARAMETERS, "abc.cut_offs", "value"], {"A": 95, "B": 90}),
+     "ABC parameter abc.cut_offs: B (90) must be above A (95)"),
+    (_set([*ABC_PARAMETERS, "abc.cutoffs"], {"value": 1, "reasoning": "x", "source": "x"}),
+     "ABC has no parameter 'abc.cutoffs'"),
+    (_delete([*ABC_PARAMETERS, "abc.look_back_weeks"]),
+     "ABC is missing parameter abc.look_back_weeks"),
+    (_set([*ABC_PARAMETERS, "abc.look_back_weeks", "vlaue"], 26),
+     "ABC parameter abc.look_back_weeks has 'vlaue', which a plan entry does not take"),
+    (_set([*ABC_PARAMETERS, "abc.basis", "reasoning"], ""),
+     "ABC parameter abc.basis needs its reasoning"),
+    (_delete(["choices", "demand.movement_types", "source"]),
+     "demand.movement_types needs its source"),
+    (_set(["choices", "demand.movement_types", "value"], "pick"),
+     "demand.movement_types: needs at least one Movement Type"),
+    (_set(["methods", "ABC", "included"], "yes"),
+     "ABC `included` must be true or false"),
+    (_set(["methods", "XYZ"], {}),
+     "There is no Segmentation Method 'XYZ'"),
+    (_set(["status"], "approved"),
+     "`status` must be draft or confirmed"),
+    (_delete(["choices"]),
+     "The plan has no `choices`"),
+])
+async def test_a_plan_edited_by_hand_is_refused_before_a_run_naming_the_problem(
+    engine: Engine, tmp_path: Path, edit: Any, problem: str
+) -> None:
+    workspace = await _hand_edited(engine, tmp_path, edit)
+
+    error = await engine.call_error("run_segmentation", workspace=workspace)
+
+    assert "segmentation_plan.yaml" in error
+    assert problem in error
+    assert not (Path(workspace) / "runs").exists()
+
+
+async def test_a_plan_edited_by_hand_to_include_an_infeasible_method_needs_an_override(
+    engine: Engine, tmp_path: Path
+) -> None:
+    def include(plan: dict[str, Any]) -> None:
+        plan["methods"]["ABC"]["included"] = True
+
+    def override(plan: dict[str, Any]) -> None:
+        plan["methods"]["ABC"].update(
+            included=True, override={"reason": OVERRIDE, "verdict_reason": "Negative picks."},
+        )
+
+    without = await _hand_edited(engine, tmp_path / "without", include, NEGATIVE_PICKS)
+    with_override = await _hand_edited(engine, tmp_path / "with", override, NEGATIVE_PICKS)
+
+    error = await engine.call_error("run_segmentation", workspace=without)
+    run = await engine.call("run_segmentation", workspace=with_override)
+
+    assert "ABC is included although it is Infeasible" in error
+    assert "`override`" in error
+    assert run["class_summary"]["ABC"]["override"]["reason"] == OVERRIDE
+
+
+async def test_a_plan_edited_by_hand_to_say_an_infeasible_method_is_feasible_still_needs_an_override(
+    engine: Engine, tmp_path: Path
+) -> None:
+    def feasible(plan: dict[str, Any]) -> None:
+        plan["methods"]["ABC"].update(included=True, verdict="feasible")
+
+    workspace = await _hand_edited(engine, tmp_path, feasible, NEGATIVE_PICKS)
+
+    error = await engine.call_error("run_segmentation", workspace=workspace)
+
+    assert "ABC is Infeasible with this Segmentation Plan" in error
+    assert "negative" in error
+
+
+async def test_a_plan_that_is_not_valid_yaml_is_refused_naming_where(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _hand_edited(engine, tmp_path, lambda plan: None)
+    with _plan_file(workspace).open("a", encoding="utf-8") as stream:
+        stream.write("methods: [unclosed\n")
+
+    error = await engine.call_error("run_segmentation", workspace=workspace)
+
+    assert "segmentation_plan.yaml is not valid YAML" in error
+    assert "line" in error
+
+
+async def test_confirming_a_plan_edited_by_hand_checks_it_first(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _drafted(engine, tmp_path)
+    plan = _yaml(_plan_file(workspace))
+    _abc_parameter(plan, "abc.look_back_weeks")["value"] = 2.5
+    _plan_file(workspace).write_text(yaml.safe_dump(plan, sort_keys=False), encoding="utf-8")
+
+    error = await engine.call_error("confirm_segmentation_plan", workspace=workspace)
+
+    assert "ABC parameter abc.look_back_weeks: 2.5 must be a whole number" in error
+    assert _yaml(_plan_file(workspace))["status"] == "draft"

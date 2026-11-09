@@ -348,12 +348,45 @@ def create_server() -> MCPServer:
         return opened.record_plan(plan)
 
     @tool
+    def update_segmentation_plan(workspace: str, changes: dict[str, Any]) -> dict[str, Any]:
+        """Change the Segmentation Plan as the Analyst asks. `changes` has the plan's
+        shape, naming only what changes, for example {"choices": {"demand.movement_types":
+        {"value": ["pick"], "reasoning": ...}}, "methods": {"ABC": {"parameters":
+        {"abc.cut_offs": {"value": {"A": 70, "B": 90}, "reasoning": ...}}}}}. Each value
+        needs the Analyst's `reasoning`, in English, and is recorded with source
+        "Analyst". A method may also take `included` (true or false; leaving it out needs
+        the Analyst's `reasoning`) and `override`: the Analyst's reason, in English, for
+        including it although it is Infeasible.
+
+        Every change is checked: unknown choices, methods or parameters, and values that
+        cannot be used (such as Cut-offs that do not rise from A to B below 100), are
+        rejected with the reason and nothing is changed. Each method's Feasibility Verdict
+        is checked again with the changed plan, and an included Infeasible method needs an
+        `override`. Record an override only when the Analyst asks for it, in their words.
+        The changed plan is a draft again: show the Analyst what changed and confirm it with
+        confirm_segmentation_plan once they agree. Refused, like drafting, until Discovery
+        is complete or if the data changed since the plan was drafted."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        plan = opened.plan()
+        plans.validate(plan)
+        confirmed = _require_current(opened, plan)
+        _completed_discovery(opened)
+        loaded = defaults.load()
+        updated = plans.update(
+            plan, changes, now(),
+            check=lambda changed: segmentation.plan_verdicts(confirmed, changed, loaded),
+        )
+        return opened.record_plan(updated)
+
+    @tool
     def confirm_segmentation_plan(workspace: str) -> dict[str, Any]:
         """Mark the drafted Segmentation Plan as confirmed. Call this only after showing
         the Analyst the plan's choices with their reasoning and getting their explicit
         agreement. Refused if its Data Sources or the Field Mapping changed since it was
         drafted."""
         opened = Workspace.existing(workspace)
+        plans.validate(opened.plan())
         _require_current(opened, opened.plan())
         _completed_discovery(opened)
         return opened.confirm_plan()
@@ -367,6 +400,7 @@ def create_server() -> MCPServer:
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         plan = opened.plan()
+        plans.validate(plan)
         if plan["status"] != "confirmed":
             raise EngineError(
                 "The Segmentation Plan is still a draft. Show it to the Analyst and confirm "
@@ -375,7 +409,9 @@ def create_server() -> MCPServer:
         confirmed = _require_current(opened, plan)
         _completed_discovery(opened)
         result = segmentation.run(confirmed, plan, defaults.load())
-        run_id = opened.record_run(plan, result.header, result.rows, result.class_summary)
+        run_id = opened.record_run(
+            plan, result.header, result.rows, result.class_summary, plans.overrides(plan)
+        )
         return {
             "run": run_id,
             "folder": str(opened.run_folder(run_id)),
