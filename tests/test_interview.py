@@ -361,3 +361,60 @@ async def test_the_interview_needs_the_notice_acknowledged(
     )
 
     assert "notice" in error
+
+
+async def test_marking_target_kpis_not_applicable_drops_the_target_kpis_recorded_before(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    await engine.call(
+        "record_interview_answer", workspace=workspace, topic="target_kpis",
+        answer="Pick productivity.", target_kpis=[{"name": "pick productivity"}],
+    )
+
+    interview = await engine.call(
+        "set_interview_topic_status", workspace=workspace, topic="target_kpis",
+        status="not_applicable", reason="The Analyst has no Target KPIs after all.",
+    )
+
+    assert interview["target_kpis"] == []
+    assert _stored(workspace).get("target_kpis", []) == []
+
+
+async def test_answering_a_topic_clears_what_marking_it_recorded(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    await engine.call(
+        "set_interview_topic_status", workspace=workspace, topic="preferences",
+        status="not_applicable", reason="No preferences.",
+    )
+
+    await engine.call(
+        "record_interview_answer", workspace=workspace, topic="preferences",
+        answer="Keep the Defaults.",
+    )
+
+    assert set(_stored(workspace)["topics"]["preferences"]) == {"status", "answers"}
+
+
+async def test_discovery_cannot_be_completed_or_inferred_from_data_that_changed_since_mapping(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _mapped_workspace(engine, tmp_path)
+    for topic in TOPICS:
+        await engine.call(
+            "set_interview_topic_status", workspace=workspace, topic=topic,
+            status="not_applicable", reason="Not relevant here.",
+        )
+    with (tmp_path / "moves.csv").open("a") as moves:
+        moves.write("2025-03-03,ACME,A1,PICK,1\n")
+
+    completing = await engine.call_error("complete_discovery", workspace=workspace)
+    inferring = await engine.call_error(
+        "set_interview_topic_status", workspace=workspace, topic="operating_model",
+        status="inferred_from_data", reason="Movements show 2 Clients.",
+    )
+
+    assert "moves changed since the Field Mapping was confirmed" in completing
+    assert "moves changed since the Field Mapping was confirmed" in inferring

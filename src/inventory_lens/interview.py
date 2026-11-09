@@ -9,6 +9,7 @@ change the one they are given.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -94,6 +95,7 @@ def record_answer(
     entry = updated.setdefault("topics", {}).setdefault(topic, {})
     entry["status"] = COVERED
     entry.pop("reason", None)
+    entry.pop("marked_at", None)
     entry.setdefault("answers", []).append({"answer": answer, "recorded_at": at})
     if kpis is not None:
         updated[TARGET_KPIS] = kpis
@@ -107,9 +109,11 @@ def set_status(
     reason: str,
     at: str,
     *,
-    field_mapping_confirmed: bool,
+    require_current_data: Callable[[], object],
 ) -> dict[str, Any]:
-    """Mark `topic` not applicable or inferred from data, with the reason."""
+    """Mark `topic` not applicable or inferred from data, with the reason. Inferring from
+    data calls `require_current_data`, which refuses unless the data has been mapped and
+    is unchanged since. A target_kpis topic marked this way keeps no Target KPIs."""
     _require_topic(topic)
     if status == COVERED:
         raise InterviewError(
@@ -126,15 +130,24 @@ def set_status(
                 f"{topic} cannot be inferred from data: it is about what the Analyst wants. "
                 "Ask the Analyst, or mark it not applicable if they say it does not apply."
             )
-        if not field_mapping_confirmed:
-            raise InterviewError(
-                "Nothing can be inferred from data before the Field Mapping is confirmed. "
-                "Confirm it first, or ask the Analyst."
-            )
+        require_current_data()
     updated = copy.deepcopy(record)
     entry = updated.setdefault("topics", {}).setdefault(topic, {})
     entry.update({"status": status, "reason": reason, "marked_at": at})
+    if topic == TARGET_KPIS:
+        updated.pop(TARGET_KPIS, None)
     return updated
+
+
+def require_complete(record: dict[str, Any]) -> None:
+    """Refuse, naming them, while any topic is uncovered."""
+    missing = uncovered(record)
+    if missing:
+        raise InterviewError(
+            "Discovery cannot be completed while Interview Topics are uncovered: "
+            f"{', '.join(missing)}. Ask the Analyst about each, or mark it not applicable "
+            "if they say it does not apply."
+        )
 
 
 def uncovered(record: dict[str, Any]) -> list[str]:

@@ -214,7 +214,7 @@ def create_server() -> MCPServer:
         opened.require_notice_acknowledged()
         record = interview.set_status(
             opened.interview(), topic, status, reason, now(),
-            field_mapping_confirmed="field_mapping" in opened.data_landscape(),
+            require_current_data=lambda: _confirmed_mapping(opened),
         )
         opened.record_interview(record)
         return interview.progress(record)
@@ -222,21 +222,13 @@ def create_server() -> MCPServer:
     @tool
     def complete_discovery(workspace: str) -> dict[str, Any]:
         """Mark Discovery complete. Refused, naming what is missing, while the Field
-        Mapping is unconfirmed or any Interview Topic is uncovered."""
+        Mapping is unconfirmed, its Data Sources changed since it was confirmed, or any
+        Interview Topic is uncovered."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
-        if "field_mapping" not in opened.data_landscape():
-            raise EngineError(
-                "Discovery cannot be completed before the Field Mapping is confirmed."
-            )
+        _confirmed_mapping(opened)
         record = opened.interview()
-        missing = interview.uncovered(record)
-        if missing:
-            raise EngineError(
-                "Discovery cannot be completed while Interview Topics are uncovered: "
-                f"{', '.join(missing)}. Ask the Analyst about each, or mark it not "
-                "applicable if they say it does not apply."
-            )
+        interview.require_complete(record)
         return {
             "discovery_complete": True,
             "completed_at": opened.complete_discovery(),
