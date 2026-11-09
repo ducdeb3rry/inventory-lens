@@ -50,6 +50,14 @@ _Avoid_: Pick, visit, line count
 A physical or regulatory property of an Item that limits where and how it may be stored, such as hazardous, temperature-controlled or high-security.
 _Avoid_: Criticality, storage class
 
+**Unit of Measure**:
+The unit an Item's quantities are counted in, such as each, inner or case. Units picked are only comparable across Items counted in the same Unit of Measure.
+_Avoid_: UoM, pack, unit
+
+**Cube**:
+The space one unit of an Item takes up, worked out from its dimensions.
+_Avoid_: Volume, size
+
 **Stock Snapshot**:
 The quantity of an Item on hand at a location on a given date.
 _Avoid_: Inventory level, balance, on-hand report
@@ -117,7 +125,7 @@ A rule for sorting items into classes along one dimension. The supported methods
 _Avoid_: Technique, algorithm, model
 
 **ABC**:
-A Segmentation Method that classes items by their share of total volume on the ABC Basis.
+A Segmentation Method that classes items by their share of the total on the ABC Basis, such as their share of all units picked.
 
 **ABC Basis**:
 The measure ABC ranks items by: units picked (the default), Hits, cube moved, or value.
@@ -141,6 +149,18 @@ A Segmentation Method that classes items as High, Medium or Low by unit price.
 **Combined Segmentation**:
 Two or more Segmentation Methods applied together so that each item gets a joint class, such as ABC-XYZ's "AX".
 _Avoid_: Matrix, cross-classification, multi-criteria segmentation
+
+**Cut-off**:
+A boundary value that separates one class from the next in a Segmentation Method or Lifecycle Class, such as 80% of cumulative units picked for ABC A, or a coefficient of variation of 0.5 for XYZ X.
+_Avoid_: Threshold, breakpoint, limit
+
+**Look-back Window**:
+The span of the most recent history a Segmentation Method considers, such as the last 26 weeks for FSN.
+_Avoid_: Window, horizon, history period
+
+**Demand Period**:
+The length of time demand is grouped into, such as a week, when measuring how much an Item's demand varies.
+_Avoid_: Bucket, time grain, interval
 
 **Defaults**:
 The versioned, source-cited starting values Inventory Lens uses for method parameters, Method Requirements, Data Treatments and the Policy Library. Each Segmentation Plan records which version of the Defaults it was built from.
@@ -171,12 +191,28 @@ Per-class counts and value shares produced by a Segmentation Run, including grid
 _Avoid_: Dashboard, overview
 
 **Class Policy**:
-A recommended way to handle the Items in one class: their Storage Zone, cycle-count frequency, pick-face replenishment approach, and review of slow and non-moving stock.
+A recommended way to handle the Items in one class: their Storage Zone, Cycle Count frequency, Pick-Face Replenishment approach, and review of slow and non-moving stock.
+_Avoid_: Strategy, rule, playbook
 
 **Storage Zone**:
 A band of storage locations ranked by how fast they are to pick from: golden, standard or reserve.
 _Avoid_: Slot class, area, aisle
-_Avoid_: Strategy, rule, playbook
+
+**Pick Face**:
+The location an Item is picked from, holding a small amount of stock refilled from reserve. It is fixed when kept for one Item, or dynamic when assigned to an Item only while it needs one.
+_Avoid_: Pick location, forward location, pick slot
+
+**Pick-Face Replenishment**:
+Moving stock from reserve to an Item's Pick Face so that picks find enough there. It is internal to the warehouse, not the Client buying more stock.
+_Avoid_: Restock, top-up, replenishment
+
+**Cycle Count**:
+Counting the stock of some Items at their locations on a rolling schedule, rather than counting the whole warehouse at once.
+_Avoid_: Stocktake, physical inventory, audit
+
+**Short Pick**:
+A pick that finds less stock at the Pick Face than the stock records show.
+_Avoid_: Stock-out, mis-pick
 
 **Policy Library**:
 The curated default Class Policies that Inventory Lens ships with, one per class or Combined Segmentation cell.

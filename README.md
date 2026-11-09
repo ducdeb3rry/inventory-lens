@@ -1,6 +1,6 @@
 # Inventory Lens
 
-Inventory Lens is an inventory-segmentation consultant for Analysts at third-party logistics (3PL) warehouses. Point it at your WMS exports and it profiles them with a deterministic engine, then guides you through Discovery towards a Segmentation Plan for slotting, cycle counting and replenishment. Every number comes from the engine, never from the LLM (see [ADR-0001](docs/adr/0001-deterministic-computation-llm-interprets.md)).
+Inventory Lens is an inventory-segmentation consultant for Analysts at third-party logistics (3PL) warehouses. Point it at your WMS exports and it profiles them with a deterministic engine, then guides you through Discovery towards a Segmentation Plan for slotting, Cycle Counts and Pick-Face Replenishment. Every number comes from the engine, never from the LLM (see [ADR-0001](docs/adr/0001-deterministic-computation-llm-interprets.md)).
 
 > **Status:** walking skeleton. You can create a Workspace, register CSV Data Sources and profile them. Field Mapping, the Interview and Segmentation Runs are still to come.
 
