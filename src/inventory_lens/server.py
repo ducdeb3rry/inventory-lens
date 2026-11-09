@@ -57,6 +57,13 @@ def create_server() -> MCPServer:
         Topic with what it asks about, its status, answers and reason; the Target KPIs;
         the topics still uncovered), every Discrepancy with how it was resolved, whether
         the Data Landscape is confirmed and whether Discovery is complete.
+
+        `segmentation_plan` is null before a plan is drafted. Otherwise it gives the
+        plan's `status` (draft or confirmed) and `edited_since_confirmation`: true when a
+        confirmed plan's choices, parameters or overrides were edited by hand since the
+        Analyst confirmed it (comments and layout do not count), so it must be confirmed
+        again before any Segmentation Run. A plan file that cannot be read has status
+        `unreadable` and the `problem`.
         """
         opened, created = Workspace.open(workspace)
         return {
@@ -68,6 +75,7 @@ def create_server() -> MCPServer:
             "discrepancies": discrepancies.recorded(opened.interview()),
             "data_landscape_confirmed": _confirmation_holds(opened),
             "discovery_complete": opened.discovery_complete and _confirmation_holds(opened),
+            "segmentation_plan": _plan_state(opened),
         }
 
     @tool
@@ -410,7 +418,7 @@ def create_server() -> MCPServer:
                 "The Segmentation Plan is still a draft. Show it to the Analyst and confirm "
                 "it with confirm_segmentation_plan before any Segmentation Run."
             )
-        if opened.confirmed_plan_digest != plans.digest(plan):
+        if _edited_since_confirmation(opened, plan):
             raise EngineError(
                 "segmentation_plan.yaml changed since the Analyst confirmed it. Show them the "
                 "plan as it is now and confirm it again with confirm_segmentation_plan before "
@@ -471,6 +479,31 @@ def _confirmed_mapping(workspace: Workspace) -> ConfirmedMapping:
 def _summary(confirmed: ConfirmedMapping) -> dict[str, Any]:
     measured = segmentation.measure_landscape(confirmed, defaults.load())
     return landscape.summarize(measured, confirmed)
+
+
+def _edited_since_confirmation(workspace: Workspace, plan: dict[str, Any]) -> bool:
+    """Whether `plan` says something other than what the Analyst last confirmed: its
+    fingerprint differs from the one recorded at Confirmation. Comments, layout and
+    `status` do not count."""
+    return workspace.confirmed_plan_digest != plans.digest(plan)
+
+
+def _plan_state(workspace: Workspace) -> dict[str, Any] | None:
+    """The Segmentation Plan's status, and whether a confirmed plan was edited since, for
+    resuming; None before a plan is drafted. A plan file edited into something that
+    cannot be read is reported, not raised, so the Workspace still opens."""
+    if not workspace.has_plan:
+        return None
+    try:
+        plan = workspace.plan()
+    except EngineError as error:
+        return {"status": "unreadable", "problem": str(error)}
+    status = plan.get("status")
+    return {
+        "status": status,
+        "edited_since_confirmation": status == "confirmed"
+        and _edited_since_confirmation(workspace, plan),
+    }
 
 
 def _confirmation_holds(workspace: Workspace) -> bool:

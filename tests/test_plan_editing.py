@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 import yaml
 
-from conftest import Engine
+from conftest import Engine, new_session
 from test_segmentation import HAND_ITEMS, HAND_MOVEMENTS, _hand_made
 
 pytestmark = pytest.mark.anyio
@@ -543,3 +543,70 @@ async def test_an_override_with_fields_it_does_not_take_is_refused_naming_them(
     error = await engine.call_error("run_segmentation", workspace=workspace)
 
     assert "ABC `override` has 5, which an override does not take" in error
+
+
+async def _reopened(workspace: str) -> Any:
+    """What open_workspace reports about the Segmentation Plan in a later session."""
+    async with new_session() as later:
+        opened = await later.call("open_workspace", workspace=workspace)
+    return opened["segmentation_plan"]
+
+
+async def test_open_workspace_reports_no_plan_before_one_is_drafted(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _hand_made(engine, tmp_path, HAND_MOVEMENTS, items=HAND_ITEMS)
+
+    reopened = await _reopened(workspace)
+
+    assert reopened is None
+
+
+async def test_open_workspace_reports_a_confirmed_plan_edited_by_hand_since(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _hand_edited(engine, tmp_path, lambda plan: None)
+    untouched = await _reopened(workspace)
+    commented = _plan_file(workspace).read_text(encoding="utf-8")
+    _plan_file(workspace).write_text("# Checked.\n" + commented, encoding="utf-8")
+    after_comment = await _reopened(workspace)
+    plan = _yaml(_plan_file(workspace))
+    _abc_parameter(plan, "abc.look_back_weeks")["value"] = 26
+    _plan_file(workspace).write_text(yaml.safe_dump(plan, sort_keys=False), encoding="utf-8")
+    edited = await _reopened(workspace)
+    refused = await engine.call_error("run_segmentation", workspace=workspace)
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    confirmed_again = await _reopened(workspace)
+
+    assert untouched == {"status": "confirmed", "edited_since_confirmation": False}
+    assert after_comment == {"status": "confirmed", "edited_since_confirmation": False}
+    assert edited == {"status": "confirmed", "edited_since_confirmation": True}
+    assert "changed since the Analyst confirmed it" in refused
+    assert confirmed_again == {"status": "confirmed", "edited_since_confirmation": False}
+
+
+async def test_open_workspace_reports_a_draft_as_not_edited_since_confirmation(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _drafted(engine, tmp_path)
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    await engine.call(
+        "update_segmentation_plan", workspace=workspace, changes=_cut_offs(70, 90),
+    )
+
+    reopened = await _reopened(workspace)
+
+    assert reopened == {"status": "draft", "edited_since_confirmation": False}
+
+
+async def test_open_workspace_still_opens_when_the_plan_is_not_valid_yaml(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _hand_edited(engine, tmp_path, lambda plan: None)
+    with _plan_file(workspace).open("a", encoding="utf-8") as stream:
+        stream.write("methods: [unclosed\n")
+
+    reopened = await _reopened(workspace)
+
+    assert reopened["status"] == "unreadable"
+    assert "segmentation_plan.yaml is not valid YAML" in reopened["problem"]

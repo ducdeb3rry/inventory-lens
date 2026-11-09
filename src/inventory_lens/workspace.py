@@ -198,8 +198,12 @@ class Workspace:
         self._write_yaml(self._plan_file, plan)
         return self._read_yaml(self._plan_file)
 
+    @property
+    def has_plan(self) -> bool:
+        return self._plan_file.exists()
+
     def plan(self) -> dict[str, Any]:
-        if not self._plan_file.exists():
+        if not self.has_plan:
             raise WorkspaceError(
                 "There is no Segmentation Plan yet. Draft one with draft_segmentation_plan."
             )
