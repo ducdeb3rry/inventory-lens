@@ -9,12 +9,14 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from inventory_lens import data_sources, defaults, field_mapping, plans, profiler, segmentation
+from inventory_lens import (
+    data_sources, defaults, field_mapping, interview, plans, profiler, segmentation,
+)
 from inventory_lens.canonical import ConfirmedMapping
 from inventory_lens.canonical_model import ITEM_IDENTITY
 from inventory_lens.errors import EngineError
 from inventory_lens.notice import NOTICE
-from inventory_lens.workspace import Workspace
+from inventory_lens.workspace import Workspace, now
 
 
 ToolFn = Callable[..., dict[str, Any]]
@@ -50,7 +52,9 @@ def create_server() -> MCPServer:
         """Open the Workspace at `workspace`, creating its folder layout if it is new.
 
         Returns the one-time notice about what is sent to the LLM and whether the
-        Analyst has acknowledged it.
+        Analyst has acknowledged it, the Interview's progress so far (each Interview
+        Topic with what it asks about, its status, answers and reason; the Target KPIs;
+        the topics still uncovered) and whether Discovery is complete.
         """
         opened, created = Workspace.open(workspace)
         return {
@@ -58,6 +62,8 @@ def create_server() -> MCPServer:
             "created": created,
             "notice": NOTICE,
             "notice_acknowledged": opened.notice_acknowledged,
+            "interview": interview.progress(opened.interview()),
+            "discovery_complete": opened.discovery_complete,
         }
 
     @tool
@@ -169,6 +175,64 @@ def create_server() -> MCPServer:
             "field_mapping": confirmed["mapping"],
             "confirmed_at": confirmed["confirmed_at"],
             "scale": scales,
+        }
+
+    @tool
+    def record_interview_answer(
+        workspace: str,
+        topic: str,
+        answer: str,
+        target_kpis: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Record the Analyst's answer on an Interview Topic and mark the topic covered.
+
+        Topics: objectives, operating_model, target_kpis, client_service_commitments
+        and preferences. Write `answer` in English, as a faithful summary of what the
+        Analyst said, whatever language they said it in; several answers on one topic are
+        kept in order. For the target_kpis topic, also give the full list of Target KPIs
+        as `target_kpis`, each {"name": ..., "target": ...} in English with `target`
+        optional; it replaces any list recorded before. Returns the Interview's progress.
+        """
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        record = interview.record_answer(opened.interview(), topic, answer, target_kpis, now())
+        opened.record_interview(record)
+        return interview.progress(record)
+
+    @tool
+    def set_interview_topic_status(
+        workspace: str, topic: str, status: str, reason: str
+    ) -> dict[str, Any]:
+        """Mark an Interview Topic `not_applicable` or `inferred_from_data`, with the
+        `reason` in English. Mark it not_applicable only when the Analyst says it does not
+        apply to them. Mark it inferred_from_data only when engine results already answer
+        it, the Field Mapping is confirmed and the Analyst has confirmed what was inferred;
+        the reason names those results. Only operating_model can be inferred from data.
+        A topic is covered by record_interview_answer, not by this tool. Returns the
+        Interview's progress."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        record = interview.set_status(
+            opened.interview(), topic, status, reason, now(),
+            require_current_data=lambda: _confirmed_mapping(opened),
+        )
+        opened.record_interview(record)
+        return interview.progress(record)
+
+    @tool
+    def complete_discovery(workspace: str) -> dict[str, Any]:
+        """Mark Discovery complete. Refused, naming what is missing, while the Field
+        Mapping is unconfirmed, its Data Sources changed since it was confirmed, or any
+        Interview Topic is uncovered."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        _confirmed_mapping(opened)
+        record = opened.interview()
+        interview.require_complete(record)
+        return {
+            "discovery_complete": True,
+            "completed_at": opened.complete_discovery(),
+            "interview": interview.progress(record),
         }
 
     @tool

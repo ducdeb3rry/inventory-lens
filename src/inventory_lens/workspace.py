@@ -21,7 +21,7 @@ class WorkspaceError(EngineError):
     """A request the Workspace cannot satisfy, phrased for the Analyst."""
 
 
-def _now() -> str:
+def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
@@ -70,7 +70,7 @@ class Workspace:
     def acknowledge_notice(self) -> None:
         state = self._read_yaml(self._state_file)
         if not state["notice"]["acknowledged"]:
-            state["notice"] = {"acknowledged": True, "acknowledged_at": _now()}
+            state["notice"] = {"acknowledged": True, "acknowledged_at": now()}
             self._write_yaml(self._state_file, state)
 
     def record_data_sources(self, records: list[dict[str, Any]]) -> None:
@@ -123,7 +123,7 @@ class Workspace:
     def record_field_mapping_proposal(self, proposal: dict[str, Any]) -> None:
         """Keep the most recently validated Field Mapping until the Analyst confirms it.
         It is not part of the Data Landscape."""
-        self._write_yaml(self._proposal_file, {**proposal, "validated_at": _now()})
+        self._write_yaml(self._proposal_file, {**proposal, "validated_at": now()})
 
     def discard_field_mapping_proposal(self) -> None:
         self._proposal_file.unlink(missing_ok=True)
@@ -141,7 +141,7 @@ class Workspace:
         """Store the validated `proposal` as the Data Landscape's Field Mapping."""
         landscape = self.data_landscape()
         landscape["field_mapping"] = {
-            "confirmed_at": _now(),
+            "confirmed_at": now(),
             "mapping": proposal["field_mapping"],
             "data_sources": proposal["data_sources"],
             "evidence": proposal["evidence"],
@@ -151,7 +151,7 @@ class Workspace:
         return dict(landscape["field_mapping"])
 
     def record_feasibility(self, result: dict[str, Any]) -> None:
-        self._write_yaml(self.root / "feasibility.yaml", {**result, "checked_at": _now()})
+        self._write_yaml(self.root / "feasibility.yaml", {**result, "checked_at": now()})
 
     def record_plan(self, plan: dict[str, Any]) -> dict[str, Any]:
         """Store `plan` as the Workspace's Segmentation Plan and return it as stored."""
@@ -168,7 +168,7 @@ class Workspace:
     def confirm_plan(self) -> dict[str, Any]:
         plan = self.plan()
         plan["status"] = "confirmed"
-        plan["confirmed_at"] = _now()
+        plan["confirmed_at"] = now()
         return self.record_plan(plan)
 
     def record_run(
@@ -199,7 +199,7 @@ class Workspace:
         self._write_yaml(folder / "plan.yaml", plan)
         self._write_yaml(folder / "run.yaml", {
             "run": run_id,
-            "ran_at": _now(),
+            "ran_at": now(),
             "defaults_version": plan["defaults_version"],
             "data_sources": plan["data_sources"],
         })
@@ -211,12 +211,31 @@ class Workspace:
     def data_landscape(self) -> dict[str, Any]:
         return self._read_yaml(self._landscape_file) if self._landscape_file.exists() else {}
 
+    def interview(self) -> dict[str, Any]:
+        """The Interview record: answers, Target KPIs and Interview Topic statuses."""
+        return self._read_yaml(self._interview_file) if self._interview_file.exists() else {}
+
+    def record_interview(self, record: dict[str, Any]) -> None:
+        self._write_yaml(self._interview_file, record)
+
+    @property
+    def discovery_complete(self) -> bool:
+        return bool(self._read_yaml(self._state_file).get("discovery", {}).get("complete"))
+
+    def complete_discovery(self) -> str:
+        """Record that Discovery is complete and return when it was first completed."""
+        state = self._read_yaml(self._state_file)
+        if not state.get("discovery", {}).get("complete"):
+            state["discovery"] = {"complete": True, "completed_at": now()}
+            self._write_yaml(self._state_file, state)
+        return str(state["discovery"]["completed_at"])
+
     def log_response(
         self, tool: str, arguments: dict[str, Any], response: dict[str, Any] | str, is_error: bool
     ) -> None:
         """Append one tool response to the log of data sent to the LLM."""
         entry = {
-            "at": _now(),
+            "at": now(),
             "tool": tool,
             "arguments": arguments,
             "is_error": is_error,
@@ -244,6 +263,10 @@ class Workspace:
     @property
     def _landscape_file(self) -> Path:
         return self.root / "data_landscape.yaml"
+
+    @property
+    def _interview_file(self) -> Path:
+        return self.root / "interview.yaml"
 
     @property
     def _proposal_file(self) -> Path:
