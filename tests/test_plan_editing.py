@@ -721,14 +721,66 @@ async def test_including_a_method_clears_who_left_it_out(engine: Engine, tmp_pat
     assert "left_out_by" not in plan["methods"]["ABC"]
 
 
-async def test_a_method_left_out_by_hand_must_say_who_left_it_out(
+def _write_plan(workspace: str, plan: dict[str, Any]) -> None:
+    _plan_file(workspace).write_text(yaml.safe_dump(plan, sort_keys=False), encoding="utf-8")
+
+
+def _demand(types: list[str]) -> dict[str, Any]:
+    return {"choices": {"demand.movement_types": {"value": types, "reasoning": REASON}}}
+
+
+async def test_a_reason_for_leaving_a_method_out_written_by_hand_is_the_analysts(
     engine: Engine, tmp_path: Path
 ) -> None:
-    def leave_out(plan: dict[str, Any]) -> None:
-        plan["methods"]["ABC"].update(included=False, reasoning="Slotting is fixed.")
+    workspace = await _drafted(engine, tmp_path)
+    plan = _yaml(_plan_file(workspace))
+    plan["methods"]["ABC"].update(included=False, reasoning="Slotting is fixed.")
+    _write_plan(workspace, plan)
 
-    workspace = await _hand_edited(engine, tmp_path, leave_out)
+    updated = await engine.call(
+        "update_segmentation_plan", workspace=workspace, changes=_demand(["return"]),
+    )
+
+    abc = updated["methods"]["ABC"]
+    assert (abc["verdict"], abc["left_out_by"]) == ("infeasible", "Analyst")
+    assert abc["reasoning"] == "Slotting is fixed."
+
+
+async def test_a_plan_saved_before_left_out_by_was_recorded_still_works(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # The only pick is outside the 52-week Look-back Window but inside 104 weeks.
+    workspace = await _hand_made(
+        engine, tmp_path, "2024-01-01,ACME,A1,PICK,5\n2025-06-01,ACME,A1,RCV,5\n"
+    )
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    plan = _yaml(_plan_file(workspace))
+    del plan["methods"]["ABC"]["left_out_by"]
+    _write_plan(workspace, plan)
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+
+    async with new_session() as later:
+        opened = await later.call("open_workspace", workspace=workspace)
+    updated = await engine.call(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"methods": {"ABC": {"parameters": {
+            "abc.look_back_weeks": {"value": 104, "reasoning": "Two seasons of picks."},
+        }}}},
+    )
+
+    assert opened["segmentation_plan"]["status"] == "confirmed"
+    abc = updated["methods"]["ABC"]
+    assert abc["left_out_by"] == "Inventory Lens"
+    assert "now Feasible with Caveats" in abc["reasoning"]
+
+
+@pytest.mark.parametrize("value", ["analyst", None, 5, {"junk": [1]}])
+async def test_who_left_a_method_out_must_be_the_analyst_or_inventory_lens(
+    engine: Engine, tmp_path: Path, value: Any
+) -> None:
+    # On an included method too, so nothing unusable is frozen into a run's plan.
+    workspace = await _hand_edited(engine, tmp_path, _set(["methods", "ABC", "left_out_by"], value))
 
     error = await engine.call_error("run_segmentation", workspace=workspace)
 
-    assert "ABC is left out, so `left_out_by` must say who left it out" in error
+    assert "ABC `left_out_by` must be Analyst or Inventory Lens" in error

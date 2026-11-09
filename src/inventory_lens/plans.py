@@ -22,6 +22,12 @@ class PlanError(EngineError):
     """A Segmentation Plan, or a change to one, that cannot be used."""
 
 
+# Who chose a value or left a method out. The Analyst's reasons are theirs and are kept
+# whatever a method's verdict becomes; Inventory Lens's explanations follow the verdict.
+ANALYST, INVENTORY_LENS = "Analyst", "Inventory Lens"
+LEFT_OUT_BY = (ANALYST, INVENTORY_LENS)
+
+
 def _choice(defaults: Defaults, key: str) -> dict[str, Any]:
     entry = defaults.entry(key)
     return {
@@ -82,10 +88,6 @@ def _left_out(name: str, verdict: dict[str, Any]) -> str:
         "out until the Analyst includes it."
     )
 
-
-# Who left a method out of the plan. The Analyst's reason is theirs and is kept whatever
-# the verdict becomes; Inventory Lens's explanation follows the verdict.
-ANALYST, INVENTORY_LENS = "Analyst", "Inventory Lens"
 
 VERDICTS = {FEASIBLE: "Feasible", WITH_CAVEATS: "Feasible with Caveats", INFEASIBLE: "Infeasible"}
 
@@ -225,6 +227,7 @@ def _settle(
         del entry["override"]
         override = None
     if not entry["included"]:
+        entry["left_out_by"] = _left_out_by(name, entry)
         if entry["left_out_by"] == INVENTORY_LENS:
             entry["reasoning"] = _left_out(name, verdict)
         return
@@ -233,6 +236,17 @@ def _settle(
         problems.append(problem)
         return
     entry["reasoning"] = _reasoning(name, verdict, override)
+
+
+def _left_out_by(name: str, entry: dict[str, Any]) -> str:
+    """Who left method `name` out of the plan. A plan saved before this was recorded, or
+    a method left out by editing the file, may not say: Inventory Lens's own explanation
+    marks a method it left out, and any other reasoning is the Analyst's, to be kept."""
+    recorded = entry.get("left_out_by")
+    if recorded in LEFT_OUT_BY:
+        return str(recorded)
+    explained = (f"Left out: {name} is Infeasible.", f"Left out: {name} is now ")
+    return INVENTORY_LENS if str(entry.get("reasoning", "")).startswith(explained) else ANALYST
 
 
 def override_problem(
@@ -282,7 +296,7 @@ def _change_choice(
     choices[key] = {
         "value": change["value"],
         "reasoning": reasoning.strip(),
-        "source": "Analyst",
+        "source": ANALYST,
         "changed_at": at,
     }
 
@@ -400,14 +414,18 @@ def _check_method(method: Method, entry: Any, problems: list[str]) -> None:
         problems.append(f"{name} `verdict` must be one of {', '.join(VERDICTS)}.")
     if "reasoning" in entry and not _is_text(entry["reasoning"]):
         problems.append(f"{name} needs its reasoning.")
-    left_out_by = entry.get("left_out_by")
-    if entry.get("included") is False and left_out_by not in (ANALYST, INVENTORY_LENS):
+    # Left out of a plan without saying by whom, a method is taken as left out by the
+    # Analyst unless Inventory Lens's own explanation says otherwise (_left_out_by). On an
+    # included method, `left_out_by` is left over from a hand edit and means nothing; the
+    # next change through update_segmentation_plan drops it.
+    if "left_out_by" in entry and not (
+        isinstance(entry["left_out_by"], str) and entry["left_out_by"] in LEFT_OUT_BY
+    ):
         problems.append(
-            f"{name} is left out, so `left_out_by` must say who left it out: {ANALYST} "
-            f"(whose reasoning is kept) or {INVENTORY_LENS}."
+            f"{name} `left_out_by` must be {ANALYST} or {INVENTORY_LENS}. The Analyst's "
+            "reasoning is kept whatever the verdict becomes; delete the line to let "
+            "Inventory Lens tell from the reasoning."
         )
-    # On an included method, `left_out_by` is left over from a hand edit; it means nothing
-    # and the next change through update_segmentation_plan drops it.
     _check_entries(
         _mapping(entry, "parameters", problems), method.parameters, f"{name} ",
         "parameter", problems,
