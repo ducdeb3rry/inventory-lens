@@ -8,7 +8,6 @@ from typing import Any
 
 import duckdb
 
-from inventory_lens import data_sources
 from inventory_lens.canonical import ConfirmedMapping
 
 
@@ -21,6 +20,10 @@ class Measurements:
     pick_codes: tuple[str, ...]  # movement codes mapped to a demand Movement Type
     pick_movements: int
     unreadable_picks: int  # picks whose date or quantity cannot be read
+    look_back_weeks: int
+    look_back_picks: int  # readable picks in the Look-back Window
+    negative_picks: int  # of those, the ones with a negative quantity
+    items_with_positive_picks: int  # Items whose picks in the window sum above zero
     unmapped_movements: int  # Movements whose code has no Movement Type
     unmapped_codes: tuple[str, ...]
     units_of_measure: tuple[str, ...] | None  # None when not mapped
@@ -33,12 +36,12 @@ class Measurements:
             return 0
         return (self.latest - self.earliest).days + 1
 
-    def window_start(self, weeks: int) -> date | None:
-        """The first day of the last `weeks` weeks of Movements, ending on the latest
-        Movement date, or the earliest date when there is less history than that."""
-        if self.latest is None or self.earliest is None:
-            return None
-        return max(self.earliest, self.latest - timedelta(days=weeks * 7 - 1))
+    @property
+    def look_back_start(self) -> date | None:
+        """The first day of the Look-back Window: the last `look_back_weeks` weeks (7
+        days each) ending on and including the latest Movement date, or the earliest
+        date when there is less history than that."""
+        return _look_back_start(self.earliest, self.latest, self.look_back_weeks)
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -48,13 +51,28 @@ class Measurements:
             "history_days": self.history_days,
             "pick_movements": self.pick_movements,
             "unreadable_picks": self.unreadable_picks,
+            "look_back_window": {
+                "start": self.look_back_start.isoformat() if self.look_back_start else None,
+                "end": self.latest.isoformat() if self.latest else None,
+            },
+            "look_back_picks": self.look_back_picks,
+            "negative_picks": self.negative_picks,
             "unmapped_movements": self.unmapped_movements,
             "items": self.items,
         }
 
 
+def _look_back_start(earliest: date | None, latest: date | None, weeks: int) -> date | None:
+    if earliest is None or latest is None:
+        return None
+    return max(earliest, latest - timedelta(days=weeks * 7 - 1))
+
+
 def measure(
-    con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping, demand_types: list[str]
+    con: duckdb.DuckDBPyConnection,
+    confirmed: ConfirmedMapping,
+    demand_types: list[str],
+    look_back_weeks: int,
 ) -> Measurements:
     """Measure the canonical views that `canonical.load` created on `con`."""
     demand = [code for code, type_ in sorted(confirmed.movement_types.items()) if type_ in demand_types]
@@ -66,6 +84,17 @@ def measure(
         "count(*) FILTER (movement_type IS NULL) "
         "FROM movements",
         [demand_types],
+    ).fetchall()[0]
+    start = _look_back_start(row[1], row[2], look_back_weeks)
+    picks = con.execute(
+        "WITH picks AS (SELECT client, item_code, quantity FROM movements "
+        "WHERE movement_type IN (SELECT unnest($1::VARCHAR[])) AND quantity IS NOT NULL "
+        "AND date BETWEEN $2 AND $3) "
+        "SELECT (SELECT count(*) FROM picks), "
+        "(SELECT count(*) FROM picks WHERE quantity < 0), "
+        "(SELECT count(*) FROM (SELECT client, item_code FROM picks GROUP BY ALL "
+        "HAVING sum(quantity) > 0))",
+        [demand_types, start, row[2]],
     ).fetchall()[0]
     unmapped_codes = tuple(
         str(code) for (code,) in con.execute(
@@ -90,12 +119,13 @@ def measure(
         pick_codes=tuple(demand),
         pick_movements=int(row[3]),
         unreadable_picks=int(row[4]),
+        look_back_weeks=look_back_weeks,
+        look_back_picks=int(picks[0]),
+        negative_picks=int(picks[1]),
+        items_with_positive_picks=int(picks[2]),
         unmapped_movements=int(row[5]),
         unmapped_codes=unmapped_codes,
         units_of_measure=units,
         items=int(evidence["items"]["count"]),
         largest_data_source_rows=max(int(part["rows"]) for part in evidence["parts"].values()),
     )
-
-
-MAX_ITEMS, MAX_ROWS = data_sources.MAX_ITEMS, data_sources.MAX_MOVEMENTS

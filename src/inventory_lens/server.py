@@ -180,9 +180,7 @@ def create_server() -> MCPServer:
         report them as returned."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
-        result = segmentation.check_feasibility(_confirmed_mapping(opened), defaults.load())
-        opened.record_feasibility(result)
-        return result
+        return _checked_feasibility(opened, _confirmed_mapping(opened), defaults.load())
 
     @tool
     def draft_segmentation_plan(workspace: str) -> dict[str, Any]:
@@ -195,18 +193,18 @@ def create_server() -> MCPServer:
         opened.require_notice_acknowledged()
         confirmed = _confirmed_mapping(opened)
         loaded = defaults.load()
-        verdicts = segmentation.check_feasibility(confirmed, loaded)
-        opened.record_feasibility(verdicts)
-        plan = plans.draft(loaded, verdicts, confirmed.fingerprints)
+        verdicts = _checked_feasibility(opened, confirmed, loaded)
+        plan = plans.draft(loaded, verdicts, confirmed.fingerprints, confirmed.digest)
         return opened.record_plan(plan)
 
     @tool
     def confirm_segmentation_plan(workspace: str) -> dict[str, Any]:
         """Mark the drafted Segmentation Plan as confirmed. Call this only after showing
         the Analyst the plan's choices with their reasoning and getting their explicit
-        agreement. Refused if its Data Sources changed since it was drafted."""
+        agreement. Refused if its Data Sources or the Field Mapping changed since it was
+        drafted."""
         opened = Workspace.existing(workspace)
-        _require_unchanged(opened, opened.plan(), "the Segmentation Plan was drafted")
+        _require_current(opened, opened.plan())
         return opened.confirm_plan()
 
     @tool
@@ -223,28 +221,32 @@ def create_server() -> MCPServer:
                 "The Segmentation Plan is still a draft. Show it to the Analyst and confirm "
                 "it with confirm_segmentation_plan before any Segmentation Run."
             )
-        _require_unchanged(opened, plan, "the Segmentation Plan was drafted")
-        result = segmentation.run(_confirmed_mapping(opened), plan)
+        confirmed = _require_current(opened, plan)
+        result = segmentation.run(confirmed, plan, defaults.load())
         run_id = opened.record_run(plan, result.header, result.rows, result.class_summary)
         return {
             "run": run_id,
-            "folder": str(opened.root / "runs" / run_id),
+            "folder": str(opened.run_folder(run_id)),
             "class_summary": result.class_summary,
         }
 
     return server
 
 
-def _require_unchanged(workspace: Workspace, recorded: dict[str, Any], since: str) -> None:
-    changed = [
-        name for name, fingerprint in recorded["data_sources"].items()
+def _checked_feasibility(
+    workspace: Workspace, confirmed: ConfirmedMapping, loaded: defaults.Defaults
+) -> dict[str, Any]:
+    result = segmentation.check_feasibility(confirmed, loaded)
+    workspace.record_feasibility(result)
+    return result
+
+
+def _changed(workspace: Workspace, fingerprints: dict[str, str]) -> list[str]:
+    """The Data Sources whose files no longer have the recorded fingerprints."""
+    return [
+        name for name, fingerprint in fingerprints.items()
         if data_sources.has_changed(workspace.data_source(name), fingerprint)
     ]
-    if changed:
-        raise EngineError(
-            f"{', '.join(changed)} changed since {since}. Profile it again, confirm the "
-            "Field Mapping again and draft a new Segmentation Plan."
-        )
 
 
 def _confirmed_mapping(workspace: Workspace) -> ConfirmedMapping:
@@ -256,19 +258,34 @@ def _confirmed_mapping(workspace: Workspace) -> ConfirmedMapping:
             "There is no confirmed Field Mapping yet. Propose one, validate it, show the "
             "Analyst the evidence and confirm it first."
         )
-    records = {name: workspace.data_source(name) for name in confirmed["data_sources"]}
-    changed = [
-        name for name, fingerprint in confirmed["data_sources"].items()
-        if data_sources.has_changed(records[name], fingerprint)
-    ]
+    changed = _changed(workspace, confirmed["data_sources"])
     if changed:
         raise EngineError(
             f"{', '.join(changed)} changed since the Field Mapping was confirmed. Profile "
             "it again, then validate and confirm the Field Mapping again."
         )
+    records = {name: workspace.data_source(name) for name in confirmed["data_sources"]}
     return ConfirmedMapping(
         confirmed["mapping"], confirmed["evidence"], dict(confirmed["data_sources"]), records
     )
+
+
+def _require_current(workspace: Workspace, plan: dict[str, Any]) -> ConfirmedMapping:
+    """The confirmed Field Mapping `plan` was drafted from, refused if the plan's Data
+    Sources changed or the Field Mapping was confirmed again since."""
+    changed = _changed(workspace, plan["data_sources"])
+    if changed:
+        raise EngineError(
+            f"{', '.join(changed)} changed since the Segmentation Plan was drafted. Profile "
+            "it again, confirm the Field Mapping again and draft a new Segmentation Plan."
+        )
+    confirmed = _confirmed_mapping(workspace)
+    if confirmed.digest != plan.get("field_mapping"):
+        raise EngineError(
+            "A different Field Mapping was confirmed after the Segmentation Plan was drafted. "
+            "Draft a new Segmentation Plan from it and confirm that."
+        )
+    return confirmed
 
 
 def _item_identity(workspace: Workspace, name: str) -> tuple[str, str] | None:

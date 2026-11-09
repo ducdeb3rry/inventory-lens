@@ -12,16 +12,25 @@ from inventory_lens import canonical, feasibility
 from inventory_lens.canonical import ConfirmedMapping
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError
-from inventory_lens.measurements import measure
+from inventory_lens.measurements import Measurements, measure
 from inventory_lens.methods import REGISTRY
 
 CLASS_COLUMNS = ("rank", "client", "item_code", "units_picked", "share", "cumulative_share")
 
 
+def _measured(
+    con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping, demand: list[str], weeks: int
+) -> Measurements:
+    canonical.load(con, confirmed)
+    return measure(con, confirmed, demand, weeks)
+
+
 def check_feasibility(confirmed: ConfirmedMapping, defaults: Defaults) -> dict[str, Any]:
     with duckdb.connect() as con:
-        canonical.load(con, confirmed)
-        measured = measure(con, confirmed, list(defaults.value("demand.movement_types")))
+        measured = _measured(
+            con, confirmed, list(defaults.value("demand.movement_types")),
+            int(defaults.value("abc.look_back_weeks")),
+        )
         return feasibility.check(measured, defaults)
 
 
@@ -32,9 +41,10 @@ class RunResult:
     class_summary: dict[str, Any]
 
 
-def run(confirmed: ConfirmedMapping, plan: dict[str, Any]) -> RunResult:
+def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -> RunResult:
     """Apply the confirmed `plan`: class every Item with each included method, using the
-    parameter values frozen in the plan, not the current Defaults."""
+    parameter values frozen in the plan, not the current Defaults. The method's Method
+    Requirements are checked again first, against the data as it is now."""
     included = [name for name, entry in plan["methods"].items() if entry["included"]]
     if not included:
         raise EngineError(
@@ -42,15 +52,19 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any]) -> RunResult:
             "run. Every method was Infeasible; see the plan's reasoning."
         )
     demand = list(plan["choices"]["demand.movement_types"]["value"])
+    # v1 has one method, ABC; other methods and Combined Segmentations come later.
+    (name,) = included
+    parameters = {key: entry["value"] for key, entry in plan["methods"][name]["parameters"].items()}
+    parameters["demand.movement_types"] = demand
     with duckdb.connect() as con:
-        canonical.load(con, confirmed)
-        measured = measure(con, confirmed, demand)
-        # v1 has one method, ABC; Combined Segmentations arrive with #11.
-        (name,) = included
-        parameters = {key: entry["value"] for key, entry in plan["methods"][name]["parameters"].items()}
-        parameters["demand.movement_types"] = demand
+        measured = _measured(con, confirmed, demand, int(parameters["abc.look_back_weeks"]))
+        verdict = feasibility.verdict(REGISTRY[name], measured, defaults)
+        if verdict["verdict"] == feasibility.INFEASIBLE:
+            raise EngineError(
+                f"{name} is now Infeasible: {verdict['reason']} Draft a new Segmentation Plan."
+            )
         classed = REGISTRY[name].classify(con, parameters, measured)
-    start = measured.window_start(int(parameters["abc.look_back_weeks"]))
+    start = measured.look_back_start
     header = [*CLASS_COLUMNS, "abc_class"]
     rows = [
         [item["rank"], item["client"], item["item_code"], _rounded(item["units_picked"]),
@@ -72,7 +86,7 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any]) -> RunResult:
     summary = {name: {
         "basis": parameters["abc.basis"],
         "segmentation_level": plan["choices"]["segmentation_level"]["value"],
-        "window": {
+        "look_back_window": {
             "start": start.isoformat() if start else None,
             "end": measured.latest.isoformat() if measured.latest else None,
         },

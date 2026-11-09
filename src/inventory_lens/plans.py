@@ -24,7 +24,10 @@ def _choice(defaults: Defaults, key: str) -> dict[str, Any]:
 
 
 def draft(
-    defaults: Defaults, feasibility: dict[str, Any], fingerprints: dict[str, str]
+    defaults: Defaults,
+    feasibility: dict[str, Any],
+    fingerprints: dict[str, str],
+    field_mapping: str,
 ) -> dict[str, Any]:
     verdicts = {verdict["method"]: verdict for verdict in feasibility["verdicts"]}
     methods = {}
@@ -50,6 +53,7 @@ def draft(
         "status": "draft",
         "defaults_version": defaults.version,
         "data_sources": dict(fingerprints),
+        "field_mapping": field_mapping,  # digest of the confirmed Field Mapping drafted from
         "choices": {key: _choice(defaults, key) for key in PLAN_CHOICES},
         "methods": methods,
     }

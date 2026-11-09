@@ -83,8 +83,8 @@ async def test_abc_is_feasible_for_the_clean_baseline_with_every_requirement_met
 
     assert abc["verdict"] == "feasible"
     assert [r["requirement"] for r in abc["requirements"]] == [
-        "required_fields", "picks", "history", "readable_picks", "movement_types",
-        "units_of_measure", "scale",
+        "required_fields", "picks", "history", "readable_picks", "pick_quantities",
+        "movement_types", "units_of_measure", "scale",
     ]
     assert {r["status"] for r in abc["requirements"]} == {"met"}
     # The organization's spec: 5,400 Hits over calendar 2025.
@@ -114,6 +114,7 @@ async def test_abc_has_caveats_for_short_history_unreadable_picks_unmapped_codes
         "picks": "met",
         "history": "caveat",
         "readable_picks": "caveat",
+        "pick_quantities": "met",
         "movement_types": "caveat",
         "units_of_measure": "caveat",
         "scale": "met",
@@ -202,7 +203,7 @@ async def test_the_drafted_plan_records_each_choice_with_its_reasoning_version_a
     assert {key: entry["value"] for key, entry in abc["parameters"].items()} == {
         "abc.basis": "units_picked",
         "abc.cut_off_rule": "cumulative_share",
-        "abc.cumulative_limits": {"A": 80, "B": 95},
+        "abc.cut_offs": {"A": 80, "B": 95},
         "abc.boundary_item": "lower_class",
         "abc.look_back_weeks": 52,
     }
@@ -272,7 +273,7 @@ async def test_a_plan_with_no_feasible_method_cannot_be_run(
 
 # Hand-checkable ABC. In the 52 weeks ending 2025-12-31 (from 2025-01-02), ACME picks
 # A1 30 + 20 = 50, A2 25, A3 10, A4 8, A5 5 and A6 2 units: 100 in all. A1's receipt and
-# A2's pick on 2025-01-01 (one day before the window) do not count. A7 and BOREAL's A1
+# A2's pick on 2025-01-01 (one day before the Look-back Window) do not count. A7 and BOREAL's A1
 # are in the Item Master with no picks. Running totals: 50, 75 | 85, 93 | 98, 100, 100,
 # 100, so A1 and A2 are A (<= 80%), A3 and A4 are B (<= 95%), and the rest are C.
 HAND_MOVEMENTS = (
@@ -323,7 +324,7 @@ async def test_a_run_classes_items_by_units_picked_as_worked_by_hand(
     assert [r["cumulative_share"] for r in rows[:3]] == ["0.5", "0.75", "0.85"]
     summary = run["class_summary"]["ABC"]
     assert summary["total_units_picked"] == 100
-    assert summary["window"] == {"start": "2025-01-02", "end": "2025-12-31"}
+    assert summary["look_back_window"] == {"start": "2025-01-02", "end": "2025-12-31"}
     assert summary["classes"] == [
         {"class": "A", "items": 2, "item_share": 0.25, "units_picked": 75, "units_share": 0.75},
         {"class": "B", "items": 2, "item_share": 0.25, "units_picked": 18, "units_share": 0.18},
@@ -374,7 +375,7 @@ async def test_the_clean_baseline_is_classed_as_worked_out_independently(
 
     summary = run["class_summary"]["ABC"]
     assert summary["total_units_picked"] == 67572
-    assert summary["window"] == {"start": "2025-01-02", "end": "2025-12-31"}
+    assert summary["look_back_window"] == {"start": "2025-01-02", "end": "2025-12-31"}
     assert [(c["class"], c["items"], c["units_picked"]) for c in summary["classes"]] == [
         ("A", 59, 53768), ("B", 38, 10356), ("C", 23, 3448),
     ]
@@ -390,3 +391,101 @@ async def test_the_clean_baseline_is_classed_as_worked_out_independently(
     assert classes[("ACME", "ACM-0020")] == "B"
     assert classes[("BOREAL", "BOR-0010")] == "B"
     assert classes[("ACME", "ACM-0038")] == "C"
+
+
+async def _run_hand_made(engine: Engine, tmp_path: Path, movements: str) -> dict[str, Any]:
+    workspace = await _hand_made(engine, tmp_path, movements)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    run = await engine.call("run_segmentation", workspace=workspace)
+    with (Path(workspace) / "runs" / run["run"] / "classes.csv").open(newline="") as stream:
+        run["rows"] = list(csv.DictReader(stream))
+    return run
+
+
+def _classes(run: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(row["item_code"], row["abc_class"]) for row in run["rows"]]
+
+
+@pytest.mark.parametrize(("units", "expected"), [
+    # One Item with every pick: it alone crosses both Cut-offs, and A is never left empty.
+    ({"X": 100}, [("X", "A")]),
+    # 90 crosses 80% while A is still empty, so it stays A; 6 then crosses 95% while B is
+    # still empty, so it stays B; 4 is C.
+    ({"X": 90, "Y": 6, "Z": 4}, [("X", "A"), ("Y", "B"), ("Z", "C")]),
+    # 70 is A; 26 takes the total from 70% to 96%, past both Cut-offs: one class down, B.
+    ({"X": 70, "Y": 26, "Z": 4}, [("X", "A"), ("Y", "B"), ("Z", "C")]),
+])
+async def test_an_item_crossing_a_cut_off_goes_one_class_down_unless_that_class_is_empty(
+    engine: Engine, tmp_path: Path, units: dict[str, int], expected: list[tuple[str, str]]
+) -> None:
+    movements = "".join(f"2025-06-01,ACME,{code},PICK,{qty}\n" for code, qty in units.items())
+
+    run = await _run_hand_made(engine, tmp_path, movements)
+
+    assert _classes(run) == expected
+
+
+async def test_abc_is_infeasible_when_the_look_back_window_holds_no_picks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # The only pick is on 2024-01-01; the 52 weeks ending 2025-06-01 hold only receipts.
+    workspace = await _hand_made(
+        engine, tmp_path, "2024-01-01,ACME,A1,PICK,5\n2025-06-01,ACME,A1,RCV,5\n"
+    )
+
+    abc = _abc(await engine.call("check_feasibility", workspace=workspace))
+
+    assert abc["verdict"] == "infeasible"
+    assert "Look-back Window" in abc["reason"]
+
+
+async def test_abc_is_infeasible_when_picks_are_recorded_as_negative_quantities(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _hand_made(
+        engine, tmp_path, "2025-06-01,ACME,A1,PICK,-5\n2025-06-02,ACME,A2,PICK,-3\n"
+    )
+
+    abc = _abc(await engine.call("check_feasibility", workspace=workspace))
+
+    assert abc["verdict"] == "infeasible"
+    assert "negative" in abc["reason"]
+
+
+async def test_negative_picks_are_a_caveat_and_never_push_shares_past_100_percent(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # Hand-checkable: A1 nets 10 - 4 = 6, A2 nets 3 - 6 = -3. Only positive totals are
+    # ranked: A1 holds 6 / 6 = 100%; A2, with a negative total, is C with no share.
+    movements = (
+        "2025-06-01,ACME,A1,PICK,10\n2025-06-02,ACME,A1,PICK,-4\n"
+        "2025-06-03,ACME,A2,PICK,3\n2025-06-04,ACME,A2,PICK,-6\n"
+    )
+    workspace = await _hand_made(engine, tmp_path, movements)
+    abc = _abc(await engine.call("check_feasibility", workspace=workspace))
+
+    run = await _run_hand_made(engine, tmp_path / "run", movements)
+
+    assert abc["verdict"] == "feasible_with_caveats"
+    assert "2 pick Movements have negative quantities" in " ".join(abc["caveats"])
+    assert [(r["item_code"], r["units_picked"], r["cumulative_share"], r["abc_class"])
+            for r in run["rows"]] == [("A1", "6", "1", "A"), ("A2", "-3", "1", "C")]
+
+
+async def test_a_run_is_refused_when_the_field_mapping_was_confirmed_again_after_the_plan(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _confirmed_hand_plan(engine, tmp_path)
+    swapped = {"movements": {
+        "data_source": "moves",
+        "columns": {"date": "date", "client": "client", "item_code": "sku",
+                    "movement_type": "type", "quantity": "qty"},
+        "movement_types": {"PICK": "receipt", "RCV": "pick"},
+    }}
+    await _mapped(engine, workspace, swapped)
+
+    error = await engine.call_error("run_segmentation", workspace=workspace)
+
+    assert "Field Mapping" in error
+    assert not (Path(workspace) / "runs").exists()

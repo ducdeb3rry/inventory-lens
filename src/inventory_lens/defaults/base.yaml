@@ -6,7 +6,7 @@
 # and bump `version`; every Segmentation Plan records the version it was built from.
 #
 # Overlays: another file in this folder may declare `extends: base` with its own
-# `version` and only the `values` it changes, for example an industry preset. Its
+# `version` and only the `values` it changes, for example an industry overlay. Its
 # version is recorded as "<base version>+<name>.<overlay version>".
 #
 # The v1 values target the 3PL warehouse operator (ADR-0003).
@@ -44,7 +44,7 @@ values:
     reasoning: >-
       Items are ranked by their share of the ABC Basis, and the classes are cut on the
       running total of those shares, as in SAP EWM's pick-activity ABC.
-  abc.cumulative_limits:
+  abc.cut_offs:
     applies_to: "Segmentation Method: ABC"
     value: {A: 80, B: 95}
     source: >-
@@ -56,14 +56,18 @@ values:
   abc.boundary_item:
     applies_to: "Segmentation Method: ABC"
     value: lower_class
-    source: SAP, ABC Analysis (Extended Warehouse Management), S/4HANA 2025, worked example
+    source: >-
+      SAP, ABC Analysis (Extended Warehouse Management), S/4HANA 2025, worked example; the
+      first-Item exception is convention, no source (docs/research/3pl-defaults.md, Open
+      question 2)
     reasoning: >-
-      An Item whose share takes the running total past a Cut-off goes to the next class
-      down.
+      An Item whose share takes the running total past a Cut-off goes one class down. The
+      exception is the first Item of a class: it stays in that class even if it crosses the
+      Cut-off, so that a dominant top Item is classed A rather than leaving A empty.
   abc.look_back_weeks:
     applies_to: "Segmentation Method: ABC"
     value: 52
     source: convention, no source
     reasoning: >-
-      The last 52 weeks of Movements, ending on the latest Movement date, cover one full
-      season; with less history, all of it is used.
+      The last 52 weeks (364 days) of Movements, ending on and including the latest
+      Movement date, cover one full season; with less history, all of it is used.

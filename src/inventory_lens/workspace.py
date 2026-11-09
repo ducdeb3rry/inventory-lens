@@ -184,7 +184,7 @@ class Workspace:
         runs.mkdir(parents=True, exist_ok=True)
         numbers = [int(path.name) for path in runs.iterdir() if path.name.isdigit()]
         run_id = f"{max(numbers, default=0) + 1:04d}"
-        folder = runs / run_id
+        folder = self.run_folder(run_id)
         folder.mkdir()
         with (folder / "classes.csv").open("w", newline="", encoding="utf-8") as stream:
             writer = csv.writer(stream, lineterminator="\n")
@@ -204,6 +204,9 @@ class Workspace:
             "data_sources": plan["data_sources"],
         })
         return run_id
+
+    def run_folder(self, run_id: str) -> Path:
+        return self.root / "runs" / run_id
 
     def data_landscape(self) -> dict[str, Any]:
         return self._read_yaml(self._landscape_file) if self._landscape_file.exists() else {}

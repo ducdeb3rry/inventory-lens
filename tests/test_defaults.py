@@ -38,7 +38,7 @@ def test_every_default_value_carries_a_citation_or_says_it_is_convention() -> No
 
 
 def test_an_overlay_changes_only_the_values_it_names_and_records_itself(tmp_path: Path) -> None:
-    # The format's overlay mechanism, for future industry presets.
+    # The format's overlay mechanism, for future industry overlays.
     (tmp_path / "base.yaml").write_text((DEFAULTS_DIR / "base.yaml").read_text(encoding="utf-8"))
     (tmp_path / "cold-chain.yaml").write_text(
         "extends: base\n"
@@ -53,4 +53,4 @@ def test_an_overlay_changes_only_the_values_it_names_and_records_itself(tmp_path
 
     assert loaded.version == f"{_base()['version']}+cold-chain.1.0.0"
     assert loaded.value("abc.look_back_weeks") == 26
-    assert loaded.value("abc.cumulative_limits") == _base()["values"]["abc.cumulative_limits"]["value"]
+    assert loaded.value("abc.cut_offs") == _base()["values"]["abc.cut_offs"]["value"]

@@ -8,6 +8,8 @@ field's type are NULL, so every later computation sees the same, measured data.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,6 +28,12 @@ class ConfirmedMapping:
     evidence: dict[str, Any]
     fingerprints: dict[str, str]
     records: dict[str, dict[str, Any]]
+
+    @property
+    def digest(self) -> str:
+        """Identifies what was confirmed: the mapping and the files it was checked on."""
+        content = json.dumps([self.mapping, self.fingerprints], sort_keys=True, default=str)
+        return "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
 
     def has(self, part: str) -> bool:
         return part in self.mapping
