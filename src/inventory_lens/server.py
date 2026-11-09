@@ -57,6 +57,19 @@ def create_server() -> MCPServer:
         Topic with what it asks about, its status, answers and reason; the Target KPIs;
         the topics still uncovered), every Discrepancy with how it was resolved, whether
         the Data Landscape is confirmed and whether Discovery is complete.
+
+        `segmentation_plan` is null before a plan is drafted, and otherwise reports the
+        plan file by the same checks run_segmentation makes:
+        - status `draft`, with `edited_since_confirmation` false;
+        - status `confirmed`, with `edited_since_confirmation`: true when anything the
+          plan says, other than its status, was edited by hand since the Analyst
+          confirmed it (comments and layout do not count); and `confirmation_recorded`:
+          false when no Confirmation of it is recorded, because it was marked confirmed
+          by hand or confirmed before Confirmations were recorded. In either case it must
+          be confirmed again before any Segmentation Run;
+        - status `unreadable` (the file is not a plan) or `invalid` (it fails the plan's
+          checks, such as an unknown status or Cut-offs that do not add up), with the
+          `problem`, which names what to fix.
         """
         opened, created = Workspace.open(workspace)
         return {
@@ -68,6 +81,7 @@ def create_server() -> MCPServer:
             "discrepancies": discrepancies.recorded(opened.interview()),
             "data_landscape_confirmed": _confirmation_holds(opened),
             "discovery_complete": opened.discovery_complete and _confirmation_holds(opened),
+            "segmentation_plan": _plan_state(opened),
         }
 
     @tool
@@ -410,7 +424,15 @@ def create_server() -> MCPServer:
                 "The Segmentation Plan is still a draft. Show it to the Analyst and confirm "
                 "it with confirm_segmentation_plan before any Segmentation Run."
             )
-        if opened.confirmed_plan_digest != plans.digest(plan):
+        confirmation = _plan_confirmation(opened, plan)
+        if confirmation == NOT_RECORDED:
+            raise EngineError(
+                "segmentation_plan.yaml says it is confirmed, but no Confirmation of it is "
+                "recorded in this Workspace: it was marked confirmed by hand, or confirmed "
+                "before Confirmations were recorded. Show the Analyst the plan and confirm it "
+                "with confirm_segmentation_plan before any Segmentation Run."
+            )
+        if confirmation == EDITED:
             raise EngineError(
                 "segmentation_plan.yaml changed since the Analyst confirmed it. Show them the "
                 "plan as it is now and confirm it again with confirm_segmentation_plan before "
@@ -471,6 +493,46 @@ def _confirmed_mapping(workspace: Workspace) -> ConfirmedMapping:
 def _summary(confirmed: ConfirmedMapping) -> dict[str, Any]:
     measured = segmentation.measure_landscape(confirmed, defaults.load())
     return landscape.summarize(measured, confirmed)
+
+
+# How the Confirmation recorded in the Workspace stands for the plan file as it is now.
+HOLDS, EDITED, NOT_RECORDED = "holds", "edited", "not_recorded"
+
+
+def _plan_confirmation(workspace: Workspace, plan: dict[str, Any]) -> str:
+    """Whether the Confirmation recorded in the Workspace covers `plan`: HOLDS when its
+    fingerprint matches, EDITED when the plan says something else since (comments, layout,
+    `status` and `confirmed_at` do not count), and NOT_RECORDED when no Confirmation was
+    ever recorded, as for a plan marked confirmed by hand or confirmed before
+    Confirmations were recorded."""
+    recorded = workspace.confirmed_plan_digest
+    if recorded is None:
+        return NOT_RECORDED
+    return HOLDS if recorded == plans.digest(plan) else EDITED
+
+
+def _plan_state(workspace: Workspace) -> dict[str, Any] | None:
+    """The Segmentation Plan as resuming needs it, by the same checks run_segmentation
+    makes; None before a plan is drafted. A plan file that cannot be read or used is
+    reported, not raised, so the Workspace still opens."""
+    if not workspace.has_plan:
+        return None
+    try:
+        plan = workspace.plan()
+    except EngineError as error:
+        return {"status": "unreadable", "problem": str(error)}
+    try:
+        plans.validate(plan)
+    except EngineError as error:
+        return {"status": "invalid", "problem": str(error)}
+    if plan["status"] != "confirmed":
+        return {"status": plan["status"], "edited_since_confirmation": False}
+    confirmation = _plan_confirmation(workspace, plan)
+    return {
+        "status": "confirmed",
+        "edited_since_confirmation": confirmation == EDITED,
+        "confirmation_recorded": confirmation != NOT_RECORDED,
+    }
 
 
 def _confirmation_holds(workspace: Workspace) -> bool:
