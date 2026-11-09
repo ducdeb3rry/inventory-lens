@@ -437,3 +437,77 @@ async def test_a_refused_correction_leaves_nothing_to_confirm(
     # The Analyst asked for a correction, so the earlier mapping must not be confirmed.
     refusal = await engine.call_error("confirm_field_mapping", workspace=workspace)
     assert "validate_field_mapping" in refusal
+
+
+async def test_a_column_named_code_does_not_break_suggestions_or_validation(
+    engine: Engine, tmp_path: Path
+) -> None:
+    csv_path = tmp_path / "moves.csv"
+    csv_path.write_text(
+        "Date,Customer,Code,Type,Qty\n"
+        "2025-01-01,ACME,A1,PICK,5\n"
+        "2025-01-02,ACME,A2,RCV,3\n"
+    )
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    await engine.call("register_data_source", workspace=workspace, path=str(csv_path))
+
+    suggestion = await engine.call("suggest_field_mapping", workspace=workspace)
+    mapping = {"movements": {
+        "data_source": "moves",
+        "columns": {"date": "Date", "client": "Customer", "item_code": "Code",
+                    "movement_type": "Type", "quantity": "Qty"},
+        "movement_types": {"PICK": "pick", "RCV": "receipt"},
+    }}
+    result = await engine.call("validate_field_mapping", workspace=workspace, mapping=mapping)
+
+    assert _best(suggestion, "moves")[1]["movement_type"] == "Type"
+    assert result["evidence"]["parts"]["movements"]["movement_types"]["coverage"] == 1.0
+
+
+async def test_camel_case_vietnamese_headers_are_recognized(
+    engine: Engine, tmp_path: Path
+) -> None:
+    csv_path = tmp_path / "hang.csv"
+    csv_path.write_text("ChủHàng,MãHàng,TênHàng\nANPHAT,AP-001,Ấm đun\n")
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    await engine.call("register_data_source", workspace=workspace, path=str(csv_path))
+
+    suggestion = await engine.call("suggest_field_mapping", workspace=workspace)
+
+    assert _best(suggestion, "hang") == ("item_master", {
+        "client": "ChủHàng", "item_code": "MãHàng", "description": "TênHàng",
+    })
+
+
+async def test_dates_the_csv_reader_already_took_as_dates_still_show_an_ambiguous_reading(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # Every date reads as dd/mm/yyyy and as mm/dd/yyyy, so the CSV reader had to pick one.
+    csv_path = tmp_path / "moves.csv"
+    csv_path.write_text(
+        "day,client,sku,kind,qty\n"
+        "01/02/2025,ACME,A1,PICK,5\n"
+        "03/04/2025,ACME,A2,PICK,1\n"
+        "05/06/2025,ACME,A1,PICK,7\n"
+    )
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    await engine.call("register_data_source", workspace=workspace, path=str(csv_path))
+    columns = AMBIGUOUS_MAPPING["movements"]["columns"]
+
+    guessed = await engine.call("validate_field_mapping", workspace=workspace, mapping={
+        "movements": {**AMBIGUOUS_MAPPING["movements"], "columns": columns},
+    })
+    settled = await engine.call("validate_field_mapping", workspace=workspace, mapping={
+        "movements": {**AMBIGUOUS_MAPPING["movements"], "date_format": "%m/%d/%Y"},
+    })
+
+    assert guessed["evidence"]["parts"]["movements"]["fields"]["date"] == {
+        "column": "day",
+        "type": "date",
+        "missing_rate": 0.0,
+        "type_conformance": 1.0,
+        "date_parse_rate": 1.0,
+        "date_format": "%d/%m/%Y",
+        "also_parses_as": ["%m/%d/%Y"],
+    }
+    assert settled["evidence"]["parts"]["movements"]["fields"]["date"]["date_format"] == "%m/%d/%Y"

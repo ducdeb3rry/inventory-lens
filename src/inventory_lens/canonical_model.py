@@ -171,9 +171,10 @@ _CODE_TYPES = {code: type_ for type_, codes in MOVEMENT_CODES.items() for code i
 
 
 def normalized(text: str) -> str:
-    text = re.sub(r"([a-z])([A-Z])", r"\1 \2", text.replace("đ", "d").replace("Đ", "D"))
-    decomposed = unicodedata.normalize("NFKD", text)
-    plain = "".join(char for char in decomposed if not unicodedata.combining(char)).lower()
+    # Diacritics go first, so that a camelCase header such as "MãHàng" splits as "MaHang".
+    decomposed = unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D"))
+    plain = "".join(char for char in decomposed if not unicodedata.combining(char))
+    plain = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", plain).lower()
     return " ".join(re.sub(r"[^a-z0-9]+", " ", plain).split())
 
 

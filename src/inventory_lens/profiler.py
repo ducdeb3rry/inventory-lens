@@ -8,7 +8,7 @@ from typing import Any
 
 import duckdb
 
-from inventory_lens import data_sources
+from inventory_lens import data_sources, sql
 
 _INTEGER = {"TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT",
             "UINTEGER", "UBIGINT", "UHUGEINT"}
@@ -51,7 +51,7 @@ class _Column:
 
     def aggregates(self) -> list[str]:
         """SQL aggregates for this column, consumed in the same order by `describe`."""
-        quoted = '"' + self.name.replace('"', '""') + '"'
+        quoted = sql.quoted(self.name)
         found = [f"count({quoted})"]
         if self.has_date_range:
             # Zoned timestamps are compared in UTC so the range does not depend on the
@@ -127,11 +127,6 @@ def profile(
 
 def _count_items(con: duckdb.DuckDBPyConnection, item_identity: tuple[str, str]) -> int:
     """The number of Items, each identified by its Client together with its item code."""
-    client, code = ('"' + name.replace('"', '""') + '"' for name in item_identity)
-    row = con.execute(
-        f"SELECT count(*) FROM (SELECT DISTINCT CAST({client} AS VARCHAR), "
-        f"CAST({code} AS VARCHAR) FROM source "
-        f"WHERE {client} IS NOT NULL AND {code} IS NOT NULL)"
-    ).fetchone()
+    row = con.execute(f"SELECT count(*) FROM ({sql.items('source', *item_identity)})").fetchone()
     assert row is not None
     return int(row[0])

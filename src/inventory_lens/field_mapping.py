@@ -8,13 +8,14 @@ returns the evidence; the Analyst confirms or corrects it.
 from __future__ import annotations
 
 import functools
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar, cast
 
 import duckdb
 
-from inventory_lens import data_sources
+from inventory_lens import data_sources, sql
 from inventory_lens.canonical_model import (
     DATE,
     FIELDS,
@@ -31,10 +32,10 @@ from inventory_lens.errors import EngineError
 from inventory_lens.profiler import column_type
 
 # A text column is taken to hold dates or numbers when at least this share of its values
-# parse as such, and to hold movement codes when at least half its rows carry codes the
-# dictionary knows.
-PARSE_THRESHOLD = 0.9
-CODE_THRESHOLD = 0.5
+# parse as such, and to hold movement codes when at least this share of its rows carry
+# codes the dictionary knows.
+MIN_PARSE_SHARE = 0.9
+MIN_KNOWN_CODE_SHARE = 0.5
 # At most this many distinct movement codes, and this many examples of missing Items or
 # shared item codes, are listed.
 MAX_CODES = 50
@@ -50,31 +51,43 @@ DATE_FORMATS = (
     "%d-%m-%Y", "%d.%m.%Y", "%Y%m%d",
 )
 
+T = TypeVar("T")
+
 
 class FieldMappingError(EngineError):
     """A Field Mapping that cannot be validated, phrased for the Analyst."""
-
-
-def _quoted(identifier: str) -> str:
-    return '"' + identifier.replace('"', '""') + '"'
 
 
 def _rate(part: int, whole: int) -> float:
     return round(part / whole, 6)
 
 
+def _memoized(method: Callable[..., T]) -> Callable[..., T]:
+    """Cache a `_Source` method's result per instance, so a column is checked once."""
+
+    @functools.wraps(method)
+    def wrapper(self: _Source, *args: Any) -> T:
+        key = (method.__name__, *args)
+        if key not in self._memo:
+            self._memo[key] = method(self, *args)
+        return cast(T, self._memo[key])
+
+    return wrapper
+
+
 @dataclass(frozen=True)
 class DateReading:
     rate: float | None
-    format: str | None  # None when the column already holds dates
+    format: str | None  # None when no text format reads the dates (or there is no text)
     also_parses_as: tuple[str, ...] = ()
 
 
 class _Source:
-    """One Data Source loaded into DuckDB as the view `name`, with cached column checks."""
+    """One Data Source loaded into DuckDB as the view `view`, with its column checks."""
 
     def __init__(self, con: duckdb.DuckDBPyConnection, record: dict[str, Any], view: str):
         self.con, self.record, self.view = con, record, view
+        self._memo: dict[tuple[Any, ...], Any] = {}
         self.fingerprint = data_sources.fingerprint(Path(record["path"]))
         try:
             relation = data_sources.read(con, record, f"{view}_sheet")
@@ -92,100 +105,118 @@ class _Source:
     def name(self) -> str:
         return str(self.record["name"])
 
-    def scalar(self, sql: str) -> Any:
-        row = self.con.execute(sql).fetchone()
-        assert row is not None
-        return row[0]
+    def row(self, query: str, parameters: list[Any] | None = None) -> tuple[Any, ...]:
+        """The one row `query` returns, fetched in full so the connection is free for the
+        next read."""
+        (found,) = self.con.execute(query, parameters).fetchall()
+        return tuple(found)
+
+    def scalar(self, query: str) -> Any:
+        return self.row(query)[0]
 
     @functools.cached_property
     def rows(self) -> int:
         return int(self.scalar(f"SELECT count(*) FROM {self.view}")) if self.types else 0
 
-    @functools.cache
+    @_memoized
     def present(self, column: str) -> int:
-        return int(self.scalar(f"SELECT count({_quoted(column)}) FROM {self.view}"))
+        return int(self.scalar(f"SELECT count({sql.quoted(column)}) FROM {self.view}"))
 
-    @functools.cache
-    def conformance(
-        self, column: str, kind: str, date_format: str | None = None
-    ) -> float | None:
+    @_memoized
+    def conformance(self, column: str, kind: str, date_format: str | None = None) -> float | None:
         """The share of the column's values that conform to `kind`, or None if it has no
-        values. Text dates are read with `date_format`, or else the best-fitting format."""
+        values. Dates written as text are read with `date_format`, or else the
+        best-fitting format."""
         present = self.present(column)
         if not present:
             return None
-        type_ = self.types[column]
         if kind == TEXT:
             return 1.0
         if kind == DATE:
             return self.dates(column, date_format).rate
-        quoted = _quoted(column)
-        if kind == NUMBER:
-            if type_ in ("integer", "decimal"):
-                return 1.0
-            if type_ != "text":
-                return 0.0
-            parsed = f"count(try_cast(trim({quoted}) AS DOUBLE))"
+        type_, quoted = self.types[column], sql.quoted(column)
+        native = {NUMBER: ("integer", "decimal"), INTEGER: ("integer",)}[kind]
+        if type_ in native:
+            return 1.0
+        if type_ == "text":
+            target = "DOUBLE" if kind == NUMBER else "BIGINT"
+            parsed = f"count(try_cast(trim({quoted}) AS {target}))"
+        elif kind == INTEGER and type_ == "decimal":
+            parsed = f"count(*) FILTER ({quoted} = round({quoted}))"
         else:
-            assert kind == INTEGER
-            if type_ == "integer":
-                return 1.0
-            if type_ == "decimal":
-                parsed = f"count(*) FILTER ({quoted} = round({quoted}))"
-            elif type_ == "text":
-                parsed = f"count(try_cast(trim({quoted}) AS BIGINT))"
-            else:
-                return 0.0
+            return 0.0
         return _rate(int(self.scalar(f"SELECT {parsed} FROM {self.view}")), present)
 
-    @functools.cache
+    @_memoized
     def dates(self, column: str, date_format: str | None = None) -> DateReading:
         present = self.present(column)
         type_ = self.types[column]
         if not present:
             return DateReading(None, None)
-        if type_ in ("date", "datetime"):
-            return DateReading(1.0, None)
         if type_ == "boolean":
             return DateReading(0.0, None)
-        text = f"trim(CAST({_quoted(column)} AS VARCHAR))"
+        native = type_ in ("date", "datetime")
+        if native and self.record["format"] != "csv":
+            # Parquet and Excel store real dates, so there is no text to read a format from.
+            if date_format:
+                raise FieldMappingError(
+                    f"{column!r} in {self.name} already holds dates, so it takes no "
+                    "date_format. Leave date_format out for this part."
+                )
+            return DateReading(1.0, None)
+        # The CSV reader may have taken text such as 01/02/2025 as dates in a format of
+        # its own choosing, so check the text it read them from.
+        view = self._csv_text_view() if native else self.view
+        text = f"trim(CAST({sql.quoted(column)} AS VARCHAR))"
         formats = (date_format,) if date_format else DATE_FORMATS
         try:
-            counts = self.con.execute(
+            counts = self.row(
                 "SELECT "
                 + ", ".join(f"count(try_strptime({text}, ${i + 1}))" for i in range(len(formats)))
-                + f" FROM {self.view}",
+                + f" FROM {view}",
                 list(formats),
-            ).fetchone()
+            )
         except duckdb.Error as error:
-            raise FieldMappingError(f"{date_format!r} is not a usable date format: {error}")
-        assert counts is not None
+            raise FieldMappingError(
+                f"{date_format!r} is not a usable date format: {error}"
+            ) from error
         if date_format:
             return DateReading(_rate(counts[0], present), date_format)
         best = max(counts)
+        if native and best < present:
+            return DateReading(1.0, None)  # read as dates, in a format not in DATE_FORMATS
         if not best:
             return DateReading(0.0, None)
         tied = [fmt for fmt, count in zip(DATE_FORMATS, counts) if count == best]
         return DateReading(_rate(best, present), tied[0], tuple(tied[1:]))
 
-    @functools.cache
+    @_memoized
+    def _csv_text_view(self) -> str:
+        view = f"{self.view}_text"
+        self.con.read_csv(
+            self.record["path"], header=True, all_varchar=True, sample_size=-1
+        ).create_view(view)
+        return view
+
+    @_memoized
     def codes(self, column: str) -> tuple[list[tuple[str, int]], int]:
         """The column's most frequent distinct values with their row counts, most rows
         first, and how many distinct values it has in all."""
-        quoted = _quoted(column)
+        quoted = sql.quoted(column)
         distinct = int(self.scalar(f"SELECT count(DISTINCT {quoted}) FROM {self.view}"))
+        # Positional GROUP BY and ORDER BY, so that a column named like an alias (a header
+        # "code" or "rows") cannot be bound instead of it.
         found = self.con.execute(
-            f"SELECT CAST({quoted} AS VARCHAR) AS code, count(*) AS rows FROM {self.view} "
-            f"WHERE {quoted} IS NOT NULL GROUP BY code ORDER BY rows DESC, code "
-            f"LIMIT {MAX_CODES}"
+            f"SELECT CAST({quoted} AS VARCHAR), count(*) FROM {self.view} "
+            f"WHERE {quoted} IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {MAX_CODES}"
         ).fetchall()
         return [(str(code), int(rows)) for code, rows in found], distinct
 
-    @functools.cache
+    @_memoized
     def few_distinct(self, column: str) -> bool:
         """Whether the column has few enough distinct values to be a code column. The
         estimate only spares counting high-cardinality columns exactly."""
-        estimate = self.scalar(f"SELECT approx_count_distinct({_quoted(column)}) FROM {self.view}")
+        estimate = self.scalar(f"SELECT approx_count_distinct({sql.quoted(column)}) FROM {self.view}")
         return int(estimate) <= 2 * MAX_CODES and self.codes(column)[1] <= MAX_CODES
 
     def known_code_share(self, column: str) -> float:
@@ -231,7 +262,7 @@ def _suggest(source: _Source) -> dict[str, Any]:
         for position, column in enumerate(columns):
             match = header_match(column, field_name)
             basis = ["header"] if match else []
-            if field_name == "movement_type" and source.known_code_share(column) >= CODE_THRESHOLD:
+            if field_name == "movement_type" and source.known_code_share(column) >= MIN_KNOWN_CODE_SHARE:
                 basis.append("values")
             if not basis or not _plausible(source, column, field.kind):
                 continue
@@ -258,7 +289,7 @@ def _suggest(source: _Source) -> dict[str, Any]:
 
 def _plausible(source: _Source, column: str, kind: str) -> bool:
     rate = source.conformance(column, kind)
-    return rate is not None and rate >= PARSE_THRESHOLD
+    return rate is not None and rate >= MIN_PARSE_SHARE
 
 
 def _likely_part(fields: set[str]) -> str | None:
@@ -387,14 +418,9 @@ def _item_evidence(
     an Item identified by its Client together with its item code."""
     with_items = [part for part in parts if set(ITEM_IDENTITY) <= set(part.columns)]
     for part in with_items:
-        source = sources[part.data_source]
-        client, code = (_quoted(part.columns[field]) for field in ITEM_IDENTITY)
-        con.execute(
-            f"CREATE TEMP TABLE items_{part.part} AS "
-            f"SELECT CAST({client} AS VARCHAR) AS client, CAST({code} AS VARCHAR) AS item_code, "
-            f"count(*) AS rows FROM {source.view} "
-            f"WHERE {client} IS NOT NULL AND {code} IS NOT NULL GROUP BY ALL"
-        )
+        client, item_code = (part.columns[field] for field in ITEM_IDENTITY)
+        items = sql.items(sources[part.data_source].view, client, item_code)
+        con.execute(f"CREATE TEMP TABLE items_{part.part} AS {items}")
     union = " UNION ".join(f"SELECT client, item_code FROM items_{part.part}" for part in with_items)
     con.execute(f"CREATE TEMP TABLE all_items AS {union}")
 
@@ -467,21 +493,19 @@ def _movement_type_evidence(part: PartMapping, source: _Source) -> dict[str, Any
     column = part.columns["movement_type"]
     codes, distinct = source.codes(column)
     mapped = part.movement_types
-    covered = source.con.execute(
+    (covered,) = source.row(
         f"SELECT count(*) FROM {source.view} "
-        f"WHERE list_contains(?, CAST({_quoted(column)} AS VARCHAR))",
+        f"WHERE list_contains(?, CAST({sql.quoted(column)} AS VARCHAR))",
         [sorted(mapped)],
-    ).fetchone()
-    assert covered is not None
-    all_codes = {code for code, _ in codes}
-    if distinct > len(codes):  # look up the codes not listed, to report unused ones exactly
-        all_codes = {
-            str(code) for (code,) in source.con.execute(
-                f"SELECT DISTINCT CAST({_quoted(column)} AS VARCHAR) FROM {source.view}"
-            ).fetchall()
-        }
+    )
+    unused = source.con.execute(
+        f"SELECT code FROM unnest(?) AS mapped(code) WHERE code NOT IN "
+        f"(SELECT CAST({sql.quoted(column)} AS VARCHAR) FROM {source.view} "
+        f"WHERE {sql.quoted(column)} IS NOT NULL) ORDER BY code",
+        [sorted(mapped)],
+    ).fetchall()
     evidence: dict[str, Any] = {
-        "coverage": _rate(int(covered[0]), source.rows) if source.rows else None,
+        "coverage": _rate(int(covered), source.rows) if source.rows else None,
         "codes": [
             {"code": code, "rows": rows, "movement_type": mapped.get(code)}
             for code, rows in codes
@@ -489,7 +513,7 @@ def _movement_type_evidence(part: PartMapping, source: _Source) -> dict[str, Any
     }
     if distinct > len(codes):
         evidence["codes_not_shown"] = distinct - len(codes)
-    evidence["unused"] = sorted(code for code in mapped if code not in all_codes)
+    evidence["unused"] = [str(code) for (code,) in unused]
     return evidence
 
 

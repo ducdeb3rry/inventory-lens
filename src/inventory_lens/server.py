@@ -10,6 +10,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from inventory_lens import data_sources, field_mapping, profiler
+from inventory_lens.canonical_model import ITEM_IDENTITY
 from inventory_lens.errors import EngineError
 from inventory_lens.notice import NOTICE
 from inventory_lens.workspace import Workspace
@@ -143,6 +144,7 @@ def create_server() -> MCPServer:
         their explicit agreement. To correct the mapping, validate the corrected one first.
         Refused if a Data Source it uses has changed since it was validated."""
         opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
         proposal = opened.field_mapping_proposal()
         changed = [
             name
@@ -180,8 +182,9 @@ def _item_identity(workspace: Workspace, name: str) -> tuple[str, str] | None:
     mapping = confirmed["mapping"]
     for part in sorted(mapping, key=lambda part: part != "item_master"):
         columns = mapping[part].get("columns", {})
-        if mapping[part]["data_source"] == name and {"client", "item_code"} <= set(columns):
-            return columns["client"], columns["item_code"]
+        if mapping[part]["data_source"] == name and set(ITEM_IDENTITY) <= set(columns):
+            client, item_code = (columns[field] for field in ITEM_IDENTITY)
+            return client, item_code
     return None
 
 

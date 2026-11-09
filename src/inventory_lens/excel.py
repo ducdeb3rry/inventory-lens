@@ -16,6 +16,7 @@ from typing import Any
 import duckdb
 import openpyxl
 
+from inventory_lens import sql
 from inventory_lens.errors import EngineError
 
 
@@ -79,8 +80,8 @@ def read_sheet(
 
     if not columns:
         return None
-    definition = ", ".join(f"{_quoted(column)} {type_}" for column, type_ in zip(columns, types))
-    con.execute(f"CREATE OR REPLACE TEMP TABLE {_quoted(table)} ({definition})")
+    definition = ", ".join(f"{sql.quoted(column)} {type_}" for column, type_ in zip(columns, types))
+    con.execute(f"CREATE OR REPLACE TEMP TABLE {sql.quoted(table)} ({definition})")
     appender = con.appender(table)
     appender.append_rows(
         [[_converted(value, type_) for value, type_ in zip(row, types)] for row in data]
@@ -147,7 +148,3 @@ def _converted(value: Any, type_: str) -> Any:
     if type_ == "TIMESTAMP" and not isinstance(value, datetime):
         return datetime.combine(value, time())
     return value
-
-
-def _quoted(identifier: str) -> str:
-    return '"' + identifier.replace('"', '""') + '"'
