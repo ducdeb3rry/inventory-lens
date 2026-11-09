@@ -7,6 +7,7 @@ They never import engine internals other than the server factory.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -33,6 +34,14 @@ class Engine:
         result = await self._client.call_tool(tool, arguments)
         assert result.is_error, f"{tool} unexpectedly succeeded: {result.structured_content}"
         return _text(result)
+
+
+async def acknowledged_workspace(engine: Engine, tmp_path: Path) -> str:
+    """Open a Workspace in `tmp_path` and acknowledge its notice, ready for Profiling."""
+    workspace = str(tmp_path / "inventory-lens")
+    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("acknowledge_notice", workspace=workspace)
+    return workspace
 
 
 @pytest.fixture

@@ -78,9 +78,9 @@ def profile(record: dict[str, Any]) -> dict[str, Any]:
     inferred type, missing-value rate and, for date columns, the date range; and whether
     it is within the supported scale."""
     fingerprint = data_sources.fingerprint(Path(record["path"]))
+    columns: list[_Column] = []
+    row_count, values = 0, []  # an empty sheet has no rows and no columns
     with duckdb.connect() as con:
-        columns: list[_Column] = []
-        row: tuple[Any, ...] | None = (0,)
         try:
             source = data_sources.read(con, record)
             if source is not None:
@@ -93,11 +93,11 @@ def profile(record: dict[str, Any]) -> dict[str, Any]:
                     sql for column in columns for sql in column.aggregates()
                 ]
                 row = con.execute(f"SELECT {', '.join(aggregates)} FROM source").fetchone()
+                assert row is not None
+                row_count, values = int(row[0]), list(row[1:])
         except duckdb.Error as error:
             raise data_sources.unreadable(record, error) from error
-    assert row is not None
 
-    row_count, values = int(row[0]), list(row[1:])
     described = []
     for column in columns:
         width = len(column.aggregates())

@@ -77,16 +77,16 @@ def create_server() -> MCPServer:
         defaults to the file name without its extension."""
         opened = Workspace.existing(workspace)
         records = data_sources.describe(path, name)
-        for record in records:
-            opened.record_data_source(record)
+        opened.record_data_sources(records)
         return {"data_sources": records}
 
     @tool
     def profile_data_source(workspace: str, name: str) -> dict[str, Any]:
         """Profile a registered Data Source: row count, and for each column its inferred
         type, missing-value rate and (for date columns) date range. `scale` says whether
-        the Data Source is within the supported scale; when it is not, its `report` must
-        be shown to the Analyst. All figures are computed deterministically by the
+        the Data Source is within the supported row limit; when it is not, its `report`
+        must be shown to the Analyst. The Item limit is not checked at Profiling
+        (`items_checked` is false). All figures are computed deterministically by the
         engine; report them as returned."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
