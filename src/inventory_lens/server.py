@@ -10,7 +10,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from inventory_lens import (
-    data_sources, defaults, field_mapping, interview, plans, profiler, segmentation,
+    data_sources, defaults, discrepancies, field_mapping, interview, landscape, plans, profiler,
+    segmentation,
 )
 from inventory_lens.canonical import ConfirmedMapping
 from inventory_lens.canonical_model import ITEM_IDENTITY
@@ -54,7 +55,8 @@ def create_server() -> MCPServer:
         Returns the one-time notice about what is sent to the LLM and whether the
         Analyst has acknowledged it, the Interview's progress so far (each Interview
         Topic with what it asks about, its status, answers and reason; the Target KPIs;
-        the topics still uncovered) and whether Discovery is complete.
+        the topics still uncovered), every Discrepancy with how it was resolved, whether
+        the Data Landscape is confirmed and whether Discovery is complete.
         """
         opened, created = Workspace.open(workspace)
         return {
@@ -63,6 +65,8 @@ def create_server() -> MCPServer:
             "notice": NOTICE,
             "notice_acknowledged": opened.notice_acknowledged,
             "interview": interview.progress(opened.interview()),
+            "discrepancies": discrepancies.listed(opened.interview()),
+            "data_landscape_confirmed": opened.data_landscape_confirmed,
             "discovery_complete": opened.discovery_complete,
         }
 
@@ -220,13 +224,94 @@ def create_server() -> MCPServer:
         return interview.progress(record)
 
     @tool
-    def complete_discovery(workspace: str) -> dict[str, Any]:
-        """Mark Discovery complete. Refused, naming what is missing, while the Field
-        Mapping is unconfirmed, its Data Sources changed since it was confirmed, or any
-        Interview Topic is uncovered."""
+    def summarize_data_landscape(workspace: str) -> dict[str, Any]:
+        """Summarize the Data Landscape as measured through the confirmed Field Mapping:
+        each mapped part with its Data Source, rows and fields, and each measure (such as
+        history_days or clients) with its value and what it means. Also lists every
+        Discrepancy and whether the Data Landscape is already confirmed. Show the Analyst
+        the summary as returned and confirm it with confirm_data_landscape once they agree.
+        """
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
-        _confirmed_mapping(opened)
+        confirmed = _confirmed_mapping(opened)
+        summary = _summary(confirmed)
+        opened.record_landscape_summary({
+            **summary,
+            "field_mapping": confirmed.digest,
+            "data_sources": confirmed.fingerprints,
+        })
+        return {
+            **summary,
+            "discrepancies": discrepancies.listed(opened.interview()),
+            "confirmed": opened.data_landscape_confirmed,
+        }
+
+    @tool
+    def record_discrepancy(workspace: str, measure: str, statement: str) -> dict[str, Any]:
+        """Record a Discrepancy: something the Analyst stated that conflicts with a
+        measure of the Data Landscape summary. `measure` is the measure's name, such as
+        history_days; `statement` is what the Analyst said, in English. The engine records
+        the measured value itself, and that value is the one used, whatever was stated.
+        Recording one withdraws any Confirmation of the Data Landscape and Discovery's
+        completion. Show the Analyst the Discrepancy and ask them to check it."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        measured = landscape.value(_summary(_confirmed_mapping(opened)), measure)
+        record, discrepancy = discrepancies.record(
+            opened.interview(), measure, statement, measured, now()
+        )
+        opened.record_interview(record)
+        opened.withdraw_confirmation()
+        return {"discrepancy": discrepancy, "discrepancies": discrepancies.listed(record)}
+
+    @tool
+    def resolve_discrepancy(
+        workspace: str, discrepancy: int, resolution: str
+    ) -> dict[str, Any]:
+        """Record how the Analyst resolved Discrepancy number `discrepancy`, in English:
+        what they checked and what they concluded. The measured value is still the one
+        used; if the Analyst finds data is missing, register and map it so it is measured.
+        """
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        record, resolved = discrepancies.resolve(
+            opened.interview(), discrepancy, resolution, now()
+        )
+        opened.record_interview(record)
+        return {"discrepancy": resolved, "discrepancies": discrepancies.listed(record)}
+
+    @tool
+    def confirm_data_landscape(workspace: str) -> dict[str, Any]:
+        """Confirm the Data Landscape summary last returned by summarize_data_landscape.
+        Call this only after showing the Analyst the summary and getting their explicit
+        agreement. Refused while a Discrepancy is open, or if the data or the Field Mapping
+        changed since the summary."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        summary = opened.landscape_summary()
+        changed = _changed(opened, summary["data_sources"])
+        if changed:
+            raise EngineError(
+                f"{', '.join(changed)} changed since the Data Landscape was summarized. "
+                "Profile it again, confirm the Field Mapping again and summarize again."
+            )
+        if _confirmed_mapping(opened).digest != summary["field_mapping"]:
+            raise EngineError(
+                "The Field Mapping changed since the Data Landscape was summarized. "
+                "Summarize it again and show the Analyst the new summary."
+            )
+        discrepancies.require_none_open(opened.interview())
+        confirmation = opened.confirm_data_landscape(summary)
+        return {"confirmed_at": confirmation["confirmed_at"], "measures": summary["measures"]}
+
+    @tool
+    def complete_discovery(workspace: str) -> dict[str, Any]:
+        """Mark Discovery complete. Refused, naming what is missing, while the Data
+        Landscape is unconfirmed, its Data Sources changed since, or any Interview Topic
+        is uncovered."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        _confirmed_landscape(opened)
         record = opened.interview()
         interview.require_complete(record)
         return {
@@ -249,13 +334,13 @@ def create_server() -> MCPServer:
     @tool
     def draft_segmentation_plan(workspace: str) -> dict[str, Any]:
         """Draft the Segmentation Plan from the Defaults and fresh Feasibility Verdicts,
-        replacing any earlier plan. Every choice carries its value, reasoning and source;
+        replacing any earlier plan. Refused until Discovery is complete. Every choice carries its value, reasoning and source;
         Infeasible methods are left out with the reason. The plan records the Defaults
         version and the Data Source fingerprints, and starts as a draft: show it to the
         Analyst and confirm it with confirm_segmentation_plan only once they agree."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
-        confirmed = _confirmed_mapping(opened)
+        confirmed = _completed_discovery(opened)
         loaded = defaults.load()
         verdicts = _checked_feasibility(opened, confirmed, loaded)
         plan = plans.draft(loaded, verdicts, confirmed.fingerprints, confirmed.digest)
@@ -269,6 +354,7 @@ def create_server() -> MCPServer:
         drafted."""
         opened = Workspace.existing(workspace)
         _require_current(opened, opened.plan())
+        _completed_discovery(opened)
         return opened.confirm_plan()
 
     @tool
@@ -332,6 +418,36 @@ def _confirmed_mapping(workspace: Workspace) -> ConfirmedMapping:
     return ConfirmedMapping(
         confirmed["mapping"], confirmed["evidence"], dict(confirmed["data_sources"]), records
     )
+
+
+def _summary(confirmed: ConfirmedMapping) -> dict[str, Any]:
+    return landscape.summarize(segmentation.measure_landscape(confirmed, defaults.load()), confirmed)
+
+
+def _confirmed_landscape(workspace: Workspace) -> ConfirmedMapping:
+    """The confirmed Field Mapping, provided the Analyst confirmed the Data Landscape
+    measured through it and its Data Sources are unchanged since."""
+    confirmed = _confirmed_mapping(workspace)
+    confirmation = workspace.data_landscape().get("confirmation")
+    if confirmation is None or confirmation["field_mapping"] != confirmed.digest:
+        raise EngineError(
+            "The Data Landscape is not confirmed. Summarize it with "
+            "summarize_data_landscape, resolve any open Discrepancy with the Analyst, and "
+            "confirm it once they agree."
+        )
+    return confirmed
+
+
+def _completed_discovery(workspace: Workspace) -> ConfirmedMapping:
+    """The confirmed Field Mapping, provided Discovery is complete and the Data Landscape
+    it confirmed still holds. Recommendations require it."""
+    if not workspace.discovery_complete:
+        raise EngineError(
+            "Discovery is not complete, and no recommendation is made before it is. Confirm "
+            "the Data Landscape with the Analyst, cover every Interview Topic and call "
+            "complete_discovery."
+        )
+    return _confirmed_landscape(workspace)
 
 
 def _require_current(workspace: Workspace, plan: dict[str, Any]) -> ConfirmedMapping:

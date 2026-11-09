@@ -216,6 +216,8 @@ async def _mapped_workspace(engine: Engine, tmp_path: Path) -> str:
         "movement_types": {"PICK": "pick"},
     }})
     await engine.call("confirm_field_mapping", workspace=workspace)
+    await engine.call("summarize_data_landscape", workspace=workspace)
+    await engine.call("confirm_data_landscape", workspace=workspace)
     return workspace
 
 

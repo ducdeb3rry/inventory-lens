@@ -50,11 +50,52 @@ _Movement = tuple[date, str, str, str, int, str, int]
 
 
 def _clean_baseline_3pl(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    return _tidy_3pl(
+        directory, rng, ITEMS_PER_CLIENT, HITS, RECEIPTS, FIRST_DAY, LAST_DAY,
+        name="clean-baseline-3pl",
+        description=(
+            "A tidy 3PL export: 3 Clients with separate item code spaces, 40 Items each, "
+            "5,400 Hits and 600 receipts over calendar 2025, with order references and "
+            "unit costs and no missing values."
+        ),
+    )
+
+
+# --- short history ------------------------------------------------------------------
+
+SHORT_FIRST_DAY, SHORT_LAST_DAY = date(2025, 8, 1), date(2025, 12, 31)  # 153 days
+
+
+def _short_history(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    # Persona: the Analyst believes the WMS export holds three years of history.
+    return _tidy_3pl(
+        directory, rng, 20, 1500, 150, SHORT_FIRST_DAY, SHORT_LAST_DAY,
+        name="short-history",
+        description=(
+            "A tidy 3PL export holding only five months of history: 3 Clients with 20 "
+            "Items each, 1,500 Hits and 150 receipts from 2025-08-01 to 2025-12-31 "
+            "(153 days), against an Analyst who states three years."
+        ),
+    )
+
+
+def _tidy_3pl(
+    directory: Path,
+    rng: random.Random,
+    items_per_client: int,
+    total_hits: int,
+    receipts: int,
+    first_day: date,
+    last_day: date,
+    *,
+    name: str,
+    description: str,
+) -> SyntheticOrganization:
     items_by_client: dict[str, list[str]] = {}
     popularity: dict[str, float] = {}
     item_rows: list[list[object]] = []
     for client, prefix in CLIENTS.items():
-        codes = [f"{prefix}-{number:04d}" for number in range(1, ITEMS_PER_CLIENT + 1)]
+        codes = [f"{prefix}-{number:04d}" for number in range(1, items_per_client + 1)]
         items_by_client[client] = codes
         for code in codes:
             popularity[code] = rng.paretovariate(1.2)  # a few Items dominate the Hits
@@ -66,18 +107,18 @@ def _clean_baseline_3pl(directory: Path, rng: random.Random) -> SyntheticOrganiz
                 f"{rng.uniform(0.5, 250):.2f}",
             ])
 
-    days = (LAST_DAY - FIRST_DAY).days
+    days = (last_day - first_day).days
     movements: list[_Movement] = []
     hits = order_number = 0
-    while hits < HITS:
+    while hits < total_hits:
         order_number += 1
         client = rng.choice(list(CLIENTS))
         # The first two orders pin the history to the full calendar year.
         offset = {1: 0, 2: days}.get(order_number, rng.randint(0, days))
-        day = FIRST_DAY + timedelta(days=offset)
+        day = first_day + timedelta(days=offset)
         codes = items_by_client[client]
         weights = [popularity[code] for code in codes]
-        lines = min(rng.randint(1, 4), HITS - hits)
+        lines = min(rng.randint(1, 4), total_hits - hits)
         chosen: list[str] = []
         while len(chosen) < lines:
             candidate = rng.choices(codes, weights)[0]
@@ -89,9 +130,9 @@ def _clean_baseline_3pl(directory: Path, rng: random.Random) -> SyntheticOrganiz
             )
         hits += lines
     all_items = [(client, code) for client, codes in items_by_client.items() for code in codes]
-    for number in range(1, RECEIPTS + 1):
+    for number in range(1, receipts + 1):
         client, code = rng.choice(all_items)
-        day = FIRST_DAY + timedelta(days=rng.randint(0, days))
+        day = first_day + timedelta(days=rng.randint(0, days))
         movements.append((day, client, code, "RCV", rng.randint(2, 40) * 12, f"PO-{number:06d}", 1))
     movements.sort(key=lambda row: (row[0], row[1], row[5], row[6]))
 
@@ -105,12 +146,8 @@ def _clean_baseline_3pl(directory: Path, rng: random.Random) -> SyntheticOrganiz
         [[row[0].isoformat(), *row[1:]] for row in movements],
     )
     return SyntheticOrganization(
-        name="clean-baseline-3pl",
-        description=(
-            "A tidy 3PL export: 3 Clients with separate item code spaces, 40 Items each, "
-            "5,400 Hits and 600 receipts over calendar 2025, with order references and "
-            "unit costs and no missing values."
-        ),
+        name=name,
+        description=description,
         data_sources={"item_master": item_master, "movements": movement_file},
     )
 
@@ -275,6 +312,7 @@ def _shared_item_codes(directory: Path, rng: random.Random) -> SyntheticOrganiza
 
 ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]] = {
     "clean-baseline-3pl": _clean_baseline_3pl,
+    "short-history": _short_history,
     "above-supported-scale": _above_supported_scale,
     "vietnamese-headers": _vietnamese_headers,
     "shared-item-codes": _shared_item_codes,

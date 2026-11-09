@@ -47,3 +47,14 @@ def test_the_interview_instructions_cover_topics_profiling_could_not_answer() ->
         assert f"`{tool}`" in skill, tool
     assert "Ask only about what Profiling could not answer" in skill
     assert "`uncovered`" in skill
+
+
+def test_the_instructions_surface_every_discrepancy_and_ask_for_confirmation() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    for tool in ("record_discrepancy", "resolve_discrepancy", "summarize_data_landscape",
+                 "confirm_data_landscape"):
+        assert f"`{tool}`" in skill, tool
+    assert "Show the Analyst every Discrepancy" in skill
+    assert "the measured value is the one used" in skill
+    assert "Call `confirm_data_landscape` only after they explicitly confirm" in skill

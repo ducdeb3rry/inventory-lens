@@ -6,7 +6,7 @@ import openpyxl
 import pytest
 import yaml
 
-from conftest import Engine, acknowledged_workspace
+from conftest import Engine, acknowledged_workspace, complete_discovery
 from synthetic import generate
 
 pytestmark = pytest.mark.anyio
@@ -28,8 +28,10 @@ BASELINE_MAPPING: dict[str, Any] = {
 
 
 async def _mapped(engine: Engine, workspace: str, mapping: dict[str, Any]) -> None:
+    """Confirm `mapping` and complete Discovery, ready for recommendations."""
     await engine.call("validate_field_mapping", workspace=workspace, mapping=mapping)
     await engine.call("confirm_field_mapping", workspace=workspace)
+    await complete_discovery(engine, workspace)
 
 
 async def _baseline(engine: Engine, tmp_path: Path) -> str:

@@ -31,9 +31,11 @@ Ask Claude Code to start Inventory Lens Discovery. It will:
 4. profile each one: row count, columns, inferred types, date ranges and missing-value rates,
 5. propose a Field Mapping of your columns onto the Canonical Model (Item Master, Movements, and optionally Stock Snapshots and Locations), including your WMS movement codes onto Movement Types. Headers in English and Vietnamese are recognized. The engine checks the mapping and shows you the evidence: how many values fit each field, how many dates parse, how many Movements have a mapped Movement Type, how many Movements and Items are found in the Item Master, and which item codes more than one Client uses. You confirm it or correct it,
 6. interview you, in your own language, only about what Profiling could not answer: your objectives, your operating model, the Target KPIs that matter to you, your Client service commitments, and your preferences. Each Interview Topic is covered, inferred from data (which you confirm), or not applicable when you say it does not apply. Answers are written to the Workspace in English, and Discovery cannot be completed while any topic is uncovered. If you stop midway, the Interview carries on from where you left off in a later session,
-7. give a Feasibility Verdict for ABC (Feasible, Feasible with Caveats, or Infeasible with the reason), measured from the data only,
-8. draft a Segmentation Plan in which every choice comes with its reasoning and source, the version of the Defaults it uses, and the fingerprints of the Data Sources; you confirm it,
-9. only when you ask for it, perform a Segmentation Run: ABC by units picked, warehouse-wide, over the last 52 weeks of Movements. Each run is kept in its own folder.
+7. show you every Discrepancy between what you said and what the data measures, for example three years of history stated against 153 days in the files. The measured value is the one used; you check it and say how it is resolved, and each Discrepancy is kept with its resolution,
+8. summarize the Data Landscape as measured (each Data Source, the Movements, picks, dates, history, Clients and Items) for you to confirm. Discovery is complete once you confirm it and every Interview Topic is settled; no Segmentation Plan is drafted before then,
+9. give a Feasibility Verdict for ABC (Feasible, Feasible with Caveats, or Infeasible with the reason), measured from the data only,
+10. draft a Segmentation Plan in which every choice comes with its reasoning and source, the version of the Defaults it uses, and the fingerprints of the Data Sources; you confirm it,
+11. only when you ask for it, perform a Segmentation Run: ABC by units picked, warehouse-wide, over the last 52 weeks of Movements. Each run is kept in its own folder.
 
 The starting values come from the versioned [Defaults](src/inventory_lens/defaults/base.yaml); each one cites a source or says it is a convention (see [the research](docs/research/3pl-defaults.md)). The plugin does not pre-approve the run tool, so unless you allow it yourself, Claude Code asks your permission before every Segmentation Run.
 
@@ -49,8 +51,9 @@ Every tool result the engine returns is appended to `llm_log.jsonl` in the Works
 | `data_sources.yaml` | Registered Data Sources with their fingerprints |
 | `profiles/<name>.yaml` | The latest Profiling result for each Data Source |
 | `proposals/field_mapping.yaml` | The last validated Field Mapping, waiting for your Confirmation |
-| `data_landscape.yaml` | The confirmed Field Mapping, with its evidence and the fingerprints of the Data Sources it was checked against |
-| `interview.yaml` | The Interview: each Interview Topic's status with its answers or reason, and the Target KPIs |
+| `proposals/data_landscape.yaml` | The last Data Landscape summary, waiting for your Confirmation |
+| `data_landscape.yaml` | The confirmed Field Mapping, with its evidence and the fingerprints of the Data Sources it was checked against, and the Data Landscape summary you confirmed |
+| `interview.yaml` | The Interview: each Interview Topic's status with its answers or reason, the Target KPIs, and every Discrepancy with its statement, measured value and resolution |
 | `feasibility.yaml` | The latest Feasibility Verdicts, with each Method Requirement checked |
 | `segmentation_plan.yaml` | The Segmentation Plan: draft or confirmed, every choice with its reasoning and source |
 | `runs/<NNNN>/` | One Segmentation Run: `classes.csv`, `classes.xlsx`, `class_summary.yaml`, a frozen `plan.yaml` and `run.yaml` |

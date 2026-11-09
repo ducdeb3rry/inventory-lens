@@ -25,13 +25,18 @@ def _measured(
     return measure(con, confirmed, demand, weeks)
 
 
-def check_feasibility(confirmed: ConfirmedMapping, defaults: Defaults) -> dict[str, Any]:
+def measure_landscape(confirmed: ConfirmedMapping, defaults: Defaults) -> Measurements:
+    """What the data measures through the confirmed Field Mapping, with demand and the
+    Look-back Window as the Defaults set them."""
     with duckdb.connect() as con:
-        measured = _measured(
+        return _measured(
             con, confirmed, list(defaults.value("demand.movement_types")),
             int(defaults.value("abc.look_back_weeks")),
         )
-        return feasibility.check(measured, defaults)
+
+
+def check_feasibility(confirmed: ConfirmedMapping, defaults: Defaults) -> dict[str, Any]:
+    return feasibility.check(measure_landscape(confirmed, defaults), defaults)
 
 
 @dataclass(frozen=True)
