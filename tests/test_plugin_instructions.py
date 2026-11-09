@@ -74,3 +74,5 @@ def test_the_resume_step_shows_the_analyst_a_confirmed_plan_edited_since() -> No
 
     assert "`segmentation_plan.edited_since_confirmation`" in skill
     assert "show the Analyst that the confirmed plan was edited" in skill
+    assert "`segmentation_plan.confirmation_recorded`" in skill
+    assert "`invalid`" in skill and "`unreadable`" in skill
