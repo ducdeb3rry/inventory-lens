@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from conftest import Engine
-from synthetic import generate
+from synthetic import ORGANIZATIONS, generate
 
 pytestmark = pytest.mark.anyio
 
@@ -12,7 +12,7 @@ def _contents(directory: Path) -> dict[str, bytes]:
     return {file.name: file.read_bytes() for file in sorted(directory.iterdir())}
 
 
-@pytest.mark.parametrize("organization", ["clean-baseline-3pl", "above-supported-scale"])
+@pytest.mark.parametrize("organization", sorted(ORGANIZATIONS))
 def test_the_generator_is_deterministic_for_a_seed(tmp_path: Path, organization: str) -> None:
     generate(organization, tmp_path / "first", seed=7)
     generate(organization, tmp_path / "second", seed=7)
