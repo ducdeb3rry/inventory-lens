@@ -32,4 +32,8 @@ async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools() -> Non
         "suggest_field_mapping",
         "validate_field_mapping",
         "confirm_field_mapping",
+        "check_feasibility",
+        "draft_segmentation_plan",
+        "confirm_segmentation_plan",
+        "run_segmentation",
     }

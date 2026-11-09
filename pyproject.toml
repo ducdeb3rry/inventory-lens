@@ -32,8 +32,9 @@ packages = ["src/inventory_lens"]
 
 [tool.uv]
 # The plugin launches the engine with `uvx --from <plugin dir>`. Rebuild whenever the
-# engine source changes, not only when pyproject.toml does, so it never runs stale code.
-cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]
+# engine source or the Defaults change, not only when pyproject.toml does, so it never
+# runs stale code or stale Defaults.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }, { file = "src/**/*.yaml" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,101 @@
+"""What the data measures, for checking Method Requirements (never what was stated)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Any
+
+import duckdb
+
+from inventory_lens import data_sources
+from inventory_lens.canonical import ConfirmedMapping
+
+
+@dataclass(frozen=True)
+class Measurements:
+    mapped_fields: dict[str, tuple[str, ...]]  # part -> mapped Canonical Model fields
+    movements: int
+    earliest: date | None  # of every Movement with a readable date
+    latest: date | None
+    pick_codes: tuple[str, ...]  # movement codes mapped to a demand Movement Type
+    pick_movements: int
+    unreadable_picks: int  # picks whose date or quantity cannot be read
+    unmapped_movements: int  # Movements whose code has no Movement Type
+    unmapped_codes: tuple[str, ...]
+    units_of_measure: tuple[str, ...] | None  # None when not mapped
+    items: int
+    largest_data_source_rows: int
+
+    @property
+    def history_days(self) -> int:
+        if self.earliest is None or self.latest is None:
+            return 0
+        return (self.latest - self.earliest).days + 1
+
+    def window_start(self, weeks: int) -> date | None:
+        """The first day of the last `weeks` weeks of Movements, ending on the latest
+        Movement date, or the earliest date when there is less history than that."""
+        if self.latest is None or self.earliest is None:
+            return None
+        return max(self.earliest, self.latest - timedelta(days=weeks * 7 - 1))
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "movements": self.movements,
+            "earliest_date": self.earliest.isoformat() if self.earliest else None,
+            "latest_date": self.latest.isoformat() if self.latest else None,
+            "history_days": self.history_days,
+            "pick_movements": self.pick_movements,
+            "unreadable_picks": self.unreadable_picks,
+            "unmapped_movements": self.unmapped_movements,
+            "items": self.items,
+        }
+
+
+def measure(
+    con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping, demand_types: list[str]
+) -> Measurements:
+    """Measure the canonical views that `canonical.load` created on `con`."""
+    demand = [code for code, type_ in sorted(confirmed.movement_types.items()) if type_ in demand_types]
+    row = con.execute(
+        "SELECT count(*), min(date), max(date), "
+        "count(*) FILTER (movement_type IN (SELECT unnest($1::VARCHAR[]))), "
+        "count(*) FILTER (movement_type IN (SELECT unnest($1::VARCHAR[])) "
+        "AND (date IS NULL OR quantity IS NULL)), "
+        "count(*) FILTER (movement_type IS NULL) "
+        "FROM movements",
+        [demand_types],
+    ).fetchall()[0]
+    unmapped_codes = tuple(
+        str(code) for (code,) in con.execute(
+            "SELECT DISTINCT movement_code FROM movements WHERE movement_type IS NULL "
+            "AND movement_code IS NOT NULL ORDER BY 1"
+        ).fetchall()
+    )
+    units: tuple[str, ...] | None = None
+    if "unit_of_measure" in confirmed.mapping.get("item_master", {}).get("columns", {}):
+        units = tuple(
+            str(unit) for (unit,) in con.execute(
+                "SELECT DISTINCT unit_of_measure FROM item_master "
+                "WHERE unit_of_measure IS NOT NULL ORDER BY 1"
+            ).fetchall()
+        )
+    evidence = confirmed.evidence
+    return Measurements(
+        mapped_fields={part: tuple(spec["columns"]) for part, spec in confirmed.mapping.items()},
+        movements=int(row[0]),
+        earliest=row[1],
+        latest=row[2],
+        pick_codes=tuple(demand),
+        pick_movements=int(row[3]),
+        unreadable_picks=int(row[4]),
+        unmapped_movements=int(row[5]),
+        unmapped_codes=unmapped_codes,
+        units_of_measure=units,
+        items=int(evidence["items"]["count"]),
+        largest_data_source_rows=max(int(part["rows"]) for part in evidence["parts"].values()),
+    )
+
+
+MAX_ITEMS, MAX_ROWS = data_sources.MAX_ITEMS, data_sources.MAX_MOVEMENTS
