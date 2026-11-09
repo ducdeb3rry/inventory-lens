@@ -29,8 +29,15 @@ def describe(path: str, name: str | None = None) -> dict[str, Any]:
             + ", ".join(sorted(SUPPORTED_FORMATS))
             + "."
         )
+    name = name or file.stem
+    if not name or name.startswith(".") or any(char in name for char in "/\\\0"):
+        raise DataSourceError(
+            f"{name!r} cannot be used as a Data Source name: it must not be empty, start "
+            "with a dot, or contain a slash or backslash. Choose a plain name such as "
+            "'movements'."
+        )
     return {
-        "name": name or file.stem,
+        "name": name,
         "path": str(file),
         "format": file_format,
         "fingerprint": fingerprint(file),

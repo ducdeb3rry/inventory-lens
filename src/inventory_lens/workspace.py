@@ -13,6 +13,7 @@ from inventory_lens.errors import EngineError
 
 FORMAT_VERSION = 1
 
+
 class WorkspaceError(EngineError):
     """A request the Workspace cannot satisfy, phrased for the Analyst."""
 

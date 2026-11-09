@@ -66,3 +66,21 @@ async def test_a_file_that_is_not_csv_is_refused_with_the_supported_formats(
 
     assert "not a supported Data Source" in error
     assert ".csv" in error
+
+
+@pytest.mark.parametrize("name", ["../../escaped", "profiles/nested", "..\\escaped", ".hidden"])
+async def test_a_data_source_name_cannot_point_outside_the_workspace(
+    engine: Engine, tmp_path: Path, name: str
+) -> None:
+    workspace = str(tmp_path / "inventory-lens")
+    csv_path = tmp_path / "movements.csv"
+    csv_path.write_bytes(SMALL_CSV)
+    await engine.call("open_workspace", workspace=workspace)
+
+    error = await engine.call_error(
+        "register_data_source", workspace=workspace, path=str(csv_path), name=name
+    )
+
+    assert "name" in error.lower()
+    recorded = yaml.safe_load((tmp_path / "inventory-lens" / "data_sources.yaml").read_text())
+    assert recorded == {"data_sources": []}

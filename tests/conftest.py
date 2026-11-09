@@ -34,6 +34,7 @@ class Engine:
         assert result.is_error, f"{tool} unexpectedly succeeded: {result.structured_content}"
         return _text(result)
 
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
