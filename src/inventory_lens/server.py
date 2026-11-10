@@ -350,7 +350,7 @@ def create_server() -> MCPServer:
         """Draft the Segmentation Plan from the Defaults and fresh Feasibility Verdicts,
         replacing any earlier plan. Refused until Discovery is complete. Every choice
         carries its value, reasoning and source; Infeasible methods are left out with the
-        reason. The plan records the Defaults
+        reason and `left_out_by: Inventory Lens`. The plan records the Defaults
         version and the Data Source fingerprints, and starts as a draft: show it to the
         Analyst and confirm it with confirm_segmentation_plan only once they agree."""
         opened = Workspace.existing(workspace)
@@ -370,7 +370,9 @@ def create_server() -> MCPServer:
         needs the Analyst's `reasoning`, in English, and is recorded with source
         "Analyst". A method may also take `included` (true or false; leaving it out needs
         the Analyst's `reasoning`) and `override`: the Analyst's reason, in English, for
-        including it although it is Infeasible.
+        including it although it is Infeasible. A method the Analyst leaves out records
+        `left_out_by: Analyst`, and their reasoning is kept whatever its verdict becomes;
+        for one Inventory Lens left out, the reasoning explains its current verdict.
 
         Every change is checked: unknown choices, methods or parameters, and values that
         cannot be used (such as Cut-offs that do not rise from A to B below 100), are

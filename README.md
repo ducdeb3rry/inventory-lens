@@ -56,7 +56,7 @@ Every tool result the engine returns is appended to `llm_log.jsonl` in the Works
 | `data_landscape.yaml` | The confirmed Field Mapping, with its evidence and the fingerprints of the Data Sources it was checked against, and the Data Landscape summary you confirmed |
 | `interview.yaml` | The Interview: each Interview Topic's status with its answers or reason, the Target KPIs, and every Discrepancy with its statement, measured value and resolution |
 | `feasibility.yaml` | The latest Feasibility Verdicts, with each Method Requirement checked |
-| `segmentation_plan.yaml` | The Segmentation Plan: draft or confirmed, every choice with its reasoning and source (the Defaults, or "Analyst" for a value you changed), and any override of an Infeasible verdict with your reason |
+| `segmentation_plan.yaml` | The Segmentation Plan: draft or confirmed, every choice with its reasoning and source (the Defaults, or "Analyst" for a value you changed), any override of an Infeasible verdict with your reason, and for each method left out, who left it out (your reason for one you left out is kept whatever its verdict becomes) |
 | `runs/<NNNN>/` | One Segmentation Run: `classes.csv`, `classes.xlsx`, `class_summary.yaml` (with each method's Feasibility Verdict at run time and any override), a frozen `plan.yaml` and `run.yaml` (with the overrides it ran under) |
 | `llm_log.jsonl` | Every tool response sent to the LLM |
 
