@@ -263,7 +263,7 @@ def create_server() -> MCPServer:
     @tool
     def record_discrepancy(workspace: str, measure: str, statement: str) -> dict[str, Any]:
         """Record a Discrepancy: something the Analyst stated that conflicts with a
-        measure of the Data Landscape summary. `measure` is the measure's name, such as
+        measure of the Data Landscape Summary. `measure` is the measure's name, such as
         history_days; `statement` is what the Analyst said, in English. The engine records
         the measured value itself, and that value is the one used, whatever was stated.
         Recording one withdraws any Confirmation of the Data Landscape and Discovery's
@@ -296,7 +296,7 @@ def create_server() -> MCPServer:
 
     @tool
     def confirm_data_landscape(workspace: str) -> dict[str, Any]:
-        """Confirm the Data Landscape summary last returned by summarize_data_landscape.
+        """Confirm the Data Landscape Summary last returned by summarize_data_landscape.
         Call this only after showing the Analyst the summary and getting their explicit
         agreement. Refused while a Discrepancy is open, or if the data or the Field Mapping
         changed since the summary."""

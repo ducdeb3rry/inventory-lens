@@ -52,8 +52,8 @@ Every tool result the engine returns is appended to `llm_log.jsonl` in the Works
 | `data_sources.yaml` | Registered Data Sources with their fingerprints |
 | `profiles/<name>.yaml` | The latest Profiling result for each Data Source |
 | `proposals/field_mapping.yaml` | The last validated Field Mapping, waiting for your Confirmation |
-| `proposals/data_landscape.yaml` | The last Data Landscape summary, waiting for your Confirmation |
-| `data_landscape.yaml` | The confirmed Field Mapping, with its evidence and the fingerprints of the Data Sources it was checked against, and the Data Landscape summary you confirmed |
+| `proposals/data_landscape.yaml` | The last Data Landscape Summary, waiting for your Confirmation |
+| `data_landscape.yaml` | The confirmed Field Mapping, with its evidence and the fingerprints of the Data Sources it was checked against, and the Data Landscape Summary you confirmed |
 | `interview.yaml` | The Interview: each Interview Topic's status with its answers or reason, the Target KPIs, and every Discrepancy with its statement, measured value and resolution |
 | `feasibility.yaml` | The latest Feasibility Verdicts, with each Method Requirement checked |
 | `segmentation_plan.yaml` | The Segmentation Plan: draft or confirmed, every choice with its reasoning and source (the Defaults, or "Analyst" for a value you changed), any override of an Infeasible verdict with your reason, and for each method left out, who left it out (your reason for one you left out is kept whatever its verdict becomes) |
