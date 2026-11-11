@@ -209,6 +209,10 @@ async def test_the_analyst_changes_a_data_treatment_and_the_run_applies_it(
         value, "The Analyst's reason.", "Analyst",
     )
     assert _units(run) == units
+    # Run history says which Data Treatments each run applied.
+    (listed,) = (await engine.call("list_segmentation_runs", workspace=workspace))["runs"]
+    assert listed["plan_summary"]["data_treatments"][key] == value
+    assert listed["plan_summary"]["lifecycle_classes"]["lifecycle.new_days"] == 91
 
 
 async def test_a_lower_outlier_cut_off_caps_more_picks(engine: Engine, tmp_path: Path) -> None:

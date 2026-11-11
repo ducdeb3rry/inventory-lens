@@ -67,6 +67,10 @@ def create_server() -> MCPServer:
           false when no Confirmation of it is recorded, because it was marked confirmed
           by hand or confirmed before Confirmations were recorded. In either case it must
           be confirmed again before any Segmentation Run;
+        - for a draft or confirmed plan, `stale`: true when it is a Stale Plan, with
+          `changed_data_sources` naming the Data Sources whose fingerprints no longer
+          match the plan's. A Stale Plan cannot be confirmed, changed or run until a new
+          plan is drafted from a fresh round of Profiling;
         - status `unreadable` (the file is not a plan) or `invalid` (it fails the plan's
           checks, such as an unknown status or Cut-offs that do not add up), with the
           `problem`, which names what to fix.
@@ -419,8 +423,10 @@ def create_server() -> MCPServer:
         """Perform a Segmentation Run with the confirmed Segmentation Plan. Call this ONLY
         when the Analyst explicitly asks for a Segmentation Run. Refused unless Discovery is
         complete, if the plan file does not pass its checks (each problem is named), or if
-        it was edited since the Analyst confirmed it. An Infeasible method runs only under
-        the Analyst's override of the reason it is Infeasible now. Writes the Item classes
+        it was edited since the Analyst confirmed it. Refused for a Stale Plan, one whose
+        Data Sources changed since it was drafted: offer the Analyst a fresh round of
+        Profiling, as the refusal says. An Infeasible method runs only under the
+        Analyst's override of the reason it is Infeasible now. Writes the Item classes
         (CSV and Excel), the Class Summary (with each method's verdict and any override
         applied) and a frozen copy of the plan to a new folder under runs/, and returns the
         Class Summary."""
@@ -428,6 +434,7 @@ def create_server() -> MCPServer:
         opened.require_notice_acknowledged()
         plan = opened.plan()
         plans.validate(plan)
+        _require_not_stale(opened, plan)
         if plan["status"] != "confirmed":
             raise EngineError(
                 "The Segmentation Plan is still a draft. Show it to the Analyst and confirm "
@@ -459,6 +466,27 @@ def create_server() -> MCPServer:
             "class_summary": result.class_summary,
         }
 
+    @tool
+    def list_segmentation_runs(workspace: str) -> dict[str, Any]:
+        """List every Segmentation Run kept in the Workspace, oldest first: its `run`
+        number, when it ran (`ran_at`), the `defaults_version` its plan was built from,
+        its `folder`, the Analyst's `overrides` it ran with, and a `plan_summary` of the
+        plan it used: each choice's value, and each method's inclusion, Feasibility
+        Verdict and parameter values, or who left it out. Each run is summarized from the
+        frozen copy of its own plan, not the plan as it is now. Report them as returned."""
+        opened = Workspace.existing(workspace)
+        return {"runs": [
+            {
+                "run": run["run"],
+                "ran_at": run["ran_at"],
+                "defaults_version": run["defaults_version"],
+                "folder": str(opened.run_folder(run["run"])),
+                "overrides": run.get("overrides", {}),
+                "plan_summary": plans.summary(run["plan"]),
+            }
+            for run in opened.runs()
+        ]}
+
     return server
 
 
@@ -471,10 +499,12 @@ def _checked_feasibility(
 
 
 def _changed(workspace: Workspace, fingerprints: dict[str, str]) -> list[str]:
-    """The Data Sources whose files no longer have the recorded fingerprints."""
+    """The Data Sources whose files no longer have the recorded fingerprints, or that
+    are no longer registered, such as a sheet dropped from its workbook."""
+    registered = {source["name"]: source for source in workspace.data_sources()}
     return [
         name for name, fingerprint in fingerprints.items()
-        if data_sources.has_changed(workspace.data_source(name), fingerprint)
+        if name not in registered or data_sources.has_changed(registered[name], fingerprint)
     ]
 
 
@@ -534,13 +564,16 @@ def _plan_state(workspace: Workspace) -> dict[str, Any] | None:
         plans.validate(plan)
     except EngineError as error:
         return {"status": "invalid", "problem": str(error)}
+    changed = _changed(workspace, plan["data_sources"])
+    staleness = {"stale": bool(changed), "changed_data_sources": changed}
     if plan["status"] != "confirmed":
-        return {"status": plan["status"], "edited_since_confirmation": False}
+        return {"status": plan["status"], "edited_since_confirmation": False, **staleness}
     confirmation = _plan_confirmation(workspace, plan)
     return {
         "status": "confirmed",
         "edited_since_confirmation": confirmation == EDITED,
         "confirmation_recorded": confirmation != NOT_RECORDED,
+        **staleness,
     }
 
 
@@ -577,15 +610,28 @@ def _completed_discovery(workspace: Workspace) -> ConfirmedMapping:
     return _confirmed_landscape(workspace)
 
 
-def _require_current(workspace: Workspace, plan: dict[str, Any]) -> ConfirmedMapping:
-    """The confirmed Field Mapping `plan` was drafted from, refused if the plan's Data
-    Sources changed or the Field Mapping was confirmed again since."""
+def _require_not_stale(workspace: Workspace, plan: dict[str, Any]) -> None:
+    """Refuse a Stale Plan: one whose Data Sources no longer have the fingerprints it
+    was drafted from. It stays stale until a new plan is drafted from a fresh round of
+    Profiling, whatever is registered or confirmed in between."""
     changed = _changed(workspace, plan["data_sources"])
     if changed:
+        names = ", ".join(changed)
         raise EngineError(
-            f"{', '.join(changed)} changed since the Segmentation Plan was drafted. Profile "
-            "it again, confirm the Field Mapping again and draft a new Segmentation Plan."
+            f"The Segmentation Plan is a Stale Plan: {names} changed since the Segmentation "
+            "Plan was drafted, so its choices and Feasibility Verdicts may no longer fit "
+            "the data. Offer the Analyst a fresh round of Profiling: register and profile "
+            f"{names} again with register_data_source and profile_data_source, validate "
+            "and confirm the Field Mapping again, confirm the Data Landscape, complete "
+            "Discovery, then draft a new Segmentation Plan with draft_segmentation_plan "
+            "and confirm it."
         )
+
+
+def _require_current(workspace: Workspace, plan: dict[str, Any]) -> ConfirmedMapping:
+    """The confirmed Field Mapping `plan` was drafted from, refused if it is a Stale Plan
+    or the Field Mapping was confirmed again since."""
+    _require_not_stale(workspace, plan)
     confirmed = _confirmed_mapping(workspace)
     if confirmed.digest != plan.get("field_mapping"):
         raise EngineError(
