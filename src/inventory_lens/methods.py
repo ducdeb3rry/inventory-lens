@@ -3,10 +3,11 @@ parameters (as Defaults keys) and its classing logic."""
 
 from __future__ import annotations
 
+import bisect
 import calendar
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from typing import Any
@@ -15,7 +16,7 @@ import duckdb
 
 from inventory_lens.defaults import Defaults
 from inventory_lens.data_sources import MAX_ITEMS, MAX_MOVEMENTS
-from inventory_lens.measurements import Measurements
+from inventory_lens.measurements import Measurements, item_values
 
 MET, CAVEAT, UNMET = "met", "caveat", "unmet"
 
@@ -62,13 +63,26 @@ class Method:
     classes: tuple[str, ...]  # its classes, in order; each one letter
     columns: tuple[str, ...]  # what it classes by, in the classes file before its class
     parameters: dict[str, Accepts]  # Defaults keys, in plan order, with their checks
-    look_back: str  # the parameter giving the Look-back Window in weeks
+    # The parameter giving the Look-back Window in weeks; None for a method that classes
+    # by what the Item Master says, not by Movements, such as HML.
+    look_back: str | None
     requirements: tuple[Requirement, ...]
     classify: Classify
+    # For a method whose description, columns, Method Requirements and classing depend on
+    # one of its parameters, such as ABC on its ABC Basis: that parameter, and the method
+    # as each of its values makes it.
+    variants: tuple[str, dict[str, Method]] | None = None
 
     @property
     def class_column(self) -> str:
         return f"{self.name.lower()}_class"
+
+    def configured(self, parameters: dict[str, Any]) -> Method:
+        """The method as `parameters` (a plan's values, or the Defaults') make it."""
+        if self.variants is None:
+            return self
+        key, by_value = self.variants
+        return by_value.get(parameters[key], self)
 
 
 def one_of(*supported: str) -> Accepts:
@@ -303,7 +317,7 @@ def number(value: Decimal) -> int | float:
     return int(value) if value == value.to_integral_value() else float(value)
 
 
-# --- ABC by units picked ---------------------------------------------------------------
+# --- ABC by the ABC Basis ------------------------------------------------------------------
 
 def _abc_cut_offs(value: Any) -> str | None:
     """Cut-offs on the cumulative share, in percent: A below B, both between 0 and 100,
@@ -347,63 +361,198 @@ def _units_of_measure(measured: Measurements, _: Defaults) -> tuple[str, str]:
     return MET, "Every Item is counted in the same Unit of Measure."
 
 
+def _order_references(measured: Measurements, _: Defaults) -> tuple[str, str]:
+    """Hits count distinct order lines; a pick with no order reference counts as one."""
+    if not measured.order_references:
+        return CAVEAT, (
+            "The Field Mapping maps no order reference for Movements, so Hits count pick "
+            "Movements instead of order lines: each pick Movement counts as one Hit, and an "
+            "order line picked in several Movements counts more than once."
+        )
+    without, picks = measured.look_back_picks_without_order_reference, measured.look_back_picks
+    if without:
+        return CAVEAT, (
+            f"{without:,} of the {picks:,} pick Movements in the Look-back Window have no order "
+            "reference, so each of them counts as one Hit of its own."
+        )
+    if measured.order_lines:
+        return MET, (
+            "Every pick Movement in the Look-back Window has an order reference, so Hits "
+            "count the distinct order lines picked."
+        )
+    return MET, (
+        "Every pick Movement in the Look-back Window has an order reference. No order line "
+        "is mapped, so Hits count the distinct orders each Item is picked for."
+    )
+
+
+def _either(names: tuple[str, ...]) -> str:
+    """Names for a message, such as "length, width or height"."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def _no_item_master(measured: Measurements) -> bool:
+    return "item_master" not in measured.mapped_fields
+
+
+def _dimensions(measured: Measurements, _: Defaults) -> tuple[str, str]:
+    """Cube moved needs the Cube of the Items picked: their length, width and height."""
+    missing = measured.dimensions_not_mapped
+    if _no_item_master(measured) or missing:
+        what = "No Item Master is mapped" if _no_item_master(measured) else (
+            f"The Field Mapping maps no {_either(missing)} for the Item Master"
+        )
+        return UNMET, (
+            f"{what}, so no Item's Cube can be worked out from its length, width and height "
+            "to rank Items by cube moved."
+        )
+    without, picks = measured.look_back_picks_without_cube, measured.look_back_picks
+    if picks and without == picks:
+        return UNMET, (
+            f"None of the {picks:,} pick Movements in the Look-back Window is of an Item whose "
+            "length, width and height can all be read, so there is no cube moved to rank "
+            "Items by."
+        )
+    if without:
+        return CAVEAT, (
+            f"{without:,} of the {picks:,} pick Movements in the Look-back Window are of Items "
+            "whose length, width and height cannot all be read, so they add no cube moved, "
+            "and those Items are classed by the cube moved of their other picks."
+        )
+    return MET, (
+        "Every pick Movement in the Look-back Window is of an Item whose length, width and "
+        "height can be read."
+    )
+
+
+SUPPLY_VALUES = (
+    "Clients would need to supply values for their Items, such as a unit price or unit cost "
+    "in the Item Master."
+)
+
+
+def _price_label(measured: Measurements) -> str:
+    if measured.price_field == "unit_cost":
+        return "unit cost (no unit price is mapped)"
+    return "unit price"
+
+
+def _no_prices(measured: Measurements, purpose: str) -> str | None:
+    """Why no Item can have a unit price, or None."""
+    if _no_item_master(measured):
+        return f"No Item Master is mapped, so there is no unit price or unit cost {purpose}."
+    if measured.price_field is None:
+        return (
+            "The Field Mapping maps no unit price or unit cost for the Item Master, so there "
+            f"is no unit price {purpose}."
+        )
+    return None
+
+
+def _picked_values(measured: Measurements, _: Defaults) -> tuple[str, str]:
+    """Value moved needs a unit price for the Items picked."""
+    problem = _no_prices(measured, "to work out the value of what is picked")
+    if problem:
+        return UNMET, f"{problem} {SUPPLY_VALUES}"
+    label = _price_label(measured)
+    without, picks = measured.look_back_picks_without_unit_price, measured.look_back_picks
+    if picks and without == picks:
+        return UNMET, (
+            f"None of the {picks:,} pick Movements in the Look-back Window is of an Item with "
+            f"a {label} that can be read, so there is no value to rank Items by. "
+            f"{SUPPLY_VALUES}"
+        )
+    if without:
+        return CAVEAT, (
+            f"{without:,} of the {picks:,} pick Movements in the Look-back Window are of Items "
+            f"with no {label} that can be read, so they add no value, and those Items are "
+            "classed by the value of their other picks."
+        )
+    return MET, f"Every pick Movement in the Look-back Window is of an Item with a {label}."
+
+
 def _classify_abc(
     con: duckdb.DuckDBPyConnection, parameters: dict[str, Any], measured: Measurements
 ) -> Classed:
-    """Class every Item by its share of units picked in the Look-back Window. Items are
-    ranked by units picked, most first, then by Client and item code. Only Items whose
-    picks add up to more than zero hold a share; the others are C."""
-    if parameters["abc.basis"] != "units_picked" or parameters["abc.cut_off_rule"] != "cumulative_share":
-        raise ValueError("Only ABC by cumulative share of units picked is implemented.")
+    """Class every Item by its share of the ABC Basis in the Look-back Window. Items are
+    ranked by their amount on the basis, most first, then by Client and item code. Only
+    Items whose amount is above zero hold a share; the others are C.
+
+    The amounts: units picked are the net units of an Item's picks. Hits are the distinct
+    order lines (order reference and line) of its picks with a positive quantity, a pick
+    with no order reference counting as one Hit of its own. Cube moved is its units picked
+    times its Cube (length times width times height), and value its units picked times
+    its unit price; an Item with no Cube or no unit price has no amount."""
+    basis = ABC_BASES[parameters["abc.basis"]]
+    if parameters["abc.cut_off_rule"] != "cumulative_share":
+        raise ValueError("Only ABC by cumulative share is implemented.")
     if parameters["abc.boundary_item"] != "lower_class":
         raise ValueError("Only the lower-class boundary rule is implemented.")
     rows = con.execute(
-        f"WITH universe AS ({_universe(measured)}), demand AS ("
-        "  SELECT client, item_code, sum(quantity) AS units FROM movements"
+        f"WITH universe AS ({_universe(measured)}), "
+        f"items AS ({item_values(measured.mapped_fields)}), demand AS ("
+        "  SELECT client, item_code, sum(quantity) AS units,"
+        "  count(DISTINCT [order_ref, order_line]) FILTER (quantity > 0 AND order_ref IS NOT NULL)"
+        "  + count(*) FILTER (quantity > 0 AND order_ref IS NULL) AS hits"
+        "  FROM movements"
         "  WHERE movement_type IN (SELECT unnest($1::VARCHAR[])) AND quantity IS NOT NULL"
         "  AND date BETWEEN $2 AND $3 GROUP BY ALL)"
-        " SELECT u.client, u.item_code, coalesce(d.units, 0) AS units FROM universe AS u"
+        " SELECT u.client, u.item_code, coalesce(d.units, 0), coalesce(d.hits, 0),"
+        " i.length, i.width, i.height, i.unit_price FROM universe AS u"
         " LEFT JOIN demand AS d USING (client, item_code)"
-        " ORDER BY units DESC, u.client, u.item_code",
+        " LEFT JOIN items AS i USING (client, item_code)",
         [list(parameters["demand.movement_types"]), measured.look_back_start, measured.latest],
     ).fetchall()
+    amounts = []
+    for client, item_code, units, hits, length, width, height, price in rows:
+        units = Decimal(units)
+        cube = (
+            Decimal(length) * Decimal(width) * Decimal(height)
+            if None not in (length, width, height) else None
+        )
+        price = Decimal(price) if price is not None else None
+        amount, shown_by = basis.amount(units, Decimal(hits), cube, price)
+        amounts.append((amount, client, item_code, shown_by))
+    amounts.sort(key=lambda row: (-(row[0] or 0), row[1], row[2]))
     cut_offs = [Decimal(parameters["abc.cut_offs"][name]) for name in ("A", "B")]
-    total = sum((Decimal(units) for _, _, units in rows if units > 0), Decimal(0))
+    total = sum((amount for amount, *_ in amounts if amount and amount > 0), Decimal(0))
     members = {"A": 0, "B": 0, "C": 0}
     classed, running = [], Decimal(0)
-    for rank, (client, item_code, units) in enumerate(rows, start=1):
-        units = Decimal(units)
-        if units > 0:
-            before, running = running, running + units
+    for rank, (amount, client, item_code, shown_by) in enumerate(amounts, start=1):
+        if amount is not None and amount > 0:
+            before, running = running, running + amount
             class_ = _abc_class(before, running, total, cut_offs, members)
         else:
             class_ = "C"
         members[class_] += 1
-        share = units / total if units > 0 else Decimal(0)
+        share = amount / total if amount is not None and amount > 0 else Decimal(0)
         cumulative = running / total if total > 0 else Decimal(0)
-        classed.append(ItemClass(client, item_code, (rank, units, share, cumulative), class_))
-    # The Class Summary's units count every Item's net units picked, as the classes file.
-    picked = sum((item.values[1] for item in classed), Decimal(0))
+        classed.append(ItemClass(client, item_code, (rank, *shown_by, share, cumulative), class_))
+    # The Class Summary's amounts count every Item's net amount, as the classes file.
+    net = [(item.class_, amount or Decimal(0)) for item, (amount, *_) in zip(classed, amounts)]
+    whole = sum((amount for _, amount in net), Decimal(0))
     classes = class_counts(classed, ABC_CLASSES)
     for entry in classes:
-        units = sum(
-            (item.values[1] for item in classed if item.class_ == entry["class"]), Decimal(0)
+        in_class = sum(
+            (amount for class_, amount in net if class_ == entry["class"]), Decimal(0)
         )
-        entry["units_picked"] = number(units)
-        entry["units_share"] = number(units / picked) if picked > 0 else 0
-    return Classed(classed, {
+        entry[basis.amount_column] = number(in_class)
+        entry[basis.share] = number(in_class / whole) if whole > 0 else 0
+    summary: dict[str, Any] = {
         "basis": parameters["abc.basis"],
+        **({"price_field": measured.price_field} if basis.priced else {}),
         "items": len(classed),
-        "total_units_picked": number(picked),
+        f"total_{basis.amount_column}": number(whole),
         "classes": classes,
-    })
+    }
+    return Classed(classed, summary)
 
 
 def _abc_class(
     before: Decimal, running: Decimal, total: Decimal, cut_offs: list[Decimal],
     members: dict[str, int],
 ) -> str:
-    """The class of an Item that takes the running total of units picked from `before`
+    """The class of an Item that takes the running total on the ABC Basis from `before`
     to `running`. Classes fill in order, A then B then C: the class being filled is the
     first whose Cut-off the running total has not reached yet. An Item that takes the
     total past that Cut-off goes one class down (SAP EWM's boundary rule), unless the class
@@ -419,36 +568,139 @@ def _abc_class(
 
 ABC_CLASSES = ("A", "B", "C")
 
-ABC = Method(
-    name="ABC",
-    description="Classes Items by their share of units picked: A, B and C.",
-    classes=ABC_CLASSES,
-    columns=("abc_rank", "units_picked", "share", "cumulative_share"),
-    parameters={
-        "abc.basis": one_of("units_picked"),
-        "abc.cut_off_rule": one_of("cumulative_share"),
-        "abc.cut_offs": _abc_cut_offs,
-        "abc.boundary_item": one_of("lower_class"),
-        "abc.look_back_weeks": whole_weeks,
-    },
-    look_back="abc.look_back_weeks",
-    requirements=(
-        Requirement("required_fields", "Movements map date, Client, item code, quantity and "
-                    "Movement Type.", _required_fields),
-        Requirement("picks", "The Look-back Window holds picks with a readable date and a "
-                    "positive quantity.", _demand_in_window("rank Items by")),
-        Requirement("history", "Movements cover the Look-back Window.", _abc_history),
-        Requirement("readable_picks", "Every pick has a readable date and quantity.",
-                    _readable_picks("ABC")),
-        Requirement("pick_quantities", "No pick has a negative quantity.", _pick_quantities(
+# An Item's amount on an ABC Basis, and the values the classes file shows for it, from its
+# units picked, Hits, Cube and unit price (None when the Item Master gives none).
+Amount = Callable[
+    [Decimal, Decimal, Decimal | None, Decimal | None],
+    tuple[Decimal | None, tuple[Any, ...]],
+]
+
+
+def _times(units: Decimal, factor: Decimal | None) -> tuple[Decimal | None, tuple[Any, ...]]:
+    amount = units * factor if factor is not None else None
+    return amount, (units, factor, amount)
+
+
+@dataclass(frozen=True)
+class AbcBasis:
+    description: str  # the method's description with this basis
+    columns: tuple[str, ...]  # in the classes file before the share and cumulative share
+    amount_column: str  # the column, and Class Summary key, of the amount ranked
+    share: str  # the Class Summary key of a class's share of the amount
+    amount: Amount
+    requirement: Requirement  # what this basis needs that the others do not
+    negative_picks: str  # what a negative pick does to the amount
+    priced: bool = False  # whether the amount uses the unit price
+
+
+_NETTED = (
+    "They are netted against the Item's other picks, and an Item whose {} adds up to zero "
+    "or less is classed C with no share."
+)
+
+ABC_BASES = {
+    "units_picked": AbcBasis(
+        description="Classes Items by their share of units picked: A, B and C.",
+        columns=("units_picked",),
+        amount_column="units_picked",
+        share="units_share",
+        amount=lambda units, hits, cube, price: (units, (units,)),
+        requirement=Requirement(
+            "units_of_measure", "Units picked are counted in one Unit of Measure.",
+            _units_of_measure,
+        ),
+        negative_picks=(
             "They are netted against the Item's other picks, and an Item whose picks add up "
-            "to zero or less is classed C with no share.")),
-        Requirement("movement_types", "Every Movement has a Movement Type.", _movement_types),
-        Requirement("units_of_measure", "Units picked are counted in one Unit of Measure.",
-                    _units_of_measure),
-        Requirement("scale", "The data is within the supported scale.", _scale),
+            "to zero or less is classed C with no share."
+        ),
     ),
-    classify=_classify_abc,
+    "hits": AbcBasis(
+        description=(
+            "Classes Items by their share of Hits, the order lines picked whatever the "
+            "quantity: A, B and C."
+        ),
+        columns=("hits",),
+        amount_column="hits",
+        share="hits_share",
+        amount=lambda units, hits, cube, price: (hits, (hits,)),
+        requirement=Requirement(
+            "order_references", "Picks carry an order reference, so that Hits count order "
+            "lines.", _order_references,
+        ),
+        negative_picks="A pick with a negative quantity is not a Hit.",
+    ),
+    "cube_moved": AbcBasis(
+        description=(
+            "Classes Items by their share of cube moved, units picked times Cube: A, B and C."
+        ),
+        columns=("units_picked", "cube", "cube_moved"),
+        amount_column="cube_moved",
+        share="cube_moved_share",
+        amount=lambda units, hits, cube, price: _times(units, cube),
+        requirement=Requirement(
+            "dimensions", "The Item Master gives the length, width and height of the Items "
+            "picked.", _dimensions,
+        ),
+        negative_picks=_NETTED.format("cube moved"),
+    ),
+    "value": AbcBasis(
+        description=(
+            "Classes Items by their share of the value picked, units picked times unit "
+            "price: A, B and C."
+        ),
+        columns=("units_picked", "unit_price", "value"),
+        amount_column="value",
+        share="value_share",
+        amount=lambda units, hits, cube, price: _times(units, price),
+        requirement=Requirement(
+            "values", "The Item Master gives the Items picked a unit price or unit cost.",
+            _picked_values,
+        ),
+        negative_picks=_NETTED.format("value picked"),
+        priced=True,
+    ),
+}
+
+
+def _abc(basis: AbcBasis) -> Method:
+    """ABC with one ABC Basis."""
+    return Method(
+        name="ABC",
+        description=basis.description,
+        classes=ABC_CLASSES,
+        columns=("abc_rank", *basis.columns, "share", "cumulative_share"),
+        parameters={
+            "abc.basis": one_of(*ABC_BASES),
+            "abc.cut_off_rule": one_of("cumulative_share"),
+            "abc.cut_offs": _abc_cut_offs,
+            "abc.boundary_item": one_of("lower_class"),
+            "abc.look_back_weeks": whole_weeks,
+        },
+        look_back="abc.look_back_weeks",
+        requirements=(
+            Requirement("required_fields", "Movements map date, Client, item code, quantity "
+                        "and Movement Type.", _required_fields),
+            Requirement("picks", "The Look-back Window holds picks with a readable date and "
+                        "a positive quantity.", _demand_in_window("rank Items by")),
+            Requirement("history", "Movements cover the Look-back Window.", _abc_history),
+            Requirement("readable_picks", "Every pick has a readable date and quantity.",
+                        _readable_picks("ABC")),
+            Requirement("pick_quantities", "No pick has a negative quantity.",
+                        _pick_quantities(basis.negative_picks)),
+            Requirement("movement_types", "Every Movement has a Movement Type.",
+                        _movement_types),
+            basis.requirement,
+            Requirement("scale", "The data is within the supported scale.", _scale),
+        ),
+        classify=_classify_abc,
+    )
+
+
+# The registered ABC is ABC by units picked, the Defaults' ABC Basis; a plan's ABC Basis
+# picks its variant (Method.configured).
+ABC = replace(
+    _abc(ABC_BASES["units_picked"]),
+    variants=("abc.basis", {name: _abc(basis) for name, basis in ABC_BASES.items()}),
 )
 
 
@@ -693,7 +945,99 @@ FSN = Method(
     classify=_classify_fsn,
 )
 
-REGISTRY = {method.name: method for method in (ABC, XYZ, FSN)}
+# --- HML by unit price ------------------------------------------------------------------------
+
+def _hml_cut_offs(value: Any) -> str | None:
+    """Cut-offs on the share of the Items with a unit price that are priced above an Item,
+    in percent: H above 0, M above H, at most 100."""
+    def check(name: str, cut_off: Any) -> str | None:
+        if not _is_number(cut_off):
+            return f"{name} ({shown(cut_off)}) must be a percentage, such as 10."
+        if cut_off > 100:
+            return f"{name} ({shown(cut_off)}) must be at most 100."
+        return None
+    return _rising_cut_offs(value, ("H", "M"), "{H: 10, M: 30}", check)
+
+
+def _hml_prices(measured: Measurements, _: Defaults) -> tuple[str, str]:
+    """HML needs Items with a unit price; an Item without one is classed L."""
+    problem = _no_prices(measured, "to class Items by")
+    if problem:
+        return UNMET, f"{problem} {SUPPLY_VALUES}"
+    label, items = _price_label(measured), measured.items
+    priced = measured.items_with_unit_price
+    if not priced:
+        return UNMET, (
+            f"None of the {items:,} Items has a {label} that can be read, so there is no "
+            f"unit price to class Items by. {SUPPLY_VALUES}"
+        )
+    without = items - priced
+    if without:
+        has, is_ = ("has", "is") if without == 1 else ("have", "are")
+        return CAVEAT, (
+            f"{without:,} of the {items:,} Items {has} no {label} that can be read and {is_} "
+            "classed L."
+        )
+    return MET, f"Every one of the {items:,} Items has a {label}."
+
+
+def _classify_hml(
+    con: duckdb.DuckDBPyConnection, parameters: dict[str, Any], measured: Measurements
+) -> Classed:
+    """Class every Item by its unit price, against the other Items with one: H when fewer
+    than the H Cut-off (a percentage of the Items with a unit price) are priced above it,
+    M when fewer than the M Cut-off are, and L otherwise. Items with the same unit price
+    share a class. An Item with no unit price is L. Items are listed by unit price, highest
+    first, then by Client and item code; Items with no unit price last."""
+    rows = con.execute(
+        f"WITH universe AS ({_universe(measured)}), "
+        f"items AS ({item_values(measured.mapped_fields)})"
+        " SELECT u.client, u.item_code, i.unit_price FROM universe AS u"
+        " LEFT JOIN items AS i USING (client, item_code)"
+    ).fetchall()
+    prices = sorted(Decimal(price) for _, _, price in rows if price is not None)
+    n = len(prices)
+    h_cut, m_cut = (_exact(parameters["hml.cut_offs"][name]) for name in ("H", "M"))
+    measured_items: list[tuple[Decimal | None, str, str, Decimal | None, str]] = []
+    for client, item_code, price in rows:
+        if price is None:
+            measured_items.append((None, client, item_code, None, "L"))
+            continue
+        price = Decimal(price)
+        above = n - bisect.bisect_right(prices, price)
+        class_ = "H" if above * 100 < h_cut * n else "M" if above * 100 < m_cut * n else "L"
+        measured_items.append((price, client, item_code, Decimal(above) / n, class_))
+    measured_items.sort(key=lambda row: (row[0] is None, -(row[0] or 0), row[1], row[2]))
+    classed = [
+        ItemClass(client, item_code, (price, above), class_)
+        for price, client, item_code, above, class_ in measured_items
+    ]
+    return Classed(classed, {
+        "price_field": measured.price_field,
+        "items": len(classed),
+        "items_without_unit_price": sum(1 for item in classed if item.values[0] is None),
+        "classes": class_counts(classed, HML_CLASSES),
+    })
+
+
+HML_CLASSES = ("H", "M", "L")
+
+HML = Method(
+    name="HML",
+    description="Classes Items by unit price: H (High), M (Medium) and L (Low).",
+    classes=HML_CLASSES,
+    columns=("hml_unit_price", "hml_share_priced_above"),
+    parameters={"hml.cut_offs": _hml_cut_offs},
+    look_back=None,
+    requirements=(
+        Requirement("unit_prices", "The Item Master gives Items a unit price or unit cost.",
+                    _hml_prices),
+        Requirement("scale", "The data is within the supported scale.", _scale),
+    ),
+    classify=_classify_hml,
+)
+
+REGISTRY = {method.name: method for method in (ABC, XYZ, FSN, HML)}
 
 
 # --- Combined Segmentations ----------------------------------------------------------------

@@ -197,6 +197,7 @@ Pick-face quantities are not Defaults. The Class Policy states the approach, and
 | Pick location type | Class Policy | A, B fixed; C, New dynamic; N/Obsolete none | All dynamic | convention, no source (mechanism: SAP EWM, D365, Oracle WMS Cloud) | |
 | Replenishment approach | Class Policy | See table in §7 | All min/max | convention, no source (mechanism: D365, SAP EWM, Oracle WMS Cloud) | |
 | Slow / non-moving review | Class Policy | FSN N and Obsolete raised with the Client | — | convention, no source | |
+| HML Cut-offs | Segmentation Method: HML | By unit price (unit cost where no unit price is mapped): H when fewer than 10% of the Items with a price are priced above it, M fewer than 30%, L the rest and Items with no price | Bands of money per currency | convention, no source | Added with issue #13; not researched here |
 
 ---
 

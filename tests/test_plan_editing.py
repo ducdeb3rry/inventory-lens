@@ -110,12 +110,13 @@ METHODS = ("ABC", "XYZ", "FSN")
      "ABC has no parameter 'abc.cutoffs'. Its parameters: abc.basis, abc.cut_off_rule, "
      "abc.cut_offs, abc.boundary_item, abc.look_back_weeks."),
     ({"methods": {"VED": {"parameters": {}}}},
-     "There is no Segmentation Method 'VED' in the plan. Methods: ABC, XYZ, FSN."),
+     "There is no Segmentation Method 'VED' in the plan. Methods: ABC, XYZ, FSN, HML."),
     ({"choices": {"demand": {"value": ["pick"], "reasoning": REASON}}},
      "There is no plan choice 'demand'. Choices: segmentation_level, demand.movement_types, "
      "combined_segmentations."),
-    ({"methods": {"ABC": {"parameters": {"abc.basis": {"value": "hits", "reasoning": REASON}}}}},
-     "ABC parameter abc.basis: 'hits' is not supported. Supported: units_picked."),
+    ({"methods": {"ABC": {"parameters": {"abc.basis": {"value": "weight", "reasoning": REASON}}}}},
+     "ABC parameter abc.basis: 'weight' is not supported. Supported: units_picked, hits, "
+     "cube_moved, value."),
     ({"methods": {"ABC": {"parameters": {"abc.look_back_weeks": {"value": 0, "reasoning": REASON}}}}},
      "ABC parameter abc.look_back_weeks: 0 must be a whole number of weeks, at least 1."),
     ({"methods": {"ABC": {"parameters": {"abc.look_back_weeks": {"value": 26}}}}},

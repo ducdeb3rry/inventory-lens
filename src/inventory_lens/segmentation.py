@@ -53,18 +53,23 @@ def _measured_by_method(
 
 
 def check_feasibility(confirmed: ConfirmedMapping, defaults: Defaults) -> dict[str, Any]:
-    """Each method's Feasibility Verdict, with demand and its Look-back Window as the
-    Defaults set them."""
+    """Each method's Feasibility Verdict, with demand, its Look-back Window and its other
+    parameters (such as the ABC Basis) as the Defaults set them."""
     demand = list(defaults.value("demand.movement_types"))
-    measured = _measured_by_method(confirmed, {
-        name: (demand, int(defaults.value(method.look_back)))
+    parameters = {
+        name: {**{key: defaults.value(key) for key in method.parameters},
+               "demand.movement_types": demand}
         for name, method in REGISTRY.items()
+    }
+    configured = {name: REGISTRY[name].configured(values) for name, values in parameters.items()}
+    measured = _measured_by_method(confirmed, {
+        name: _settings(method, parameters[name]) for name, method in configured.items()
     })
     return {
         "defaults_version": defaults.version,
         "verdicts": [
             feasibility.verdict(method, measured[name], defaults)
-            for name, method in REGISTRY.items()
+            for name, method in configured.items()
         ],
     }
 
@@ -78,21 +83,24 @@ class RunResult:
 
 
 def _settings(method: Method, parameters: dict[str, Any]) -> tuple[list[str], int]:
-    return list(parameters["demand.movement_types"]), int(parameters[method.look_back])
+    """Demand, and the weeks of the method's Look-back Window (0 for a method with none)."""
+    weeks = int(parameters[method.look_back]) if method.look_back else 0
+    return list(parameters["demand.movement_types"]), weeks
 
 
 def plan_verdicts(
     confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults
 ) -> dict[str, dict[str, Any]]:
-    """Each method's Feasibility Verdict with the demand and Look-back Window `plan` gives
-    it, rather than the Defaults'."""
+    """Each method's Feasibility Verdict with the demand, Look-back Window and other
+    parameters (such as the ABC Basis) `plan` gives it, rather than the Defaults'."""
+    parameters = {name: plans.parameters(plan, name) for name in REGISTRY}
+    configured = {name: REGISTRY[name].configured(values) for name, values in parameters.items()}
     measured = _measured_by_method(confirmed, {
-        name: _settings(method, plans.parameters(plan, name))
-        for name, method in REGISTRY.items()
+        name: _settings(method, parameters[name]) for name, method in configured.items()
     })
     return {
         name: feasibility.verdict(method, measured[name], defaults)
-        for name, method in REGISTRY.items()
+        for name, method in configured.items()
     }
 
 
@@ -110,13 +118,14 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
         )
     level = plan["choices"]["segmentation_level"]["value"]
     classed: dict[str, Classed] = {}
+    methods: dict[str, Method] = {}
     summary: dict[str, Any] = {}
     overrides: dict[str, str] = {}
     with duckdb.connect() as con:
         canonical.load(con, confirmed)
         for name in included:
-            method = REGISTRY[name]
             parameters = plans.parameters(plan, name)
+            method = methods[name] = REGISTRY[name].configured(parameters)
             demand, weeks = _settings(method, parameters)
             measured = measure(con, confirmed, demand, weeks)
             verdict = feasibility.verdict(method, measured, defaults)
@@ -134,10 +143,10 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
                 "verdict": verdict["verdict"],
                 **({"override": override} if override is not None else {}),
                 "segmentation_level": level,
-                "look_back_window": {
+                **({"look_back_window": {
                     "start": start.isoformat() if start else None,
                     "end": measured.latest.isoformat() if measured.latest else None,
-                },
+                }} if method.look_back else {}),
                 **classed[name].summary,
             }
             if override is not None:
@@ -146,7 +155,7 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
     joint = {name: _joint_classes(name, classed) for name in combined}
     for name in combined:
         summary[name] = _grid(name, joint[name])
-    header, rows = _table(included, classed, combined, joint)
+    header, rows = _table(included, methods, classed, combined, joint)
     return RunResult(header, rows, summary, overrides)
 
 
@@ -184,14 +193,14 @@ def _grid(name: str, joint: dict[Item, str]) -> dict[str, Any]:
 
 
 def _table(
-    included: list[str], classed: dict[str, Classed], combined: list[str],
-    joint: dict[str, dict[Item, str]],
+    included: list[str], methods: dict[str, Method], classed: dict[str, Classed],
+    combined: list[str], joint: dict[str, dict[Item, str]],
 ) -> tuple[list[str], list[list[Any]]]:
     """The classes file: one row per Item, in the order of the first method run, with each
-    method's columns and class, then each joint class."""
+    method's columns (as the plan configures it) and class, then each joint class."""
     header = ["client", "item_code"]
     for name in included:
-        header += [*REGISTRY[name].columns, REGISTRY[name].class_column]
+        header += [*methods[name].columns, methods[name].class_column]
     header += [combined_column(name) for name in combined]
     cells: dict[Item, list[Any]] = {}
     for name in included:

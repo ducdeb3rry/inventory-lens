@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import date
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any
 
 from inventory_lens.canonical import ConfirmedMapping
@@ -14,6 +15,19 @@ from inventory_lens.measurements import Measurements
 
 def _iso(day: date | None) -> str | None:
     return day.isoformat() if day else None
+
+
+def _percent(part: int, whole: int) -> int | float | None:
+    """`part` as a percentage of `whole`, to two decimals; never 0 or 100 unless exactly
+    so, so that "every" and "none" are told apart from "almost". None for no `whole`."""
+    if not whole:
+        return None
+    share = (Decimal(100) * part / whole).quantize(Decimal("0.01"), ROUND_HALF_EVEN)
+    if part and share == 0:
+        share = Decimal("0.01")
+    if part < whole and share == 100:
+        share = Decimal("99.99")
+    return int(share) if share == share.to_integral_value() else float(share)
 
 
 # Each measure the summary gives: what it means, and how it is read from what the data
@@ -36,6 +50,22 @@ MEASURES: dict[str, tuple[str, Callable[[Measurements], Any]]] = {
     ),
     "unreadable_picks": (
         "Picks whose date or quantity cannot be read.", lambda m: m.unreadable_picks,
+    ),
+    # Order references, dimensions and prices: what Hits, cube moved, value and HML need.
+    "picks_with_order_reference": (
+        "Pick Movements that carry an order reference, in percent of all pick Movements "
+        "(0 when no order reference is mapped).",
+        lambda m: _percent(m.picks_with_order_reference, m.pick_movements),
+    ),
+    "items_with_dimensions": (
+        "Items whose length, width and height can all be read from the Item Master, in "
+        "percent of all Items.",
+        lambda m: _percent(m.items_with_cube, m.items),
+    ),
+    "items_with_unit_price": (
+        "Items whose unit price (or unit cost, where no unit price is mapped) can be read "
+        "from the Item Master, in percent of all Items.",
+        lambda m: _percent(m.items_with_unit_price, m.items),
     ),
 }
 

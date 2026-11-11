@@ -10,7 +10,7 @@
 # version is recorded as "<base version>+<name>.<overlay version>".
 #
 # The v1 values target the 3PL warehouse operator (ADR-0003).
-version: 1.1.0
+version: 1.2.0
 values:
   segmentation_level:
     applies_to: Segmentation Plan
@@ -46,6 +46,10 @@ values:
     reasoning: >-
       WMS exports almost always hold pick quantities but often lack unit cost, and the
       operator's goals (slotting, cycle counting, labour) follow pick activity, not value.
+      The Analyst may choose Hits (order lines picked, which drive picking labour), cube
+      moved (units picked times Cube) or value (units picked times unit price) instead;
+      each is feasible only when the data holds order references, dimensions or unit
+      prices.
   abc.cut_off_rule:
     applies_to: "Segmentation Method: ABC"
     value: cumulative_share
@@ -146,3 +150,13 @@ values:
       The last 26 weeks (182 days), ending on and including the latest Movement date and
       counted in whole weeks back from it: long enough for a slow mover to be picked,
       short enough that N means stock no one has picked for half a year.
+  hml.cut_offs:
+    applies_to: "Segmentation Method: HML"
+    value: {H: 10, M: 30}
+    source: convention, no source
+    reasoning: >-
+      Items are compared by unit price (or unit cost, where no unit price is mapped)
+      against the other Items with one: H holds the Items that fewer than 10% of them are
+      priced above, M those that fewer than 30% are, and L the rest, including Items with
+      no unit price. Cutting on the share of Items rather than on amounts of money works
+      whatever the currency.

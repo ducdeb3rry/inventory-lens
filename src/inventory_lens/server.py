@@ -345,7 +345,9 @@ def create_server() -> MCPServer:
         feasible_with_caveats or infeasible, with the `reason`, the `caveats`, and each
         Method Requirement's status and detail. Verdicts are computed from the data as
         measured through the confirmed Field Mapping, never from what the Analyst said;
-        report them as returned."""
+        report them as returned. Each method is checked with its parameters as the
+        Defaults set them: ABC with the Defaults' ABC Basis, units picked. A Segmentation
+        Plan with another ABC Basis has ABC's verdict checked again for that basis."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         return _checked_feasibility(opened, _confirmed_mapping(opened), defaults.load())
@@ -414,7 +416,11 @@ def create_server() -> MCPServer:
         {"value": ["pick"], "reasoning": ...}}, "methods": {"ABC": {"parameters":
         {"abc.cut_offs": {"value": {"A": 70, "B": 90}, "reasoning": ...}}}}}. The choice
         `combined_segmentations` lists the Combined Segmentations to produce, such as
-        ["ABC-XYZ", "ABC-FSN"], each needing every method it combines in the plan. Each value
+        ["ABC-XYZ", "ABC-FSN"], each needing every method it combines in the plan. ABC's
+        parameter `abc.basis` is its ABC Basis: units_picked, hits, cube_moved or value;
+        Hits need order references (without them each pick Movement counts as one Hit, a
+        caveat), cube moved needs the Items' length, width and height, and value their unit
+        price or unit cost. Each value
         needs the Analyst's `reasoning`, in English, and is recorded with source
         "Analyst". A method may also take `included` (true or false; leaving it out needs
         the Analyst's `reasoning`) and `override`: the Analyst's reason, in English, for
