@@ -310,6 +310,108 @@ def _shared_item_codes(directory: Path, rng: random.Random) -> SyntheticOrganiza
     )
 
 
+# --- messy data -----------------------------------------------------------------------
+
+# Spec: 2 Clients x 15 Items, Movements from 2024-01-01 to 2025-12-31 (731 days) with the
+# codes PICK, RCV, MOVE, ADJ and RET. Each kind of data issue, with its count:
+MESSY_RETURNS = 60  # RET, positive quantities
+MESSY_INTERNAL_MOVES = 150  # MOVE, one of them for each Obsolete Item
+MESSY_ADJUSTMENTS = 40  # ADJ, half of them negative (not picks, so not negative quantities)
+MESSY_NEGATIVE_PICKS = 12  # PICK reversals of -1 to -3, on Steady Items
+MESSY_OUTLIERS = 6  # PICK of 400 to 600, on Steady Items whose picks are otherwise 2 to 12
+MESSY_PICKS = 3000  # ordinary picks of 2 to 12 units on Steady Items, so never outliers
+MESSY_RECEIPTS = 200  # RCV on Steady Items, besides each New and Obsolete Item's receipt
+# Items with a Lifecycle Class under the Defaults (New: first Movement less than 91 days
+# before 2025-12-31; Obsolete: first Movement and last pick at least 365 days before it).
+MESSY_NEW = {("DELTA", "DEL-0014"), ("DELTA", "DEL-0015"), ("EMBER", "EMB-0015")}
+MESSY_OBSOLETE = {("DELTA", "DEL-0013"), ("EMBER", "EMB-0014")}
+MESSY_FIRST_DAY, MESSY_LAST_DAY = date(2024, 1, 1), date(2025, 12, 31)
+
+
+def _messy_data(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    clients = {"DELTA": "DEL", "EMBER": "EMB"}
+    items = [(client, f"{prefix}-{n:04d}") for client, prefix in clients.items() for n in range(1, 16)]
+    steady = [item for item in items if item not in MESSY_NEW | MESSY_OBSOLETE]
+    weights = [rng.paretovariate(1.2) for _ in steady]
+    item_rows = [
+        [client, code, f"{rng.choice(_ADJECTIVES)} {rng.choice(_NOUNS)}", rng.choice(_CATEGORIES)]
+        for client, code in items
+    ]
+    days = (MESSY_LAST_DAY - MESSY_FIRST_DAY).days
+
+    def anyday() -> date:
+        return MESSY_FIRST_DAY + timedelta(days=rng.randint(0, days))
+
+    def steady_item() -> tuple[str, str]:
+        return rng.choices(steady, weights)[0]
+
+    # date, client, item_code, code, quantity
+    rows: list[tuple[date, str, str, str, int]] = []
+    # Every Steady Item is received in January 2024 and picked in December 2025, so it is
+    # neither New nor Obsolete; the first two other picks pin the history to its first and
+    # last day.
+    for number in range(MESSY_RECEIPTS):
+        if number < len(steady):
+            day, item = MESSY_FIRST_DAY + timedelta(days=rng.randint(0, 30)), steady[number]
+        else:
+            day, item = anyday(), steady_item()
+        rows.append((day, *item, "RCV", rng.randint(2, 40) * 12))
+    for number in range(MESSY_PICKS):
+        if number < len(steady):
+            day, item = date(2025, 12, 1) + timedelta(days=rng.randint(0, 30)), steady[number]
+        else:
+            day = {len(steady): MESSY_FIRST_DAY, len(steady) + 1: MESSY_LAST_DAY}.get(number) or anyday()
+            item = steady_item()
+        rows.append((day, *item, "PICK", rng.randint(2, 12)))
+    for _ in range(MESSY_NEGATIVE_PICKS):
+        rows.append((anyday(), *steady_item(), "PICK", -rng.randint(1, 3)))
+    # One outlier each on the most picked Steady Items, whose many ordinary picks keep the
+    # median quantity between 2 and 12.
+    busiest = sorted(steady, key=lambda item: -weights[steady.index(item)])
+    for item in busiest[:MESSY_OUTLIERS]:
+        rows.append((anyday(), *item, "PICK", rng.randint(400, 600)))
+    for _ in range(MESSY_INTERNAL_MOVES - len(MESSY_OBSOLETE)):
+        rows.append((anyday(), *steady_item(), "MOVE", rng.randint(1, 48)))
+    for number in range(MESSY_ADJUSTMENTS):
+        sign = -1 if number % 2 else 1
+        rows.append((anyday(), *steady_item(), "ADJ", sign * rng.randint(1, 6)))
+    for _ in range(MESSY_RETURNS):
+        rows.append((anyday(), *steady_item(), "RET", rng.randint(1, 6)))
+    # New Items: received from 2025-10-02 (90 days before the end), then picked.
+    for client, code in sorted(MESSY_NEW):
+        received = date(2025, 10, 2) + timedelta(days=rng.randint(0, 20))
+        rows.append((received, client, code, "RCV", 240))
+        for _ in range(rng.randint(8, 15)):
+            rows.append((received + timedelta(days=rng.randint(1, 60)), client, code, "PICK",
+                         rng.randint(2, 12)))
+    # Obsolete Items: received in January 2024, picked until mid-2024 at the latest, and
+    # only moved inside the warehouse since.
+    for client, code in sorted(MESSY_OBSOLETE):
+        rows.append((date(2024, 1, 2), client, code, "RCV", 120))
+        for _ in range(rng.randint(10, 20)):
+            rows.append((date(2024, 1, 3) + timedelta(days=rng.randint(0, 170)), client, code,
+                         "PICK", rng.randint(2, 12)))
+        rows.append((date(2025, 3, 1), client, code, "MOVE", 24))
+    rows.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
+
+    item_master = directory / "items.csv"
+    _write(item_master, ["client", "item_code", "description", "category"], item_rows)
+    movements = directory / "movements.csv"
+    _write(movements, ["date", "client", "item_code", "code", "qty"],
+           [[row[0].isoformat(), *row[1:]] for row in rows])
+    return SyntheticOrganization(
+        name="messy-data",
+        description=(
+            "A 3PL export with every kind of data issue: 2 Clients x 15 Items over 2024 and "
+            f"2025, with {MESSY_RETURNS} returns, {MESSY_INTERNAL_MOVES} internal moves, "
+            f"{MESSY_ADJUSTMENTS} adjustments, {MESSY_NEGATIVE_PICKS} picks with a negative "
+            f"quantity and {MESSY_OUTLIERS} outlier picks mixed in with the picks, plus "
+            f"{len(MESSY_NEW)} New and {len(MESSY_OBSOLETE)} Obsolete Items."
+        ),
+        data_sources={"items": item_master, "movements": movements},
+    )
+
+
 # --- small, with classes worked out by hand ----------------------------------------------
 
 # One Client, ACME, and 7 Items. Every pick falls on the last day of a week counted back
@@ -432,5 +534,6 @@ ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]]
     "above-supported-scale": _above_supported_scale,
     "vietnamese-headers": _vietnamese_headers,
     "shared-item-codes": _shared_item_codes,
+    "messy-data": _messy_data,
     "small-hand-checked": _small_hand_checked,
 }

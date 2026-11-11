@@ -1,5 +1,6 @@
-"""The Plan builder: drafts a Segmentation Plan deterministically from the Defaults and
-the Feasibility Verdicts. Each choice records its value, its reasoning and its source."""
+"""The Plan builder: drafts a Segmentation Plan deterministically from the Defaults, the
+Feasibility Verdicts and the data issues Profiling detected. Each choice records its
+value, its reasoning and its source."""
 
 from __future__ import annotations
 
@@ -13,8 +14,12 @@ from inventory_lens.canonical_model import MOVEMENT_TYPES
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError
 from inventory_lens.feasibility import FEASIBLE, INFEASIBLE, WITH_CAVEATS
+from inventory_lens.measurements import Measurements
 from inventory_lens.methods import (
     REGISTRY, Accepts, Method, combined_methods, combined_segmentation_problem, one_of, shown,
+)
+from inventory_lens.treatments import (
+    COUNTED, DATA_TREATMENTS, EXCLUDED, LIFECYCLE_CLASSES, MOVEMENT_TYPE_TREATMENTS,
 )
 
 FORMAT_VERSION = 1
@@ -45,6 +50,7 @@ def draft(
     feasibility: dict[str, Any],
     fingerprints: dict[str, str],
     field_mapping: str,
+    measured: Measurements,
 ) -> dict[str, Any]:
     verdicts = {verdict["method"]: verdict for verdict in feasibility["verdicts"]}
     methods = {}
@@ -67,8 +73,57 @@ def draft(
         "data_sources": dict(fingerprints),
         "field_mapping": field_mapping,  # digest of the confirmed Field Mapping drafted from
         "choices": choices,
+        "data_treatments": _draft_treatments(defaults, measured),
+        "lifecycle_classes": _draft_lifecycle(defaults, measured),
         "methods": methods,
     }
+
+
+# What Profiling found for each Data Treatment: the data issue and its name, one and many.
+FOUND = {
+    "returns": ("returns", "return", "returns"),
+    "negative_quantities": (
+        "negative_quantities", "pick with a negative quantity", "picks with a negative quantity",
+    ),
+    "outliers": ("outliers", "outlier pick", "outlier picks"),
+    "internal_moves": ("internal_moves", "internal move", "internal moves"),
+    "adjustments": ("adjustments", "adjustment", "adjustments"),
+}
+
+
+def _draft_treatments(defaults: Defaults, measured: Measurements) -> dict[str, Any]:
+    """A Data Treatment for every kind of data issue, from the Defaults, each saying how
+    many of them Profiling found."""
+    assert measured.data_issues is not None
+    treatments = {}
+    for key in DATA_TREATMENTS:
+        choice = _choice(defaults, key)
+        if key in FOUND:
+            issue, one, many = FOUND[key]
+            count = getattr(measured.data_issues, issue)
+            choice["reasoning"] = (
+                f"Profiling found {count:,} {one if count == 1 else many}. {choice['reasoning']}"
+            )
+        treatments[key] = choice
+    return treatments
+
+
+def _draft_lifecycle(defaults: Defaults, measured: Measurements) -> dict[str, Any]:
+    """The Lifecycle Class Cut-offs from the Defaults, saying when the history is too short
+    for a Lifecycle Class to be assigned at all, and the registered methods that the
+    Defaults keep Items with a Lifecycle Class out of."""
+    lifecycle = {key: _choice(defaults, key) for key in LIFECYCLE_CLASSES}
+    days = measured.history_days
+    for key, class_ in (("lifecycle.new_days", "New"), ("lifecycle.obsolete_days", "Obsolete")):
+        cut_off = lifecycle[key]["value"]
+        if days <= cut_off:
+            lifecycle[key]["reasoning"] += (
+                f" With only {days:,} days of history, no more than {cut_off:,}, no Item can be "
+                f"{class_} in this data."
+            )
+    kept_out = lifecycle["lifecycle.kept_out_of"]
+    kept_out["value"] = [name for name in kept_out["value"] if name in REGISTRY]
+    return lifecycle
 
 
 def _drafted_combinations(choice: dict[str, Any], methods: dict[str, Any]) -> dict[str, Any]:
@@ -149,18 +204,26 @@ def update(
     cannot be used, or includes an Infeasible method without an override."""
     updated = copy.deepcopy(plan)
     problems = []
-    unknown = set(changes) - {"choices", "methods"}
+    unknown = set(changes) - {*SECTIONS, "methods"}
     if unknown:
         problems.append(
-            f"Changes may only name `choices` and `methods`, not {_names(unknown)}."
+            "Changes may only name `choices`, `data_treatments`, `lifecycle_classes` and "
+            f"`methods`, not {_names(unknown)}."
         )
-    for key, change in _mapping(changes, "choices", problems).items():
-        if key not in CHOICES:
-            problems.append(
-                f"There is no plan choice {key!r}. Choices: {', '.join(CHOICES)}."
-            )
-            continue
-        _change_choice(updated["choices"], key, CHOICES[key], change, at, key, problems)
+    changed: dict[str, set[str]] = {}
+    for section, (accepted, kind, kinds) in SECTIONS.items():
+        changed[section] = set()
+        for key, change in _mapping(changes, section, problems).items():
+            if key not in accepted:
+                problems.append(f"There is no {kind} {key!r}. {kinds}: {', '.join(accepted)}.")
+                continue
+            what = key if section == "choices" else f"{kind} {key}"
+            _change_choice(updated[section], key, accepted[key], change, at, what, problems)
+            changed[section].add(key)
+    if not problems:
+        _align_demand(updated, changed, at, problems)
+    if not problems:
+        problems += _cross_problems(updated)
     inclusions = {}
     for name, method_changes in _mapping(changes, "methods", problems).items():
         if name not in REGISTRY:
@@ -183,6 +246,72 @@ def update(
     updated["status"] = "draft"
     updated.pop("confirmed_at", None)
     return updated
+
+
+def _align_demand(
+    plan: dict[str, Any], changed: dict[str, set[str]], at: str, problems: list[str]
+) -> None:
+    """Keep demand.movement_types and the Data Treatments of returns, internal moves and
+    adjustments in agreement after a change: a Data Treatment the Analyst changed puts
+    its Movement Type in or out of demand, and a change to demand changes the Data
+    Treatment of each Movement Type it puts in or out. Changing both so that they
+    disagree is a problem."""
+    demand = plan["choices"]["demand.movement_types"]
+    demand_changed = "demand.movement_types" in changed["choices"]
+    for key, type_ in MOVEMENT_TYPE_TREATMENTS.items():
+        treatment = plan["data_treatments"][key]
+        counted = treatment["value"] == COUNTED
+        if counted == (type_ in demand["value"]):
+            continue
+        if key in changed["data_treatments"]:
+            if demand_changed:
+                problems.append(_disagreement(key, treatment["value"], type_))
+                continue
+            values = [t for t in demand["value"] if t != type_] + ([type_] if counted else [])
+            if not values:
+                problems.append(
+                    f"Data Treatment {key} cannot be {treatment['value']}: {type_} is the only "
+                    "Movement Type in demand.movement_types, which needs at least one."
+                )
+                continue
+            demand = {
+                "value": values, "reasoning": treatment["reasoning"], "source": ANALYST,
+                "changed_at": at,
+            }
+            plan["choices"]["demand.movement_types"] = demand
+        else:
+            plan["data_treatments"][key] = {
+                "value": COUNTED if type_ in demand["value"] else EXCLUDED,
+                "reasoning": demand["reasoning"], "source": ANALYST, "changed_at": at,
+            }
+
+
+def _disagreement(key: str, value: Any, type_: str) -> str:
+    listed = "lists" if value != COUNTED else "does not list"
+    return (
+        f"Data Treatment {key} is {value}, but demand.movement_types {listed} {type_}. A "
+        "Movement Type counts as demand exactly when its Data Treatment is "
+        f"{COUNTED}; change them together."
+    )
+
+
+def _cross_problems(plan: dict[str, Any]) -> list[str]:
+    """What is wrong between the plan's entries, once each is usable on its own: the
+    Data Treatments of Movement Types against demand, and the Lifecycle Cut-offs."""
+    problems = []
+    demand = plan["choices"]["demand.movement_types"]["value"]
+    for key, type_ in MOVEMENT_TYPE_TREATMENTS.items():
+        value = plan["data_treatments"][key]["value"]
+        if (value == COUNTED) != (type_ in demand):
+            problems.append(_disagreement(key, value, type_))
+    new = plan["lifecycle_classes"]["lifecycle.new_days"]["value"]
+    obsolete = plan["lifecycle_classes"]["lifecycle.obsolete_days"]["value"]
+    if new >= obsolete:
+        problems.append(
+            f"lifecycle.new_days ({new}) must be below lifecycle.obsolete_days ({obsolete}): "
+            "an Item cannot be both New and Obsolete."
+        )
+    return problems
 
 
 def _change_method(
@@ -399,17 +528,27 @@ CHOICES: dict[str, Accepts] = {
     COMBINED: _combined_segmentations,
 }
 
+# The plan's sections of entries, each with the entries it accepts and what an entry is.
+SECTIONS: dict[str, tuple[dict[str, Accepts], str, str]] = {
+    "choices": (CHOICES, "plan choice", "Choices"),
+    "data_treatments": (DATA_TREATMENTS, "Data Treatment", "Data Treatments"),
+    "lifecycle_classes": (LIFECYCLE_CLASSES, "Lifecycle Class choice", "Lifecycle Class choices"),
+}
+
 
 def parameters(plan: dict[str, Any], name: str) -> dict[str, Any]:
     """The values `plan` gives method `name`, with the plan's demand Movement Types."""
     values = {key: entry["value"] for key, entry in plan["methods"][name]["parameters"].items()}
     values["demand.movement_types"] = list(plan["choices"]["demand.movement_types"]["value"])
+    # The Data Treatments and Lifecycle Classes, applied ahead of every method.
+    for section in ("data_treatments", "lifecycle_classes"):
+        values.update({key: entry["value"] for key, entry in plan[section].items()})
     return values
 
 
 def summary(plan: dict[str, Any]) -> dict[str, Any]:
-    """What `plan` applies, without the reasoning and sources behind it: each choice's
-    value, and for each method whether it is included, its Feasibility Verdict, and
+    """What `plan` applies, without the reasoning and sources behind it: each choice's,
+    Data Treatment's and Lifecycle Class choice's value, and for each method whether it is included, its Feasibility Verdict, and
     either its parameter values (with the Analyst's override reason, if any) or who left
     it out."""
     methods = {}
@@ -426,6 +565,11 @@ def summary(plan: dict[str, Any]) -> dict[str, Any]:
         methods[name] = method
     return {
         "choices": {key: choice["value"] for key, choice in plan["choices"].items()},
+        # A plan from before Data Treatments and Lifecycle Classes has neither.
+        **{
+            section: {key: entry["value"] for key, entry in plan[section].items()}
+            for section in ("data_treatments", "lifecycle_classes") if section in plan
+        },
         "methods": methods,
     }
 
@@ -462,8 +606,11 @@ def validate(plan: dict[str, Any]) -> None:
         problems.append(f"`format_version` must be {FORMAT_VERSION}.")
     if plan.get("status", "draft") not in ("draft", "confirmed"):
         problems.append("`status` must be draft or confirmed.")
-    choices = _mapping(plan, "choices", problems)
-    _check_entries(choices, CHOICES, "", "plan choice", problems)
+    before = len(problems)
+    for section, (accepted, kind, _) in SECTIONS.items():
+        _check_entries(_mapping(plan, section, problems), accepted, "", kind, problems)
+    if len(problems) == before:
+        problems += _cross_problems(plan)
     methods = _mapping(plan, "methods", problems)
     for name in sorted(set(methods) - set(REGISTRY)):
         problems.append(
@@ -485,7 +632,7 @@ def validate(plan: dict[str, Any]) -> None:
 
 PLAN_KEYS = (
     "format_version", "status", "defaults_version", "data_sources", "field_mapping",
-    "choices", "methods",
+    "choices", "data_treatments", "lifecycle_classes", "methods",
 )
 METHOD_KEYS = ("included", "verdict", "reasoning", "parameters")
 

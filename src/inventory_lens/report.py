@@ -148,7 +148,10 @@ def discovery(workspace: Workspace, confirmed: ConfirmedMapping) -> Discovery:
     loaded = defaults.load()
     recorded = Criticality.read(workspace.interview())
     feasibility = segmentation.check_feasibility(confirmed, loaded, recorded)
-    draft = plans.draft(loaded, feasibility, confirmed.fingerprints, confirmed.digest)
+    draft = plans.draft(
+        loaded, feasibility, confirmed.fingerprints, confirmed.digest,
+        segmentation.measure_landscape(confirmed, loaded),
+    )
     return Discovery(
         defaults_version=str(feasibility["defaults_version"]),
         field_mapping_confirmed_at=str(workspace.data_landscape()["field_mapping"]["confirmed_at"]),
