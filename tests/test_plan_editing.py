@@ -545,6 +545,10 @@ async def test_an_override_with_fields_it_does_not_take_is_refused_naming_them(
     assert "ABC `override` has 5, which an override does not take" in error
 
 
+# A plan whose Data Sources are unchanged since it was drafted is not a Stale Plan.
+CURRENT = {"stale": False, "changed_data_sources": []}
+
+
 async def _plan_on_reopen(workspace: str) -> Any:
     """What open_workspace reports about the Segmentation Plan in a later session."""
     async with new_session() as later:
@@ -578,7 +582,10 @@ async def test_open_workspace_reports_a_confirmed_plan_edited_by_hand_since(
     await engine.call("confirm_segmentation_plan", workspace=workspace)
     confirmed_again = await _plan_on_reopen(workspace)
 
-    holds = {"status": "confirmed", "edited_since_confirmation": False, "confirmation_recorded": True}
+    holds = {
+        "status": "confirmed", "edited_since_confirmation": False, "confirmation_recorded": True,
+        **CURRENT,
+    }
     assert untouched == holds
     assert after_comment == holds
     assert edited == {**holds, "edited_since_confirmation": True}
@@ -597,7 +604,7 @@ async def test_open_workspace_reports_a_draft_as_not_edited_since_confirmation(
 
     reopened = await _plan_on_reopen(workspace)
 
-    assert reopened == {"status": "draft", "edited_since_confirmation": False}
+    assert reopened == {"status": "draft", "edited_since_confirmation": False, **CURRENT}
 
 
 @pytest.mark.parametrize(("text", "problem"), [
@@ -647,7 +654,7 @@ async def test_open_workspace_reports_a_plan_marked_confirmed_with_no_confirmati
 
     assert reopened == {
         "status": "confirmed", "edited_since_confirmation": False,
-        "confirmation_recorded": False,
+        "confirmation_recorded": False, **CURRENT,
     }
     assert "no Confirmation of it is recorded" in error
     assert not (Path(workspace) / "runs").exists()
