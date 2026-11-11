@@ -120,8 +120,8 @@ def _picks(measured: Measurements, _: Defaults) -> tuple[str, str]:
         return UNMET, (
             f"No Item's picks in the Look-back Window add up to more than zero: "
             f"{measured.negative_picks:,} of the {measured.look_back_picks:,} picks there have "
-            "negative quantities. If the WMS records picks as negative quantities, that needs "
-            "a Data Treatment, which Inventory Lens does not offer yet."
+            "negative quantities. If the WMS records picks as negative quantities, set the "
+            "negative_quantities Data Treatment to absolute in the Segmentation Plan."
         )
     return MET, (
         f"{measured.look_back_picks:,} pick Movements (codes "

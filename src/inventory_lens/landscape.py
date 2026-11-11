@@ -4,16 +4,26 @@ Field Mapping, for the Analyst to confirm and for Discrepancies to be checked ag
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import fields
 from datetime import date
 from typing import Any
 
 from inventory_lens.canonical import ConfirmedMapping
+from inventory_lens.data_issues import DESCRIPTIONS, DataIssues
 from inventory_lens.errors import EngineError
 from inventory_lens.measurements import Measurements
 
 
 def _iso(day: date | None) -> str | None:
     return day.isoformat() if day else None
+
+
+def _issue(name: str) -> tuple[str, Callable[[Measurements], Any]]:
+    """The measure of data issue `name`: how many Profiling detected."""
+    def read(measured: Measurements) -> Any:
+        assert measured.data_issues is not None, "the Data Landscape measures data issues"
+        return getattr(measured.data_issues, name)
+    return DESCRIPTIONS[name], read
 
 
 # Each measure the summary gives: what it means, and how it is read from what the data
@@ -37,6 +47,9 @@ MEASURES: dict[str, tuple[str, Callable[[Measurements], Any]]] = {
     "unreadable_picks": (
         "Picks whose date or quantity cannot be read.", lambda m: m.unreadable_picks,
     ),
+    # The data issues Profiling detects, each of which the Segmentation Plan gives a Data
+    # Treatment or a Lifecycle Class.
+    **{field.name: _issue(field.name) for field in fields(DataIssues)},
 }
 
 

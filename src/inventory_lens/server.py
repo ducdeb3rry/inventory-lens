@@ -113,11 +113,15 @@ def create_server() -> MCPServer:
         the Data Source is within the supported scale; when it is not, its `report` must be
         shown to the Analyst. Items can only be counted once a confirmed Field Mapping
         says which columns identify them: until then `items_checked` is false and the
-        Item limit has not been checked. All figures are computed deterministically by
-        the engine; report them as returned."""
+        Item limit has not been checked. Likewise, once a confirmed Field Mapping says
+        which Data Source holds the Movements and what their movement codes mean, its
+        profile has `data_issues`: the returns, negative quantities, outliers, internal
+        moves, adjustments, and New and Obsolete Items detected, each with its count and
+        what it counts. All figures are computed deterministically by the engine; report
+        them as returned."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
-        result = profiler.profile(opened.data_source(name), _item_identity(opened, name))
+        result = _profiled(opened, name)
         opened.record_profile(result)
         return result
 
@@ -186,7 +190,7 @@ def create_server() -> MCPServer:
         # supported number of Items.
         scales = {}
         for name in proposal["data_sources"]:
-            profile = profiler.profile(opened.data_source(name), _item_identity(opened, name))
+            profile = _profiled(opened, name)
             opened.record_profile(profile)
             scales[name] = profile["scale"]
         return {
@@ -358,7 +362,10 @@ def create_server() -> MCPServer:
         confirmed = _completed_discovery(opened)
         loaded = defaults.load()
         verdicts = _checked_feasibility(opened, confirmed, loaded)
-        plan = plans.draft(loaded, verdicts, confirmed.fingerprints, confirmed.digest)
+        plan = plans.draft(
+            loaded, verdicts, confirmed.fingerprints, confirmed.digest,
+            segmentation.measure_landscape(confirmed, loaded),
+        )
         return opened.record_plan(plan)
 
     @tool
@@ -586,6 +593,24 @@ def _require_current(workspace: Workspace, plan: dict[str, Any]) -> ConfirmedMap
             "Draft a new Segmentation Plan from it and confirm that."
         )
     return confirmed
+
+
+def _profiled(workspace: Workspace, name: str) -> dict[str, Any]:
+    """The profile of Data Source `name`, with the data issues detected in it when it
+    holds the Movements of the confirmed Field Mapping, is unchanged since, and is within
+    the supported scale."""
+    profile = profiler.profile(workspace.data_source(name), _item_identity(workspace, name))
+    confirmed = workspace.data_landscape().get("field_mapping")
+    if (
+        confirmed is not None
+        and confirmed["mapping"]["movements"]["data_source"] == name
+        and not _changed(workspace, confirmed["data_sources"])
+        and "report" not in profile["scale"]
+    ):
+        measured = segmentation.measure_landscape(_confirmed_mapping(workspace), defaults.load())
+        assert measured.data_issues is not None
+        profile["data_issues"] = measured.data_issues.profile()
+    return profile
 
 
 def _item_identity(workspace: Workspace, name: str) -> tuple[str, str] | None:

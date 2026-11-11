@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
 import duckdb
 
-from inventory_lens import canonical, feasibility, plans
+from inventory_lens import canonical, data_issues, feasibility, plans, treatments
 from inventory_lens.canonical import ConfirmedMapping
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError
@@ -27,12 +27,17 @@ def _measured(
 
 def measure_landscape(confirmed: ConfirmedMapping, defaults: Defaults) -> Measurements:
     """What the data measures through the confirmed Field Mapping, with demand and the
-    Look-back Window as the Defaults set them."""
+    Look-back Window as the Defaults set them, and the data issues Profiling detects
+    with the Defaults' Cut-offs, before any Data Treatment."""
+    demand = list(defaults.value("demand.movement_types"))
     with duckdb.connect() as con:
-        return _measured(
-            con, confirmed, list(defaults.value("demand.movement_types")),
-            int(defaults.value("abc.look_back_weeks")),
+        measured = _measured(con, confirmed, demand, int(defaults.value("abc.look_back_weeks")))
+        issues = data_issues.detect(
+            con, demand, Decimal(str(defaults.value("outliers.median_multiple"))),
+            int(defaults.value("lifecycle.new_days")),
+            int(defaults.value("lifecycle.obsolete_days")),
         )
+    return replace(measured, data_issues=issues)
 
 
 def check_feasibility(confirmed: ConfirmedMapping, defaults: Defaults) -> dict[str, Any]:
@@ -51,9 +56,21 @@ def _measured_for(
     con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping, method: Method,
     parameters: dict[str, Any],
 ) -> Measurements:
-    return _measured(
+    """What the data measures for `method` under a plan's `parameters`, leaving `con`
+    ready for the method to class from.
+
+    Before any method runs, the plan's Data Treatments are applied and each Item's
+    Lifecycle Class is assigned (`treatments.apply`). The Method Requirements and the
+    Look-back Window are measured on the treated Movements of every Item; then the Items
+    with a Lifecycle Class are left out of what `method` classes from, if the plan keeps
+    them out of it (`treatments.keep_out`)."""
+    canonical.load(con, confirmed)
+    treatments.apply(con, parameters)
+    measured = measure(
         con, confirmed, parameters["demand.movement_types"], int(parameters[method.look_back])
     )
+    treatments.keep_out(con, parameters, method.name)
+    return measured
 
 
 def plan_verdicts(
@@ -95,13 +112,23 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
         if verdict["verdict"] != feasibility.INFEASIBLE:
             override = None
         classed = method.classify(con, parameters, measured)
+        lifecycle = treatments.lifecycle(con)
     start = measured.look_back_start
-    header = [*CLASS_COLUMNS, "abc_class"]
+    # Each Item's Lifecycle Class, assigned before any method, follows its identity.
+    header = [*CLASS_COLUMNS[:3], "lifecycle_class", *CLASS_COLUMNS[3:], "abc_class"]
     rows = [
-        [item["rank"], item["client"], item["item_code"], _rounded(item["units_picked"]),
+        [item["rank"], item["client"], item["item_code"],
+         lifecycle.get((item["client"], item["item_code"])), _rounded(item["units_picked"]),
          _rounded(item["share"]), _rounded(item["cumulative_share"]), item["abc_class"]]
         for item in classed
     ]
+    kept_out = list(parameters["lifecycle.kept_out_of"])
+    if name in kept_out:
+        # Items kept out of the method by their Lifecycle Class are listed with it alone.
+        rows += [
+            [None, client, item_code, class_, None, None, None, None]
+            for (client, item_code), class_ in sorted(lifecycle.items())
+        ]
     total = sum((item["units_picked"] for item in classed), Decimal(0))
     classes = []
     for class_ in ("A", "B", "C"):
@@ -127,6 +154,13 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
         "total_units_picked": _number(total),
         "classes": classes,
     }}
+    summary["lifecycle_classes"] = {
+        "kept_out_of": kept_out,
+        "classes": [
+            {"class": class_, "items": sum(1 for found in lifecycle.values() if found == class_)}
+            for class_ in (data_issues.NEW, data_issues.OBSOLETE)
+        ],
+    }
     return RunResult(header, rows, summary, {name: override["reason"]} if override else {})
 
 
