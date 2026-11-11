@@ -314,6 +314,25 @@ class Workspace:
             self._write_yaml(self._state_file, state)
         return str(state["discovery"]["completed_at"])
 
+    def report_narrative(self) -> dict[str, Any]:
+        """The LLM's narrative for the Discovery Report, by report section, kept apart
+        from everything the engine computes."""
+        if not self._narrative_file.exists():
+            return {}
+        return dict(self._read_yaml(self._narrative_file).get("narrative", {}))
+
+    def record_report_narrative(self, narrative: dict[str, Any]) -> None:
+        self._write_yaml(self._narrative_file, {"narrative": narrative})
+
+    def write_discovery_report(self, markdown: str) -> Path:
+        path = self.root / "discovery_report.md"
+        path.write_text(markdown, encoding="utf-8")
+        return path
+
+    @property
+    def _narrative_file(self) -> Path:
+        return self.root / "discovery_report_narrative.yaml"
+
     def log_response(
         self, tool: str, arguments: dict[str, Any], response: dict[str, Any] | str, is_error: bool
     ) -> None:
