@@ -296,7 +296,8 @@ class Workspace:
         return self._read_yaml(self._landscape_file) if self._landscape_file.exists() else {}
 
     def interview(self) -> dict[str, Any]:
-        """The Interview record: answers, Target KPIs and Interview Topic statuses."""
+        """The Interview record: answers, Target KPIs, Interview Topic statuses,
+        Criticality Rules, VED classes with their sources, and Discrepancies."""
         return self._read_yaml(self._interview_file) if self._interview_file.exists() else {}
 
     def record_interview(self, record: dict[str, Any]) -> None:

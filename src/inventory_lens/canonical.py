@@ -2,7 +2,7 @@
 
 `load` turns the mapped Data Sources into the views `movements` (client, item_code,
 date, quantity, movement_code, movement_type) and, when an Item Master is mapped,
-`item_master` (client, item_code, unit_of_measure). Values that cannot be read as their
+`item_master` (client, item_code, unit_of_measure, description, category). Values that cannot be read as their
 field's type are NULL, so every later computation sees the same, measured data.
 """
 
@@ -81,13 +81,16 @@ def load(con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping) -> None:
     if confirmed.has("item_master"):
         columns = confirmed.columns("item_master")
         source = _read(con, confirmed, "item_master", [])
-        unit = columns.get("unit_of_measure")
+        texts = ", ".join(
+            (f"CAST({sql.quoted(columns[field])} AS VARCHAR)" if field in columns
+             else "CAST(NULL AS VARCHAR)") + f" AS {field}"
+            for field in ("unit_of_measure", "description", "category")
+        )
         con.execute(
             "CREATE TEMP VIEW item_master AS SELECT DISTINCT "
             f"CAST({sql.quoted(columns['client'])} AS VARCHAR) AS client, "
             f"CAST({sql.quoted(columns['item_code'])} AS VARCHAR) AS item_code, "
-            + (f"CAST({sql.quoted(unit)} AS VARCHAR)" if unit else "CAST(NULL AS VARCHAR)")
-            + f" AS unit_of_measure FROM {source.view} "
+            f"{texts} FROM {source.view} "
             f"WHERE {sql.quoted(columns['client'])} IS NOT NULL "
             f"AND {sql.quoted(columns['item_code'])} IS NOT NULL"
         )

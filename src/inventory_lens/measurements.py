@@ -9,6 +9,7 @@ from typing import Any
 import duckdb
 
 from inventory_lens.canonical import ConfirmedMapping
+from inventory_lens.criticality import VedClasses
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,9 @@ class Measurements:
     items: int
     clients: int  # distinct Clients in the Movements and the Item Master
     largest_data_source_rows: int
+    # Each Item's VED class from the Interview's Criticality Rules and the classes the
+    # Analyst confirmed, as applied to the data (see segmentation).
+    ved_classes: VedClasses | None = None
 
     @property
     def history_days(self) -> int:

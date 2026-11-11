@@ -366,7 +366,67 @@ def _small_hand_checked(directory: Path, rng: random.Random) -> SyntheticOrganiz
     )
 
 
+# --- Client service commitments, for VED ---------------------------------------------------
+
+# Two Clients with 8 Items in all. Each Item has a fixed description, category and Handling
+# Attribute (blank for none), and is picked on the last day of chosen weeks, counted back
+# from 2025-12-30 as in the small-hand-checked organization, so that its ABC class can be
+# worked out by hand. A receipt of each Item on 2025-01-01 makes the history 364 days.
+CRITICALITY_ITEMS: dict[tuple[str, str], tuple[str, str, str, Callable[[int], int]]] = {
+    # (Client, item code): (description, category, Handling Attribute, units picked in week w)
+    ("MEDILINK", "INSULIN-PEN"): ("Insulin pen, 3 ml", "Medical", "temperature-controlled",
+                                  lambda w: 40),
+    ("MEDILINK", "SYRINGE-5ML"): ("Syringe, 5 ml, sterile", "Medical", "", lambda w: 25),
+    ("MEDILINK", "GLOVES-M"): ("Nitrile gloves, size M", "Consumables", "", lambda w: 10),
+    ("MEDILINK", "OXYGEN-2L"): ("Oxygen cylinder, 2 l", "Medical", "hazardous",
+                                lambda w: 6 if w % 4 == 0 else 0),  # 13 weeks
+    ("HOMEWARE", "BLEACH-5L"): ("Bleach, 5 l", "Cleaning", "hazardous", lambda w: 15),
+    ("HOMEWARE", "KETTLE"): ("Electric kettle", "Appliances", "", lambda w: 5),
+    ("HOMEWARE", "CANDLE"): ("Scented candle", "Decor", "", lambda w: 3 if w == 5 else 0),
+    ("HOMEWARE", "VASE"): ("Glass vase", "Decor", "fragile", lambda w: 0),  # never picked
+}
+
+
+def _criticality_rules(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    # The seed only draws receipt quantities and order references, which change no class.
+    item_rows = [
+        [client, code, description, category, handling]
+        for (client, code), (description, category, handling, _) in CRITICALITY_ITEMS.items()
+    ]
+    first_order = rng.randrange(100_000)
+    rows: list[list[object]] = [
+        [HAND_FIRST_DAY.isoformat(), client, code, "RCV", rng.randint(1, 50) * 12, ""]
+        for client, code in CRITICALITY_ITEMS
+    ]
+    for week in range(52):
+        day = HAND_LAST_DAY - timedelta(days=7 * week)
+        for (client, code), (*_, picks) in CRITICALITY_ITEMS.items():
+            if picks(week):
+                rows.append([day.isoformat(), client, code, "PICK", picks(week), ""])
+    rows.sort(key=lambda row: (str(row[0]), str(row[1]), str(row[2])))
+    for number, row in enumerate(rows, start=first_order):
+        row[5] = f"SO-{number:06d}"
+
+    item_master = directory / "item_master.csv"
+    _write(item_master, ["client", "item_code", "description", "category", "handling"],
+           item_rows)
+    movements = directory / "movements.csv"
+    _write(movements, ["movement_date", "client", "item_code", "movement_type", "quantity",
+                       "order_ref"], rows)
+    return SyntheticOrganization(
+        name="criticality-rules",
+        description=(
+            "Two Clients, MEDILINK (medical supplies) and HOMEWARE, with 8 Items whose "
+            "categories suit Criticality Rules, some with Handling Attributes (hazardous, "
+            "temperature-controlled, fragile), and weekly picks over the 52 weeks to "
+            "2025-12-30 chosen so that their ABC classes can be worked out by hand."
+        ),
+        data_sources={"item_master": item_master, "movements": movements},
+    )
+
+
 ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]] = {
+    "criticality-rules": _criticality_rules,
     "clean-baseline-3pl": _clean_baseline_3pl,
     "short-history": _short_history,
     "above-supported-scale": _above_supported_scale,

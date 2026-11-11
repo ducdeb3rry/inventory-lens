@@ -10,8 +10,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from inventory_lens import (
-    data_sources, defaults, discrepancies, field_mapping, interview, landscape, plans, profiler,
-    segmentation,
+    criticality, data_sources, defaults, discrepancies, field_mapping, interview, landscape,
+    plans, profiler, segmentation,
 )
 from inventory_lens import report
 from inventory_lens.canonical import ConfirmedMapping
@@ -56,7 +56,7 @@ def create_server() -> MCPServer:
         Returns the one-time notice about what is sent to the LLM and whether the
         Analyst has acknowledged it, the Interview's progress so far (each Interview
         Topic with what it asks about, its status, answers and reason; the Target KPIs;
-        the topics still uncovered), every Discrepancy with how it was resolved, whether
+        the Criticality Rules; the topics still uncovered), every Discrepancy with how it was resolved, whether
         the Data Landscape is confirmed and whether Discovery is complete.
 
         `segmentation_plan` is null before a plan is drafted, and otherwise reports the
@@ -82,7 +82,7 @@ def create_server() -> MCPServer:
             "created": created,
             "notice": NOTICE,
             "notice_acknowledged": opened.notice_acknowledged,
-            "interview": interview.progress(opened.interview()),
+            "interview": interview.progress(_interview(opened)),
             "discrepancies": discrepancies.recorded(opened.interview()),
             "data_landscape_confirmed": _confirmation_holds(opened),
             "discovery_complete": opened.discovery_complete and _confirmation_holds(opened),
@@ -218,8 +218,8 @@ def create_server() -> MCPServer:
         """
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
-        record = interview.record_answer(opened.interview(), topic, answer, target_kpis, now())
-        opened.record_interview(record)
+        record = interview.record_answer(_interview(opened), topic, answer, target_kpis, now())
+        opened.record_interview(record.as_dict())
         return interview.progress(record)
 
     @tool
@@ -231,16 +231,117 @@ def create_server() -> MCPServer:
         apply to them. Mark it inferred_from_data only when engine results already answer
         it, the Field Mapping is confirmed and the Analyst has confirmed what was inferred;
         the reason names those results. Only operating_model can be inferred from data.
-        A topic is covered by record_interview_answer, not by this tool. Returns the
-        Interview's progress."""
+        A topic is covered by record_interview_answer, not by this tool. Marking
+        client_service_commitments drops its Criticality Rules, and target_kpis its Target
+        KPIs. Returns the Interview's progress."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         record = interview.set_status(
-            opened.interview(), topic, status, reason, now(),
+            _interview(opened), topic, status, reason, now(),
             require_current_data=lambda: _confirmed_mapping(opened),
         )
-        opened.record_interview(record)
+        opened.record_interview(record.as_dict())
         return interview.progress(record)
+
+    @tool
+    def record_criticality_rules(
+        workspace: str, answer: str, rules: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Record the Client service commitments the Analyst described as Criticality
+        Rules, replacing any recorded before, and their `answer` on the
+        client_service_commitments topic, which is then covered. Write `answer` in English
+        as a faithful summary of what the Analyst said. Each rule is {"condition":
+        {"client": ..., "category": ...}, "ved_class": "V", "E" or "D", "commitment": the
+        Client service commitment it captures, in English}: every Item whose Client and
+        category (as the Item Master gives them) match the condition, ignoring case, is of
+        that VED class. A condition names the client, the category or both. Handling
+        Attributes are never criticality, so no rule may name them.
+
+        The engine applies the rules deterministically. Where several rules match an Item,
+        a rule whose condition says everything another's does and more decides; rules that
+        still give it different classes leave it for the Analyst to label. Record the rules
+        only once the Analyst has confirmed them as you will record them. Refused before the
+        Field Mapping is confirmed, or for a condition on a field it does not map. Returns
+        each rule with the number of Items it matches, every Item's VED class as in
+        summarize_ved_classes, and the Interview's progress."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        confirmed = _confirmed_mapping(opened)
+        mapped = confirmed.columns("item_master") if confirmed.has("item_master") else {}
+        parsed = criticality.parse_rules(rules, mapped)
+        record = interview.record_criticality_rules(_interview(opened), answer, parsed, now())
+        opened.record_interview(record.as_dict())
+        return {
+            **_ved_summary(confirmed, record, VED_LISTED),
+            "interview": interview.progress(record),
+        }
+
+    @tool
+    def summarize_ved_classes(workspace: str, limit: int = VED_LISTED) -> dict[str, Any]:
+        """Every Item's VED class as it stands, from the Criticality Rules, the Analyst's
+        labels and the proposals they confirmed. Returns `criticality_rules`, each with
+        the number of Items it matches; the number of `items`; and the Items in four groups,
+        each with its `count` and up to `limit` of them `listed`, by Client and item code:
+        - `confirmed`: each Item's `ved_class`, its `source` (rule, Analyst label or
+          proposal), the `rule` that gives it, and for an Analyst label that corrected a
+          proposal the `proposed_class`; with counts `by_source` and `by_class`;
+        - `awaiting_confirmation`: proposals the Analyst has not confirmed yet, with their
+          `basis`;
+        - `conflicting_rules`: Items that Criticality Rules give different classes, which
+          only the Analyst's label can settle;
+        - `to_propose`: Items with no rule, label or proposal.
+        Items are described by their description and category only. Only confirmed classes
+        count towards VED's Feasibility Verdict. Report the numbers as returned."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        return _ved_summary(_confirmed_mapping(opened), _interview(opened), limit)
+
+    @tool
+    def propose_ved_classes(
+        workspace: str, proposals: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Propose VED classes for Items no Criticality Rule covers, from the `to_propose`
+        Items of summarize_ved_classes. Each proposal is {"client": ..., "item_code": ...,
+        "ved_class": "V", "E" or "D", "basis": what in the Item's description and category
+        it rests on, in English}. Base a proposal on the description and category only;
+        Handling Attributes are never criticality. Proposals are stored as proposals and
+        count for nothing until the Analyst confirms them with confirm_ved_classes; a new
+        proposal for an Item replaces its earlier one. Refused, naming every problem, for an
+        Item not in the data, one a rule covers or rules disagree on, or one whose class the
+        Analyst already confirmed. Returns every Item's VED class as in
+        summarize_ved_classes."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        confirmed = _confirmed_mapping(opened)
+        record = _interview(opened)
+        classes = segmentation.ved_classes(confirmed, record.criticality)
+        updated = interview.with_criticality(
+            record, criticality.propose(record.criticality, classes, proposals, now())
+        )
+        opened.record_interview(updated.as_dict())
+        return _ved_summary(confirmed, updated, VED_LISTED)
+
+    @tool
+    def confirm_ved_classes(
+        workspace: str, confirmations: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Record the VED classes the Analyst confirmed, each {"client": ...,
+        "item_code": ..., "ved_class": "V", "E" or "D"}: the class they agreed to or gave.
+        A class that agrees with the Item's proposal confirms the proposal (source
+        proposal); any other class is the Analyst's label (source Analyst label), which
+        also settles Criticality Rules that disagree and wins over a rule. Call this only
+        with classes the Analyst explicitly confirmed or gave, never on their behalf.
+        Returns every Item's VED class as in summarize_ved_classes."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        confirmed = _confirmed_mapping(opened)
+        record = _interview(opened)
+        classes = segmentation.ved_classes(confirmed, record.criticality)
+        updated = interview.with_criticality(
+            record, criticality.confirm(record.criticality, classes, confirmations, now())
+        )
+        opened.record_interview(updated.as_dict())
+        return _ved_summary(confirmed, updated, VED_LISTED)
 
     @tool
     def summarize_data_landscape(workspace: str) -> dict[str, Any]:
@@ -331,7 +432,7 @@ def create_server() -> MCPServer:
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         _confirmed_landscape(opened)
-        record = opened.interview()
+        record = _interview(opened)
         interview.require_complete(record)
         return {
             "discovery_complete": True,
@@ -437,9 +538,10 @@ def create_server() -> MCPServer:
         confirmed = _require_current(opened, plan)
         _completed_discovery(opened)
         loaded = defaults.load()
+        recorded = _interview(opened).criticality
         updated = plans.update(
             plan, changes, now(),
-            check=lambda changed: segmentation.plan_verdicts(confirmed, changed, loaded),
+            check=lambda changed: segmentation.plan_verdicts(confirmed, changed, loaded, recorded),
         )
         return opened.record_plan(updated)
 
@@ -494,7 +596,9 @@ def create_server() -> MCPServer:
             )
         confirmed = _require_current(opened, plan)
         _completed_discovery(opened)
-        result = segmentation.run(confirmed, plan, defaults.load())
+        result = segmentation.run(
+            confirmed, plan, defaults.load(), _interview(opened).criticality
+        )
         run_id = opened.record_run(
             plan, result.header, result.rows, result.class_summary, result.overrides
         )
@@ -531,9 +635,27 @@ def create_server() -> MCPServer:
 def _checked_feasibility(
     workspace: Workspace, confirmed: ConfirmedMapping, loaded: defaults.Defaults
 ) -> dict[str, Any]:
-    result = segmentation.check_feasibility(confirmed, loaded)
+    result = segmentation.check_feasibility(
+        confirmed, loaded, _interview(workspace).criticality
+    )
     workspace.record_feasibility(result)
     return result
+
+
+def _interview(workspace: Workspace) -> interview.Record:
+    return interview.Record.read(workspace.interview())
+
+
+# How many Items each group of a VED summary lists, unless asked otherwise.
+VED_LISTED = 100
+
+
+def _ved_summary(
+    confirmed: ConfirmedMapping, record: interview.Record, limit: int
+) -> dict[str, Any]:
+    if limit < 1:
+        raise EngineError("`limit` must be at least 1.")
+    return segmentation.ved_classes(confirmed, record.criticality).summary(limit)
 
 
 def _changed(workspace: Workspace, fingerprints: dict[str, str]) -> list[str]:

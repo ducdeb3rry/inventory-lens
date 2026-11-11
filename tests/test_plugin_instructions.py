@@ -94,3 +94,15 @@ def test_the_instructions_keep_the_llms_narrative_apart_from_the_discovery_repor
         assert f"`{tool}`" in skill, tool
     assert "the engine writes every number in it" in skill
     assert "never state a number it did not give" in skill
+
+
+def test_the_instructions_ask_for_criticality_rules_then_propose_then_get_confirmation() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    steps = [skill.index(f"`{tool}`") for tool in (
+        "record_criticality_rules", "summarize_ved_classes", "propose_ved_classes",
+        "confirm_ved_classes",
+    )]
+    assert steps == sorted(steps)
+    assert "Never confirm a VED class on the Analyst's behalf" in skill
+    assert "Handling Attributes are never criticality" in skill

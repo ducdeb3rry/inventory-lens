@@ -42,7 +42,7 @@ async def test_xyz_and_fsn_are_feasible_for_the_clean_baseline_with_every_requir
 
     feasibility = await engine.call("check_feasibility", workspace=workspace)
 
-    assert [verdict["method"] for verdict in feasibility["verdicts"]] == ["ABC", "XYZ", "FSN"]
+    assert [verdict["method"] for verdict in feasibility["verdicts"]] == ["ABC", "XYZ", "VED", "FSN"]
     xyz, fsn = _verdict(feasibility, "XYZ"), _verdict(feasibility, "FSN")
     assert xyz["verdict"] == fsn["verdict"] == "feasible"
     assert [r["requirement"] for r in xyz["requirements"]] == [
@@ -124,7 +124,7 @@ async def test_the_drafted_plan_includes_xyz_fsn_and_abc_xyz_with_values_from_th
 
     plan = await engine.call("draft_segmentation_plan", workspace=workspace)
 
-    assert list(plan["methods"]) == ["ABC", "XYZ", "FSN"]
+    assert list(plan["methods"]) == ["ABC", "XYZ", "VED", "FSN"]
     xyz, fsn = plan["methods"]["XYZ"], plan["methods"]["FSN"]
     assert xyz["included"] is fsn["included"] is True
     assert {key: entry["value"] for key, entry in xyz["parameters"].items()} == {
@@ -426,10 +426,11 @@ async def test_xyz_and_fsn_parameters_that_cannot_be_used_are_rejected(
 
 
 @pytest.mark.parametrize(("value", "problem"), [
-    (["ABC-VED"], "'ABC-VED' names VED, which is not a Segmentation Method. Methods: ABC, XYZ, FSN."),
+    (["ABC-HML"], "'ABC-HML' names HML, which is not a Segmentation Method. Methods: ABC, XYZ, VED, FSN."),
     (["ABC"], "'ABC' must combine two or more different Segmentation Methods"),
     (["ABC-ABC"], "'ABC-ABC' must combine two or more different Segmentation Methods"),
-    (["XYZ-ABC"], "'XYZ-ABC' must name its methods in the order ABC, XYZ, FSN: 'ABC-XYZ'."),
+    (["XYZ-ABC"], "'XYZ-ABC' must name its methods in the order ABC, XYZ, VED, FSN: 'ABC-XYZ'."),
+    (["FSN-VED"], "'FSN-VED' must name its methods in the order ABC, XYZ, VED, FSN: 'VED-FSN'."),
     (["ABC-XYZ", "ABC-XYZ"], "names ABC-XYZ more than once"),
     ("ABC-XYZ", "must be a list of Combined Segmentations, such as [ABC-XYZ]"),
 ])
