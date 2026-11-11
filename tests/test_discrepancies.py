@@ -77,6 +77,14 @@ async def test_the_data_landscape_summary_gives_what_was_measured(
         "items": 60,
         "unmapped_movements": 0,
         "unreadable_picks": 0,
+        # A tidy export: no data issue, and too little history for an Obsolete Item.
+        "returns": 0,
+        "negative_quantities": 0,
+        "outliers": 0,
+        "internal_moves": 0,
+        "adjustments": 0,
+        "new_items": 0,
+        "obsolete_items": 0,
         # Every pick has an order reference; the mapping maps no dimensions or prices.
         "picks_with_order_reference": 100,
         "items_with_dimensions": 0,

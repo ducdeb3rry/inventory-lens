@@ -10,7 +10,7 @@
 # version is recorded as "<base version>+<name>.<overlay version>".
 #
 # The v1 values target the 3PL warehouse operator (ADR-0003).
-version: 1.2.0
+version: 1.3.0
 values:
   segmentation_level:
     applies_to: Segmentation Plan
@@ -160,3 +160,94 @@ values:
       priced above, M those that fewer than 30% are, and L the rest, including Items with
       no unit price. Cutting on the share of Items rather than on amounts of money works
       whatever the currency.
+
+  # --- Data Treatments ------------------------------------------------------------------
+  # One for each kind of data issue Profiling detects. Returns, internal moves and
+  # adjustments are excluded from demand or counted as demand, in agreement with
+  # demand.movement_types; the other treatments apply to the Movements that count as
+  # demand.
+  returns:
+    applies_to: Data Treatment
+    value: excluded
+    source: convention, no source
+    reasoning: >-
+      Returns are excluded from demand: they bring stock back in through receiving rather
+      than take labour at the pick face, and only picks count as demand.
+  negative_quantities:
+    applies_to: Data Treatment
+    value: netted
+    source: convention, no source
+    reasoning: >-
+      A pick with a negative quantity is usually the reversal of an earlier pick, so it is
+      netted against the Item's other picks; an Item whose picks add up to zero or less
+      holds no share. Choose absolute when the WMS records every pick as a negative
+      quantity, or excluded to leave such picks out.
+  outliers:
+    applies_to: Data Treatment
+    value: capped
+    source: convention, no source
+    reasoning: >-
+      A pick far larger than the Item's usual picks, such as a one-off bulk order, is
+      capped at the outlier Cut-off, so that it still counts but cannot by itself lift the
+      Item into a higher class. Choose kept to count it in full, or excluded to leave it
+      out.
+  outliers.median_multiple:
+    applies_to: Data Treatment
+    value: 10
+    source: convention, no source
+    reasoning: >-
+      The outlier Cut-off: a pick is an outlier when its quantity is more than 10 times the
+      median quantity of the Item's picks above zero, over all its history. The median is
+      not moved by the outliers themselves, and picks of a few units each are never
+      outliers among themselves.
+  internal_moves:
+    applies_to: Data Treatment
+    value: excluded
+    source: convention, no source
+    reasoning: >-
+      Internal moves, such as putaway, relocation and Pick-Face Replenishment, shift stock
+      inside the warehouse; they are excluded from demand.
+  adjustments:
+    applies_to: Data Treatment
+    value: excluded
+    source: convention, no source
+    reasoning: >-
+      Adjustments correct the stock records after counts, damage or write-offs; they are
+      excluded from demand.
+
+  # --- Lifecycle Classes ----------------------------------------------------------------
+  # Assigned to Items before any Segmentation Method runs, New first, then Obsolete
+  # (docs/research/3pl-defaults.md, section 4).
+  lifecycle.new_days:
+    applies_to: Lifecycle Class
+    value: 91
+    source: >-
+      convention, no source (rationale: Oracle, Inventory User's Guide R12.1, Updating ABC
+      Item Assignments; Bartholdi & Hackman, Warehouse & Distribution Science 0.98.1,
+      §14.2.1, p. 234)
+    reasoning: >-
+      An Item is New when its first Movement, of any Movement Type, is less than 91 days
+      (13 weeks) before the latest Movement date: too little history to class it. This
+      can only be told when the data begin at least 91 days before that date.
+  lifecycle.obsolete_days:
+    applies_to: Lifecycle Class
+    value: 365
+    source: >-
+      convention, no source (rule: SAP, Slow or Non-Moving Materials, S/4HANA, not
+      verified)
+    reasoning: >-
+      An Item is Obsolete when its first Movement is at least 365 days before the latest
+      Movement date and it has had no pick in those 365 days. Stock on hand is not
+      checked, since a Segmentation Run does not read Stock Snapshots.
+  lifecycle.kept_out_of:
+    applies_to: Lifecycle Class
+    value: [ABC, XYZ, FSN]
+    source: convention, no source (docs/research/3pl-defaults.md, section 4)
+    reasoning: >-
+      New and Obsolete Items are kept out of the Segmentation Methods that class Items by
+      their Movements, which would misclassify them: a New Item has too little history to
+      be ranked fairly, and an Obsolete Item's old picks would still rank it. They are
+      listed with their Lifecycle Class instead. HML is not in the list: it classes Items
+      by unit price from the Item Master, not by Movements, and a New or Obsolete Item's
+      unit price says as much as any other's (an Obsolete Item of high value is still one
+      to store securely).

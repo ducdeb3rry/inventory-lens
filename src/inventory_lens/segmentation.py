@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
 import duckdb
 
-from inventory_lens import canonical, feasibility, plans
+from inventory_lens import canonical, data_issues, feasibility, plans, treatments
 from inventory_lens.canonical import ConfirmedMapping
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError
@@ -29,22 +29,31 @@ def _measured(
 
 def measure_landscape(confirmed: ConfirmedMapping, defaults: Defaults) -> Measurements:
     """What the data measures through the confirmed Field Mapping, with demand and the
-    Look-back Window as the Defaults set them."""
+    Look-back Window as the Defaults set them, and the data issues Profiling detects
+    with the Defaults' Cut-offs, before any Data Treatment."""
+    demand = list(defaults.value("demand.movement_types"))
     with duckdb.connect() as con:
-        return _measured(
-            con, confirmed, list(defaults.value("demand.movement_types")),
-            int(defaults.value("abc.look_back_weeks")),
+        measured = _measured(con, confirmed, demand, int(defaults.value("abc.look_back_weeks")))
+        issues = data_issues.detect(
+            con, demand, Decimal(str(defaults.value("outliers.median_multiple"))),
+            int(defaults.value("lifecycle.new_days")),
+            int(defaults.value("lifecycle.obsolete_days")),
         )
+    return replace(measured, data_issues=issues)
 
 
 def _measured_by_method(
-    confirmed: ConfirmedMapping, settings: dict[str, tuple[list[str], int]]
+    confirmed: ConfirmedMapping, settings: dict[str, tuple[list[str], int]],
+    plan_wide: dict[str, Any] | None = None,
 ) -> dict[str, Measurements]:
     """What the data measures for each method, given its demand Movement Types and
-    Look-back Window in weeks; measured once for methods that share them."""
+    Look-back Window in weeks; measured once for methods that share them. Under a plan,
+    `plan_wide` gives its Data Treatments, applied first."""
     measured: dict[tuple[tuple[str, ...], int], Measurements] = {}
     with duckdb.connect() as con:
         canonical.load(con, confirmed)
+        if plan_wide is not None:
+            treatments.apply(con, plan_wide)
         for demand, weeks in settings.values():
             key = (tuple(demand), weeks)
             if key not in measured:
@@ -88,6 +97,12 @@ def _settings(method: Method, parameters: dict[str, Any]) -> tuple[list[str], in
     return list(parameters["demand.movement_types"]), weeks
 
 
+def _plan_wide(plan: dict[str, Any]) -> dict[str, Any]:
+    """The values `plan` gives every method alike: demand, the Data Treatments and the
+    Lifecycle Class choices."""
+    return plans.parameters(plan, next(iter(plan["methods"])))
+
+
 def plan_verdicts(
     confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults
 ) -> dict[str, dict[str, Any]]:
@@ -97,7 +112,7 @@ def plan_verdicts(
     configured = {name: REGISTRY[name].configured(values) for name, values in parameters.items()}
     measured = _measured_by_method(confirmed, {
         name: _settings(method, parameters[name]) for name, method in configured.items()
-    })
+    }, _plan_wide(plan))
     return {
         name: feasibility.verdict(method, measured[name], defaults)
         for name, method in configured.items()
@@ -121,13 +136,23 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
     methods: dict[str, Method] = {}
     summary: dict[str, Any] = {}
     overrides: dict[str, str] = {}
+    plan_wide = _plan_wide(plan)
     with duckdb.connect() as con:
         canonical.load(con, confirmed)
+        # Before any method runs: the plan's Data Treatments are applied and each Item's
+        # Lifecycle Class assigned, once for every method.
+        treatments.apply(con, plan_wide)
+        lifecycle = treatments.lifecycle(con)
         for name in included:
             parameters = plans.parameters(plan, name)
             method = methods[name] = REGISTRY[name].configured(parameters)
             demand, weeks = _settings(method, parameters)
+            # The Method Requirements and the Look-back Window are measured on every Item;
+            # the Items the plan keeps out of the method are then left out of what it
+            # classes.
+            treatments.keep_out(con, plan_wide, None)
             measured = measure(con, confirmed, demand, weeks)
+            treatments.keep_out(con, plan_wide, name)
             verdict = feasibility.verdict(method, measured, defaults)
             # An override counts only while the method is Infeasible for the reason
             # overridden.
@@ -148,6 +173,12 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
                     "end": measured.latest.isoformat() if measured.latest else None,
                 }} if method.look_back else {}),
                 **classed[name].summary,
+                # The Items its Lifecycle Classes kept out of the method, by class.
+                "kept_out": {
+                    class_: sum(1 for found in lifecycle.values() if found == class_)
+                    if name in plan_wide["lifecycle.kept_out_of"] else 0
+                    for class_ in (data_issues.NEW, data_issues.OBSOLETE)
+                },
             }
             if override is not None:
                 overrides[name] = override["reason"]
@@ -155,7 +186,7 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
     joint = {name: _joint_classes(name, classed) for name in combined}
     for name in combined:
         summary[name] = _grid(name, joint[name])
-    header, rows = _table(included, methods, classed, combined, joint)
+    header, rows = _table(included, methods, classed, combined, joint, lifecycle)
     return RunResult(header, rows, summary, overrides)
 
 
@@ -164,12 +195,16 @@ Item = tuple[str, str]
 
 def _joint_classes(name: str, classed: dict[str, Classed]) -> dict[Item, str]:
     """Each Item's joint class in Combined Segmentation `name`: its classes in the methods
-    combined, in order, such as AX for ABC A and XYZ X."""
+    combined, in order, such as AX for ABC A and XYZ X. An Item kept out of one of those
+    methods by its Lifecycle Class has no joint class."""
     by_method = [
         {(item.client, item.item_code): item.class_ for item in classed[method].items}
         for method in combined_methods(name)
     ]
-    return {item: "".join(classes[item] for classes in by_method) for item in by_method[0]}
+    return {
+        item: "".join(classes[item] for classes in by_method)
+        for item in by_method[0] if all(item in classes for classes in by_method)
+    }
 
 
 def _grid(name: str, joint: dict[Item, str]) -> dict[str, Any]:
@@ -194,24 +229,34 @@ def _grid(name: str, joint: dict[Item, str]) -> dict[str, Any]:
 
 def _table(
     included: list[str], methods: dict[str, Method], classed: dict[str, Classed],
-    combined: list[str], joint: dict[str, dict[Item, str]],
+    combined: list[str], joint: dict[str, dict[Item, str]], lifecycle: dict[Item, str],
 ) -> tuple[list[str], list[list[Any]]]:
-    """The classes file: one row per Item, in the order of the first method run, with each
-    method's columns (as the plan configures it) and class, then each joint class."""
-    header = ["client", "item_code"]
+    """The classes file: one row per Item, with its Lifecycle Class, each method's columns
+    (as the plan configures it) and class, then each joint class. Items come in the order
+    of the first method run, then those it did not class, in each later method's order,
+    then the Items with a Lifecycle Class that no method classed, by Client and item code.
+    A method that an Item was kept out of leaves its cells empty."""
+    header = ["client", "item_code", "lifecycle_class"]
     for name in included:
         header += [*methods[name].columns, methods[name].class_column]
     header += [combined_column(name) for name in combined]
-    cells: dict[Item, list[Any]] = {}
-    for name in included:
-        for item in classed[name].items:
-            cells.setdefault((item.client, item.item_code), []).extend(
-                [*(_cell(value) for value in item.values), item.class_]
-            )
+    cells: dict[str, dict[Item, list[Any]]] = {
+        name: {
+            (item.client, item.item_code): [*(_cell(value) for value in item.values), item.class_]
+            for item in classed[name].items
+        }
+        for name in included
+    }
+    order = list(dict.fromkeys(
+        [key for name in included for key in cells[name]] + sorted(lifecycle)
+    ))
     rows = []
-    for item in classed[included[0]].items:
-        key = (item.client, item.item_code)
-        rows.append([*key, *cells[key], *(joint[name][key] for name in combined)])
+    for key in order:
+        row = [*key, lifecycle.get(key)]
+        for name in included:
+            row += cells[name].get(key, [None] * (len(methods[name].columns) + 1))
+        row += [joint[name].get(key) for name in combined]
+        rows.append(row)
     return header, rows
 
 

@@ -182,7 +182,7 @@ def _yaml(path: Path) -> dict[str, Any]:
     return data
 
 
-DEFAULTS_VERSION = "1.2.0"  # the shipped Defaults; bump with base.yaml
+DEFAULTS_VERSION = "1.3.0"  # the shipped Defaults; bump with base.yaml
 
 
 async def test_the_drafted_plan_records_each_choice_with_its_reasoning_version_and_fingerprints(

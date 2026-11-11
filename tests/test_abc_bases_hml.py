@@ -122,8 +122,8 @@ async def test_abc_by_hits_counts_distinct_order_lines_as_worked_by_hand(
 
     assert plan["methods"]["ABC"]["verdict"] == "feasible"
     assert plan["methods"]["ABC"]["parameters"]["abc.basis"]["value"] == "hits"
-    assert list(run["rows"][0])[:7] == [
-        "client", "item_code", "abc_rank", "hits", "share", "cumulative_share", "abc_class",
+    assert list(run["rows"][0])[:8] == [
+        "client", "item_code", "lifecycle_class", "abc_rank", "hits", "share", "cumulative_share", "abc_class",
     ]
     assert [(r["item_code"], r["hits"], r["share"], r["cumulative_share"], r["abc_class"])
             for r in run["rows"]] == [
@@ -299,8 +299,8 @@ async def test_abc_by_cube_moved_classes_items_as_worked_by_hand(
     abc = plan["methods"]["ABC"]
     assert abc["verdict"] == "feasible_with_caveats"
     assert "5 of the 50 pick Movements in the Look-back Window" in abc["reasoning"]
-    assert list(run["rows"][0])[:9] == [
-        "client", "item_code", "abc_rank", "units_picked", "cube", "cube_moved", "share",
+    assert list(run["rows"][0])[:10] == [
+        "client", "item_code", "lifecycle_class", "abc_rank", "units_picked", "cube", "cube_moved", "share",
         "cumulative_share", "abc_class",
     ]
     assert [(r["item_code"], r["units_picked"], r["cube"], r["cube_moved"], r["share"],
@@ -500,3 +500,58 @@ async def test_a_discrepancy_can_be_recorded_against_order_references_and_prices
 
     assert recorded["discrepancy"]["measure"] == measure
     assert recorded["discrepancy"]["measured"] == measured
+
+
+# --- Data Treatments on the ABC Bases ------------------------------------------------------
+
+# Hand-checkable: A1's picks, each an order line of its own, are 4, 5, 6, 200, -5 and 5.
+# Their positive quantities' median is 5, so 200 is an outlier (above 10 times it), and -5
+# is a pick with a negative quantity. A2 has a pick of 10 and a return of 3, each with an
+# order reference. Both Items are received on the first day, so neither is New.
+TREATED = (
+    "2025-01-10,ACME,A1,RCV,100,PO-1\n"
+    "2025-01-10,ACME,A2,RCV,100,PO-2\n"
+    "2025-02-01,ACME,A1,PICK,4,SO-1\n"
+    "2025-03-01,ACME,A1,PICK,5,SO-2\n"
+    "2025-04-01,ACME,A1,PICK,6,SO-3\n"
+    "2025-05-01,ACME,A1,PICK,200,SO-4\n"
+    "2025-06-01,ACME,A1,PICK,-5,SO-5\n"
+    "2025-07-01,ACME,A1,PICK,5,SO-6\n"
+    "2025-08-01,ACME,A2,RET,3,RMA-1\n"
+    "2025-09-01,ACME,A2,PICK,10,SO-7\n"
+)
+
+
+@pytest.mark.parametrize(("treatment", "value", "hits"), [
+    # The defaults: the outlier is capped but is still one order line picked; the pick of
+    # -5 is netted against units picked but is not a Hit; returns are not demand.
+    (None, None, {"A1": "5", "A2": "1"}),
+    # The outlier left out is no Hit.
+    ("outliers", "excluded", {"A1": "4", "A2": "1"}),
+    # The pick of -5 counts as 5, so it is a Hit.
+    ("negative_quantities", "absolute", {"A1": "6", "A2": "1"}),
+    # Returns count as demand, so A2's return is a Hit too.
+    ("returns", "counted_as_demand", {"A1": "5", "A2": "2"}),
+])
+async def test_data_treatments_apply_before_hits_are_counted(
+    engine: Engine, tmp_path: Path, treatment: str | None, value: str | None,
+    hits: dict[str, str],
+) -> None:
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    (tmp_path / "moves.csv").write_text("date,client,sku,type,qty,order\n" + TREATED)
+    await engine.call("register_data_source", workspace=workspace, path=str(tmp_path / "moves.csv"))
+    await _mapped(engine, workspace, {"movements": {
+        "data_source": "moves",
+        "columns": {"date": "date", "client": "client", "item_code": "sku",
+                    "movement_type": "type", "quantity": "qty", "order_ref": "order"},
+        "movement_types": {"PICK": "pick", "RCV": "receipt", "RET": "return"},
+    }})
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    changes = _basis("hits")
+    if treatment is not None:
+        changes["data_treatments"] = {treatment: {"value": value, "reasoning": REASON}}
+
+    await engine.call("update_segmentation_plan", workspace=workspace, changes=changes)
+    run = await _run(engine, workspace)
+
+    assert {r["item_code"]: r["hits"] for r in run["rows"]} == hits

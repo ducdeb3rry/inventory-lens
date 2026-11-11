@@ -183,7 +183,8 @@ def _demand_in_window(purpose: str) -> Check:
                 f"No Item's picks in the Look-back Window add up to more than zero: "
                 f"{measured.negative_picks:,} of the {measured.look_back_picks:,} picks there "
                 "have negative quantities. If the WMS records picks as negative quantities, "
-                "that needs a Data Treatment, which Inventory Lens does not offer yet."
+                "set the negative_quantities Data Treatment to absolute in the Segmentation "
+                "Plan."
             )
         return MET, (
             f"{measured.look_back_picks:,} pick Movements (codes "
@@ -482,7 +483,12 @@ def _classify_abc(
     order lines (order reference and line) of its picks with a positive quantity, a pick
     with no order reference counting as one Hit of its own. Cube moved is its units picked
     times its Cube (length times width times height), and value its units picked times
-    its unit price; an Item with no Cube or no unit price has no amount."""
+    its unit price; an Item with no Cube or no unit price has no amount.
+
+    Every amount is of the Movements as the plan's Data Treatments leave them. A capped
+    outlier counts its capped quantity in units, cube and value, and is still one Hit; an
+    excluded pick counts nowhere. A netted negative pick reduces units, cube and value but
+    is not a Hit, while one taken as its absolute value is a pick like any other."""
     basis = ABC_BASES[parameters["abc.basis"]]
     if parameters["abc.cut_off_rule"] != "cumulative_share":
         raise ValueError("Only ABC by cumulative share is implemented.")
@@ -627,7 +633,10 @@ ABC_BASES = {
             "order_references", "Picks carry an order reference, so that Hits count order "
             "lines.", _order_references,
         ),
-        negative_picks="A pick with a negative quantity is not a Hit.",
+        negative_picks=(
+            "A pick with a negative quantity is not a Hit, unless the negative_quantities "
+            "Data Treatment takes it as its absolute value."
+        ),
     ),
     "cube_moved": AbcBasis(
         description=(

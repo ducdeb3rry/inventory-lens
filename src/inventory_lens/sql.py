@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 
 def quoted(identifier: str) -> str:
     """`identifier` as a DuckDB identifier, whatever characters the header holds."""
@@ -23,3 +25,8 @@ def items(view: str, client: str, item_code: str) -> str:
 def literal(text: str) -> str:
     """`text` as a DuckDB string literal."""
     return "'" + text.replace("'", "''") + "'"
+
+
+def number(value: Decimal) -> str:
+    """`value` as an exact DuckDB decimal literal."""
+    return f"CAST('{format(value, 'f')}' AS DECIMAL(38, 6))"
