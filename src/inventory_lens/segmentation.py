@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
@@ -61,22 +60,21 @@ def ved_classes(confirmed: ConfirmedMapping, recorded: Criticality) -> VedClasse
 
 def _measure(
     con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping, demand: list[str],
-    weeks: int | None, classes: VedClasses,
+    weeks: int, classes: VedClasses,
 ) -> Measurements:
-    """What the data measures with `demand` over a Look-back Window of `weeks`, with each
-    Item's VED class. A method measured over no Look-back Window (weeks None) is measured
-    over one week: nothing it checks depends on it."""
-    return replace(measure(con, confirmed, demand, weeks or 1), ved_classes=classes)
+    """What the data measures with `demand` over a Look-back Window of `weeks` (0 for a
+    method with none), with each Item's VED class."""
+    return replace(measure(con, confirmed, demand, weeks), ved_classes=classes)
 
 
 def _measured_by_method(
-    confirmed: ConfirmedMapping, settings: dict[str, tuple[list[str], int | None]],
+    confirmed: ConfirmedMapping, settings: dict[str, tuple[list[str], int]],
     recorded: Criticality, plan_wide: dict[str, Any] | None = None,
 ) -> dict[str, Measurements]:
     """What the data measures for each method, given its demand Movement Types and
     Look-back Window in weeks; measured once for methods that share them. Under a plan,
     `plan_wide` gives its Data Treatments, applied first."""
-    measured: dict[tuple[tuple[str, ...], int | None], Measurements] = {}
+    measured: dict[tuple[tuple[str, ...], int], Measurements] = {}
     with duckdb.connect() as con:
         canonical.load(con, confirmed)
         if plan_wide is not None:
@@ -89,30 +87,27 @@ def _measured_by_method(
     return {name: measured[(tuple(demand), weeks)] for name, (demand, weeks) in settings.items()}
 
 
-def _look_back(method: Method, values: Callable[[str], Any]) -> int | None:
-    """The method's Look-back Window in weeks, as `values` (the Defaults' or a plan's
-    parameters) give it, or None for a method measured over none."""
-    if method.look_back is None:
-        return None
-    return int(values(method.look_back))
-
-
 def check_feasibility(
     confirmed: ConfirmedMapping, defaults: Defaults, recorded: Criticality
 ) -> dict[str, Any]:
-    """Each method's Feasibility Verdict, with demand and its Look-back Window as the
-    Defaults set them, and the Criticality Rules and VED classes `recorded` in the
-    Interview."""
+    """Each method's Feasibility Verdict, with demand, its Look-back Window and its other
+    parameters (such as the ABC Basis) as the Defaults set them, and the Criticality Rules
+    and VED classes `recorded` in the Interview."""
     demand = list(defaults.value("demand.movement_types"))
-    measured = _measured_by_method(confirmed, {
-        name: (demand, _look_back(method, defaults.value))
+    parameters = {
+        name: {**{key: defaults.value(key) for key in method.parameters},
+               "demand.movement_types": demand}
         for name, method in REGISTRY.items()
+    }
+    configured = {name: REGISTRY[name].configured(values) for name, values in parameters.items()}
+    measured = _measured_by_method(confirmed, {
+        name: _settings(method, parameters[name]) for name, method in configured.items()
     }, recorded)
     return {
         "defaults_version": defaults.version,
         "verdicts": [
             feasibility.verdict(method, measured[name], defaults)
-            for name, method in REGISTRY.items()
+            for name, method in configured.items()
         ],
     }
 
@@ -125,8 +120,10 @@ class RunResult:
     overrides: dict[str, str]  # method -> the Analyst's reason, for each override applied
 
 
-def _settings(method: Method, parameters: dict[str, Any]) -> tuple[list[str], int | None]:
-    return list(parameters["demand.movement_types"]), _look_back(method, parameters.__getitem__)
+def _settings(method: Method, parameters: dict[str, Any]) -> tuple[list[str], int]:
+    """Demand, and the weeks of the method's Look-back Window (0 for a method with none)."""
+    weeks = int(parameters[method.look_back]) if method.look_back else 0
+    return list(parameters["demand.movement_types"]), weeks
 
 
 def _plan_wide(plan: dict[str, Any]) -> dict[str, Any]:
@@ -139,15 +136,16 @@ def plan_verdicts(
     confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults,
     recorded: Criticality,
 ) -> dict[str, dict[str, Any]]:
-    """Each method's Feasibility Verdict with the demand and Look-back Window `plan` gives
-    it, rather than the Defaults'."""
+    """Each method's Feasibility Verdict with the demand, Look-back Window and other
+    parameters (such as the ABC Basis) `plan` gives it, rather than the Defaults'."""
+    parameters = {name: plans.parameters(plan, name) for name in REGISTRY}
+    configured = {name: REGISTRY[name].configured(values) for name, values in parameters.items()}
     measured = _measured_by_method(confirmed, {
-        name: _settings(method, plans.parameters(plan, name))
-        for name, method in REGISTRY.items()
+        name: _settings(method, parameters[name]) for name, method in configured.items()
     }, recorded, _plan_wide(plan))
     return {
         name: feasibility.verdict(method, measured[name], defaults)
-        for name, method in REGISTRY.items()
+        for name, method in configured.items()
     }
 
 
@@ -169,6 +167,7 @@ def run(
         )
     level = plan["choices"]["segmentation_level"]["value"]
     classed: dict[str, Classed] = {}
+    methods: dict[str, Method] = {}
     summary: dict[str, Any] = {}
     overrides: dict[str, str] = {}
     plan_wide = _plan_wide(plan)
@@ -180,8 +179,8 @@ def run(
         lifecycle = treatments.lifecycle(con)
         classes = _ved_classes(con, confirmed, recorded)
         for name in included:
-            method = REGISTRY[name]
             parameters = plans.parameters(plan, name)
+            method = methods[name] = REGISTRY[name].configured(parameters)
             demand, weeks = _settings(method, parameters)
             # The Method Requirements and the Look-back Window are measured on every Item;
             # the Items the plan keeps out of the method are then left out of what it
@@ -207,10 +206,10 @@ def run(
                 "verdict": verdict["verdict"],
                 **({"override": override} if override is not None else {}),
                 "segmentation_level": level,
-                **({} if weeks is None else {"look_back_window": {
+                **({"look_back_window": {
                     "start": start.isoformat() if start else None,
                     "end": measured.latest.isoformat() if measured.latest else None,
-                }}),
+                }} if method.look_back else {}),
                 **classed[name].summary,
                 # The Items its Lifecycle Classes kept out of the method, by class.
                 "kept_out": {
@@ -225,7 +224,7 @@ def run(
     joint = {name: _joint_classes(name, classed) for name in combined}
     for name in combined:
         summary[name] = _grid(name, joint[name])
-    header, rows = _table(included, classed, combined, joint, lifecycle)
+    header, rows = _table(included, methods, classed, combined, joint, lifecycle)
     return RunResult(header, rows, summary, overrides)
 
 
@@ -267,17 +266,17 @@ def _grid(name: str, joint: dict[Item, str]) -> dict[str, Any]:
 
 
 def _table(
-    included: list[str], classed: dict[str, Classed], combined: list[str],
-    joint: dict[str, dict[Item, str]], lifecycle: dict[Item, str],
+    included: list[str], methods: dict[str, Method], classed: dict[str, Classed],
+    combined: list[str], joint: dict[str, dict[Item, str]], lifecycle: dict[Item, str],
 ) -> tuple[list[str], list[list[Any]]]:
     """The classes file: one row per Item, with its Lifecycle Class, each method's columns
-    and class, then each joint class. Items come in the order of the first method run,
-    then those it did not class, in each later method's order, then the Items with a
-    Lifecycle Class that no method classed, by Client and item code. A method that an
-    Item was kept out of leaves its cells empty."""
+    (as the plan configures it) and class, then each joint class. Items come in the order
+    of the first method run, then those it did not class, in each later method's order,
+    then the Items with a Lifecycle Class that no method classed, by Client and item code.
+    A method that an Item was kept out of leaves its cells empty."""
     header = ["client", "item_code", "lifecycle_class"]
     for name in included:
-        header += [*REGISTRY[name].columns, REGISTRY[name].class_column]
+        header += [*methods[name].columns, methods[name].class_column]
     header += [combined_column(name) for name in combined]
     cells: dict[str, dict[Item, list[Any]]] = {
         name: {
@@ -293,7 +292,7 @@ def _table(
     for key in order:
         row = [*key, lifecycle.get(key)]
         for name in included:
-            row += cells[name].get(key, [None] * (len(REGISTRY[name].columns) + 1))
+            row += cells[name].get(key, [None] * (len(methods[name].columns) + 1))
         row += [joint[name].get(key) for name in combined]
         rows.append(row)
     return header, rows

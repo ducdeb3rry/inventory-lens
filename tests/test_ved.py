@@ -507,7 +507,7 @@ async def test_the_drafted_plan_includes_ved_once_every_item_has_a_confirmed_cla
 
     plan = await engine.call("draft_segmentation_plan", workspace=workspace)
 
-    assert list(plan["methods"]) == ["ABC", "XYZ", "VED", "FSN"]
+    assert list(plan["methods"]) == ["ABC", "XYZ", "VED", "FSN", "HML"]
     ved = plan["methods"]["VED"]
     assert ved["included"] is True
     assert ved["verdict"] == "feasible"
@@ -556,6 +556,69 @@ async def test_abc_ved_works_as_a_combined_segmentation(engine: Engine, tmp_path
         "B": {"V": 0, "E": 1, "D": 1},
         "C": {"V": 1, "E": 1, "D": 2},
     }
+
+
+# ABC by Hits: every pick is an order line of its own, so INSULIN-PEN, SYRINGE-5ML, BLEACH-5L,
+# GLOVES-M and KETTLE have 52 Hits each, OXYGEN-2L 13, CANDLE 1 and VASE none: 274 in all.
+# Ties are ranked by Client and item code: BLEACH-5L, KETTLE, GLOVES-M and INSULIN-PEN make
+# 75.9% (A); SYRINGE-5ML takes the total past 80% while A has Items (B); OXYGEN-2L takes it
+# past 95% while B has an Item (C), with every Item after it.
+HITS_ABC = {"BLEACH-5L": "A", "KETTLE": "A", "GLOVES-M": "A", "INSULIN-PEN": "A",
+            "SYRINGE-5ML": "B", "OXYGEN-2L": "C", "CANDLE": "C", "VASE": "C"}
+
+
+async def test_abc_ved_follows_the_plans_abc_basis(engine: Engine, tmp_path: Path) -> None:
+    workspace = await _classified(engine, tmp_path)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    await engine.call(
+        "update_segmentation_plan", workspace=workspace, changes={
+            "methods": {"ABC": {"parameters": {"abc.basis": {
+                "value": "hits", "reasoning": "Labour follows order lines, not units.",
+            }}}},
+            "choices": {"combined_segmentations": {
+                "value": ["ABC-VED"], "reasoning": "Vital Items go in the golden zone.",
+            }},
+        },
+    )
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+
+    run = await engine.call("run_segmentation", workspace=workspace)
+
+    with (Path(workspace) / "runs" / run["run"] / "classes.csv").open(newline="") as stream:
+        rows = {row["item_code"]: row for row in csv.DictReader(stream)}
+    assert {item: row["abc_class"] for item, row in rows.items()} == HITS_ABC
+    assert {item: row["abc_ved_class"] for item, row in rows.items()} == {
+        item: HITS_ABC[item] + HAND_VED[item] for item in HITS_ABC
+    }
+    assert run["class_summary"]["ABC"]["basis"] == "hits"
+    assert {
+        row: {column: cell["items"] for column, cell in cells.items()}
+        for row, cells in run["class_summary"]["ABC-VED"]["grid"].items()
+    } == {
+        "A": {"V": 1, "E": 2, "D": 1},
+        "B": {"V": 1, "E": 0, "D": 0},
+        "C": {"V": 1, "E": 0, "D": 2},
+    }
+
+
+async def test_the_discovery_report_gives_the_feasibility_verdict_of_ved_with_every_method(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _classified(engine, tmp_path)
+
+    report = await engine.call("render_discovery_report", workspace=workspace)
+
+    sections = {s["section"]: s["markdown"] for s in report["sections"]}
+    headings = [line for line in sections["feasibility"].splitlines() if line.startswith("### ")]
+    # The organization's Item Master has no unit price, so HML is Infeasible.
+    assert headings == [
+        "### ABC: Feasible", "### XYZ: Feasible", "### VED: Feasible", "### FSN: Feasible",
+        "### HML: Infeasible",
+    ]
+    assert "Every one of the 8 Items has a VED class the Analyst confirmed" in sections[
+        "feasibility"
+    ]
+    assert "**VED**" in sections["recommended_methods"]
 
 
 async def test_a_run_is_refused_once_an_item_loses_its_confirmed_class(
