@@ -591,3 +591,48 @@ async def test_a_run_is_refused_once_an_item_loses_its_confirmed_class(
     assert "VED is Infeasible" in error
     assert "5 of 8 Items have a VED class the Analyst confirmed" in error
     assert not (Path(workspace) / "runs").exists()
+
+
+async def test_an_item_kept_out_of_abc_keeps_its_ved_class_but_has_no_abc_ved_class(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # The Movements run 2025-01-01 to 2025-12-31. NEW-B's first Movement is 2025-12-01, 30
+    # days before the latest, under the 91 days of the New Cut-off: it is New, and kept
+    # out of ABC, XYZ and FSN, but not out of VED. Rule 1 makes both of ACME's Items Vital.
+    workspace = await _hand_made(
+        engine, tmp_path,
+        "2025-01-01,ACME,OLD-A,RCV,50\n2025-06-01,ACME,OLD-A,PICK,5\n"
+        "2025-12-01,ACME,NEW-B,RCV,20\n2025-12-20,ACME,NEW-B,PICK,4\n"
+        "2025-12-31,ACME,OLD-A,PICK,5\n",
+    )
+    await engine.call(
+        "record_criticality_rules", workspace=workspace, answer=ANSWER,
+        rules=[{**MEDICAL_IS_VITAL, "condition": {"client": "ACME"}}],
+    )
+    plan = await engine.call("draft_segmentation_plan", workspace=workspace)
+    await engine.call(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"choices": {"combined_segmentations": {
+            "value": ["ABC-VED"], "reasoning": "Vital Items go in the golden zone.",
+        }}},
+    )
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+
+    run = await engine.call("run_segmentation", workspace=workspace)
+
+    assert "VED" not in plan["lifecycle_classes"]["lifecycle.kept_out_of"]["value"]
+    with (Path(workspace) / "runs" / run["run"] / "classes.csv").open(newline="") as stream:
+        rows = {row["item_code"]: row for row in csv.DictReader(stream)}
+    new = rows["NEW-B"]
+    assert (new["lifecycle_class"], new["abc_class"]) == ("New", "")
+    assert (new["ved_class"], new["ved_source"], new["ved_rule"]) == ("V", "rule", "1")
+    assert new["abc_ved_class"] == ""
+    assert (rows["OLD-A"]["abc_ved_class"], rows["OLD-A"]["lifecycle_class"]) == ("AV", "")
+    summary = run["class_summary"]
+    assert summary["ABC"]["kept_out"] == {"New": 1, "Obsolete": 0}
+    assert summary["VED"]["kept_out"] == {"New": 0, "Obsolete": 0}
+    assert [(c["class"], c["items"]) for c in summary["VED"]["classes"]] == [
+        ("V", 2), ("E", 0), ("D", 0),
+    ]
+    assert summary["ABC-VED"]["items"] == 1
+    assert summary["ABC-VED"]["grid"]["A"]["V"]["items"] == 1

@@ -10,7 +10,7 @@
 # version is recorded as "<base version>+<name>.<overlay version>".
 #
 # The v1 values target the 3PL warehouse operator (ADR-0003).
-version: 1.2.0
+version: 1.2.1
 values:
   segmentation_level:
     applies_to: Segmentation Plan
@@ -233,4 +233,6 @@ values:
       New and Obsolete Items are kept out of the Segmentation Methods that class Items by
       their Movements, which would misclassify them: a New Item has too little history to
       be ranked fairly, and an Obsolete Item's old picks would still rank it. They are
-      listed with their Lifecycle Class instead.
+      listed with their Lifecycle Class instead. VED is not among them: an Item's VED class
+      comes from the Analyst's Criticality Rules and Confirmation, not from its Movements,
+      so a New or Obsolete Item is as critical to its Client as any other.
