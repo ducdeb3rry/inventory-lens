@@ -310,10 +310,67 @@ def _shared_item_codes(directory: Path, rng: random.Random) -> SyntheticOrganiza
     )
 
 
+# --- small, with classes worked out by hand ----------------------------------------------
+
+# One Client, ACME, and 7 Items. Every pick falls on the last day of a week counted back
+# from the latest Movement, 2025-12-30: week w (w = 0 for the latest) ends on 2025-12-30
+# minus 7w days. A receipt of each Item on 2025-01-01 makes the history 364 days, exactly
+# the 52-week Look-back Window, so XYZ sees 52 whole weeks and FSN the latest 26.
+HAND_LAST_DAY = date(2025, 12, 30)
+HAND_FIRST_DAY = HAND_LAST_DAY - timedelta(days=363)
+# Units picked in week w, for each Item.
+HAND_WEEKLY_PICKS: dict[str, Callable[[int], int]] = {
+    "STEADY": lambda w: 30,  # every week
+    "LUMPY": lambda w: 300 if w % 13 == 0 else 0,  # weeks 0, 13, 26 and 39
+    "FORTNIGHTLY": lambda w: 20 if w % 2 == 0 else 0,  # every other week
+    "ALTERNATING": lambda w: 9 if w % 2 == 0 else 3,  # 9, 3, 9, 3, ...
+    "DORMANT": lambda w: 50 if w in (30, 40) else 0,  # nothing in the last 26 weeks
+    "ONE-OFF": lambda w: 10 if w == 3 else 0,
+    "NEVER": lambda w: 0,  # in the Item Master, never picked
+}
+
+
+def _small_hand_checked(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    # The seed only draws descriptions, order references and receipt quantities, none of
+    # which change any class.
+    item_rows = [
+        ["ACME", code, f"{rng.choice(_ADJECTIVES)} {rng.choice(_NOUNS)}", rng.choice(_CATEGORIES)]
+        for code in HAND_WEEKLY_PICKS
+    ]
+    first_order = rng.randrange(100_000)
+    rows: list[list[object]] = []
+    for code in HAND_WEEKLY_PICKS:
+        rows.append([HAND_FIRST_DAY.isoformat(), "ACME", code, "RCV", rng.randint(1, 50) * 12, ""])
+    for week in range(52):
+        day = HAND_LAST_DAY - timedelta(days=7 * week)
+        for code, picks in HAND_WEEKLY_PICKS.items():
+            if picks(week):
+                rows.append([day.isoformat(), "ACME", code, "PICK", picks(week), ""])
+    rows.sort(key=lambda row: (str(row[0]), str(row[2])))
+    for number, row in enumerate(rows, start=first_order):
+        row[5] = f"SO-{number:06d}"
+
+    item_master = directory / "item_master.csv"
+    _write(item_master, ["client", "item_code", "description", "category"], item_rows)
+    movements = directory / "movements.csv"
+    _write(movements, ["movement_date", "client", "item_code", "movement_type", "quantity",
+                       "order_ref"], rows)
+    return SyntheticOrganization(
+        name="small-hand-checked",
+        description=(
+            "One Client with 7 Items whose weekly picks over the 52 weeks to 2025-12-30 are "
+            "chosen so that their ABC, XYZ, FSN and ABC-XYZ classes can be worked out by "
+            "hand: steady, lumpy, fortnightly, alternating, dormant, one-off and never picked."
+        ),
+        data_sources={"item_master": item_master, "movements": movements},
+    )
+
+
 ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]] = {
     "clean-baseline-3pl": _clean_baseline_3pl,
     "short-history": _short_history,
     "above-supported-scale": _above_supported_scale,
     "vietnamese-headers": _vietnamese_headers,
     "shared-item-codes": _shared_item_codes,
+    "small-hand-checked": _small_hand_checked,
 }

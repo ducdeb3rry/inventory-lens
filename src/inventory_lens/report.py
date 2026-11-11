@@ -133,6 +133,7 @@ class Discovery:
     discrepancies: list[Discrepancy]
     verdicts: list[dict[str, Any]]  # one Feasibility Verdict per registered method
     recommendations: dict[str, dict[str, Any]]  # method -> its entry in a drafted plan
+    combined_segmentations: dict[str, Any]  # the drafted plan's choice of them
 
 
 def discovery(workspace: Workspace, confirmed: ConfirmedMapping) -> Discovery:
@@ -154,6 +155,7 @@ def discovery(workspace: Workspace, confirmed: ConfirmedMapping) -> Discovery:
         discrepancies=discrepancies(workspace.interview()),
         verdicts=list(feasibility["verdicts"]),
         recommendations=dict(draft["methods"]),
+        combined_segmentations=dict(draft["choices"][plans.COMBINED]),
     )
 
 
@@ -360,6 +362,11 @@ def _recommended_methods(discovered: Discovery) -> str:
         lines.append("No Segmentation Method is recommended: every one is Infeasible.")
     if left_out:
         lines += ["", "Not recommended:", "", *(_method(name, entry) for name, entry in left_out)]
+    combined = discovered.combined_segmentations
+    names = ", ".join(f"**{name}**" for name in combined["value"]) or "none"
+    lines += [
+        "", f"Combined Segmentations recommended: {names}. {_text(combined['reasoning'])}",
+    ]
     return "\n".join(lines)
 
 

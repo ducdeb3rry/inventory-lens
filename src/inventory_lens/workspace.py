@@ -278,6 +278,20 @@ class Workspace:
     def run_folder(self, run_id: str) -> Path:
         return self.root / "runs" / run_id
 
+    def runs(self) -> list[dict[str, Any]]:
+        """Every Segmentation Run kept under runs/, oldest first: its record from run.yaml
+        with the frozen copy of the plan it used as `plan`. A folder without run.yaml,
+        which is written last, holds no complete run and is left out."""
+        runs = self.root / "runs"
+        if not runs.is_dir():
+            return []
+        kept = []
+        for folder in sorted(runs.iterdir()):
+            if folder.name.isdigit() and (folder / "run.yaml").is_file():
+                record = self._read_yaml(folder / "run.yaml")
+                kept.append({**record, "plan": self._read_yaml(folder / "plan.yaml")})
+        return kept
+
     def data_landscape(self) -> dict[str, Any]:
         return self._read_yaml(self._landscape_file) if self._landscape_file.exists() else {}
 

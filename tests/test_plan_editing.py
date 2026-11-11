@@ -102,16 +102,18 @@ async def test_cut_offs_that_do_not_add_up_are_rejected_and_the_plan_is_unchange
 
 
 REASON = "Asked by the Analyst."
+METHODS = ("ABC", "XYZ", "FSN")
 
 
 @pytest.mark.parametrize(("changes", "problem"), [
     ({"methods": {"ABC": {"parameters": {"abc.cutoffs": {"value": 1, "reasoning": REASON}}}}},
      "ABC has no parameter 'abc.cutoffs'. Its parameters: abc.basis, abc.cut_off_rule, "
      "abc.cut_offs, abc.boundary_item, abc.look_back_weeks."),
-    ({"methods": {"XYZ": {"parameters": {}}}},
-     "There is no Segmentation Method 'XYZ' in the plan. Methods: ABC."),
+    ({"methods": {"VED": {"parameters": {}}}},
+     "There is no Segmentation Method 'VED' in the plan. Methods: ABC, XYZ, FSN."),
     ({"choices": {"demand": {"value": ["pick"], "reasoning": REASON}}},
-     "There is no plan choice 'demand'. Choices: segmentation_level, demand.movement_types."),
+     "There is no plan choice 'demand'. Choices: segmentation_level, demand.movement_types, "
+     "combined_segmentations."),
     ({"methods": {"ABC": {"parameters": {"abc.basis": {"value": "hits", "reasoning": REASON}}}}},
      "ABC parameter abc.basis: 'hits' is not supported. Supported: units_picked."),
     ({"methods": {"ABC": {"parameters": {"abc.look_back_weeks": {"value": 0, "reasoning": REASON}}}}},
@@ -223,7 +225,7 @@ async def test_a_change_that_makes_an_included_method_infeasible_needs_an_overri
     engine: Engine, tmp_path: Path
 ) -> None:
     # HAND_MOVEMENTS map no movement code to return, so with returns as the only demand
-    # ABC has nothing to rank.
+    # ABC has nothing to rank, and XYZ and FSN no demand to measure.
     workspace = await _drafted(engine, tmp_path)
     returns = {"demand.movement_types": {"value": ["return"], "reasoning": REASON}}
 
@@ -232,7 +234,8 @@ async def test_a_change_that_makes_an_included_method_infeasible_needs_an_overri
     )
     plan = await engine.call(
         "update_segmentation_plan", workspace=workspace,
-        changes={"choices": returns, "methods": {"ABC": {"override": OVERRIDE}}},
+        changes={"choices": returns,
+                 "methods": {name: {"override": OVERRIDE} for name in METHODS}},
     )
 
     assert "ABC is Infeasible with this plan" in refused
@@ -269,14 +272,23 @@ async def test_a_longer_look_back_window_lets_the_analyst_include_a_method_left_
     assert _classes(run) == [("A1", "A")]
 
 
+def _left_out(*methods: str) -> dict[str, Any]:
+    """Changes leaving `methods` out for the Analyst's reason, "Slotting is fixed.", with
+    the Combined Segmentations, which would need them, taken out too."""
+    return {
+        "methods": {name: {"included": False, "reasoning": "Slotting is fixed."}
+                    for name in methods},
+        "choices": {"combined_segmentations": {"value": [], "reasoning": REASON}},
+    }
+
+
 async def test_leaving_a_method_out_records_the_analysts_reason(
     engine: Engine, tmp_path: Path
 ) -> None:
     workspace = await _drafted(engine, tmp_path)
 
     plan = await engine.call(
-        "update_segmentation_plan", workspace=workspace,
-        changes={"methods": {"ABC": {"included": False, "reasoning": "Slotting is fixed."}}},
+        "update_segmentation_plan", workspace=workspace, changes=_left_out(*METHODS),
     )
     await engine.call("confirm_segmentation_plan", workspace=workspace)
     error = await engine.call_error("run_segmentation", workspace=workspace)
@@ -361,8 +373,8 @@ ABC_PARAMETERS = ["methods", "ABC", "parameters"]
      "demand.movement_types: needs at least one Movement Type"),
     (_set(["methods", "ABC", "included"], "yes"),
      "ABC `included` must be true or false"),
-    (_set(["methods", "XYZ"], {}),
-     "There is no Segmentation Method 'XYZ'"),
+    (_set(["methods", "VED"], {}),
+     "There is no Segmentation Method 'VED'"),
     (_set(["status"], "approved"),
      "`status` must be draft or confirmed"),
     (_delete(["choices"]),
@@ -396,7 +408,8 @@ async def test_a_plan_edited_by_hand_is_refused_before_a_run_naming_the_problem(
 
 def _infeasible_reason(workspace: str) -> str:
     """Why ABC was Infeasible when the plan was drafted, as feasibility.yaml records it."""
-    (abc,) = _yaml(Path(workspace) / "feasibility.yaml")["verdicts"]
+    verdicts = _yaml(Path(workspace) / "feasibility.yaml")["verdicts"]
+    (abc,) = [verdict for verdict in verdicts if verdict["method"] == "ABC"]
     return str(abc["reason"])
 
 
@@ -545,6 +558,10 @@ async def test_an_override_with_fields_it_does_not_take_is_refused_naming_them(
     assert "ABC `override` has 5, which an override does not take" in error
 
 
+# A plan whose Data Sources are unchanged since it was drafted is not a Stale Plan.
+CURRENT = {"stale": False, "changed_data_sources": []}
+
+
 async def _plan_on_reopen(workspace: str) -> Any:
     """What open_workspace reports about the Segmentation Plan in a later session."""
     async with new_session() as later:
@@ -578,7 +595,10 @@ async def test_open_workspace_reports_a_confirmed_plan_edited_by_hand_since(
     await engine.call("confirm_segmentation_plan", workspace=workspace)
     confirmed_again = await _plan_on_reopen(workspace)
 
-    holds = {"status": "confirmed", "edited_since_confirmation": False, "confirmation_recorded": True}
+    holds = {
+        "status": "confirmed", "edited_since_confirmation": False, "confirmation_recorded": True,
+        **CURRENT,
+    }
     assert untouched == holds
     assert after_comment == holds
     assert edited == {**holds, "edited_since_confirmation": True}
@@ -597,7 +617,7 @@ async def test_open_workspace_reports_a_draft_as_not_edited_since_confirmation(
 
     reopened = await _plan_on_reopen(workspace)
 
-    assert reopened == {"status": "draft", "edited_since_confirmation": False}
+    assert reopened == {"status": "draft", "edited_since_confirmation": False, **CURRENT}
 
 
 @pytest.mark.parametrize(("text", "problem"), [
@@ -647,7 +667,7 @@ async def test_open_workspace_reports_a_plan_marked_confirmed_with_no_confirmati
 
     assert reopened == {
         "status": "confirmed", "edited_since_confirmation": False,
-        "confirmation_recorded": False,
+        "confirmation_recorded": False, **CURRENT,
     }
     assert "no Confirmation of it is recorded" in error
     assert not (Path(workspace) / "runs").exists()
@@ -657,11 +677,11 @@ async def test_the_analysts_reason_for_leaving_a_method_out_survives_a_change_of
     engine: Engine, tmp_path: Path
 ) -> None:
     # HAND_MOVEMENTS map no movement code to return: with returns as the only demand, ABC
-    # is Infeasible; with picks it is Feasible again.
+    # is Infeasible; with picks it is Feasible again. XYZ and FSN, which go the same way,
+    # are left out too.
     workspace = await _drafted(engine, tmp_path)
     left_out = await engine.call(
-        "update_segmentation_plan", workspace=workspace,
-        changes={"methods": {"ABC": {"included": False, "reasoning": "Slotting is fixed."}}},
+        "update_segmentation_plan", workspace=workspace, changes=_left_out(*METHODS),
     )
 
     def demand(types: list[str]) -> dict[str, Any]:
@@ -708,8 +728,7 @@ async def test_a_method_inventory_lens_left_out_explains_its_new_verdict(
 async def test_including_a_method_clears_who_left_it_out(engine: Engine, tmp_path: Path) -> None:
     workspace = await _drafted(engine, tmp_path)
     await engine.call(
-        "update_segmentation_plan", workspace=workspace,
-        changes={"methods": {"ABC": {"included": False, "reasoning": "Slotting is fixed."}}},
+        "update_segmentation_plan", workspace=workspace, changes=_left_out("ABC"),
     )
 
     plan = await engine.call(
@@ -734,7 +753,10 @@ async def test_a_reason_for_leaving_a_method_out_written_by_hand_is_the_analysts
 ) -> None:
     workspace = await _drafted(engine, tmp_path)
     plan = _yaml(_plan_file(workspace))
-    plan["methods"]["ABC"].update(included=False, reasoning="Slotting is fixed.")
+    # XYZ and FSN, Infeasible with returns as demand like ABC, and ABC-XYZ go too.
+    for name in METHODS:
+        plan["methods"][name].update(included=False, reasoning="Slotting is fixed.")
+    plan["choices"]["combined_segmentations"]["value"] = []
     _write_plan(workspace, plan)
 
     updated = await engine.call(

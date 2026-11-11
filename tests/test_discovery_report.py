@@ -170,6 +170,10 @@ async def test_every_methods_feasibility_verdict_and_recommendation_is_listed(
     for name, entry in plan["methods"].items():
         assert f"**{name}**" in report["recommended_methods"]
         assert entry["reasoning"] in report["recommended_methods"]
+    combined = plan["choices"]["combined_segmentations"]
+    for name in combined["value"]:
+        assert f"**{name}**" in report["recommended_methods"]
+    assert combined["reasoning"] in report["recommended_methods"]
 
 
 async def test_the_llm_narrative_is_stored_separately_and_rendered_only_in_labelled_sections(
