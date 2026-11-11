@@ -76,3 +76,12 @@ def test_the_resume_step_shows_the_analyst_a_confirmed_plan_edited_since() -> No
     assert "show the Analyst that the confirmed plan was edited" in skill
     assert "`segmentation_plan.confirmation_recorded`" in skill
     assert "`invalid`" in skill and "`unreadable`" in skill
+
+
+def test_the_instructions_offer_profiling_again_for_a_stale_plan_and_list_past_runs() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    assert "Stale Plan" in skill
+    assert "offer them a fresh round of Profiling" in skill
+    assert "`segmentation_plan.stale`" in skill
+    assert "`list_segmentation_runs`" in skill

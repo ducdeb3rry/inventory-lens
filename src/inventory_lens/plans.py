@@ -402,6 +402,29 @@ def parameters(plan: dict[str, Any], name: str) -> dict[str, Any]:
     return values
 
 
+def summary(plan: dict[str, Any]) -> dict[str, Any]:
+    """What `plan` applies, without the reasoning and sources behind it: each choice's
+    value, and for each method whether it is included, its Feasibility Verdict, and
+    either its parameter values (with the Analyst's override reason, if any) or who left
+    it out."""
+    methods = {}
+    for name, entry in plan["methods"].items():
+        method: dict[str, Any] = {"included": entry["included"], "verdict": entry["verdict"]}
+        if entry["included"]:
+            method["parameters"] = {
+                key: parameter["value"] for key, parameter in entry["parameters"].items()
+            }
+            if entry.get("override") is not None:
+                method["override"] = entry["override"]["reason"]
+        else:
+            method["left_out_by"] = _left_out_by(name, entry)
+        methods[name] = method
+    return {
+        "choices": {key: choice["value"] for key, choice in plan["choices"].items()},
+        "methods": methods,
+    }
+
+
 def digest(plan: dict[str, Any]) -> str:
     """Identifies what the plan says, whether or not it is confirmed, so that a plan
     edited after its Confirmation can be told apart."""
