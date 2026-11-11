@@ -555,3 +555,43 @@ async def test_data_treatments_apply_before_hits_are_counted(
     run = await _run(engine, workspace)
 
     assert {r["item_code"]: r["hits"] for r in run["rows"]} == hits
+
+
+async def test_abc_by_value_says_a_movement_value_is_not_used_when_no_item_has_a_price(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # The Movements map a value, but the Item Master has no unit price or unit cost: ABC by
+    # value, worked out from units picked times unit price, is Infeasible, and the verdict
+    # says the Movement value is mapped but not used, rather than that there is no value.
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    (tmp_path / "moves.csv").write_text(
+        "date,client,sku,type,qty,amount\n"
+        "2025-06-01,ACME,A1,PICK,5,50.00\n"
+        "2025-06-02,ACME,A2,PICK,1,8.00\n"
+    )
+    (tmp_path / "items.csv").write_text("client,sku\nACME,A1\nACME,A2\n")
+    for name in ("moves", "items"):
+        await engine.call(
+            "register_data_source", workspace=workspace, path=str(tmp_path / f"{name}.csv")
+        )
+    await _mapped(engine, workspace, {
+        "item_master": {"data_source": "items", "columns": {"client": "client", "item_code": "sku"}},
+        "movements": {
+            "data_source": "moves",
+            "columns": {"date": "date", "client": "client", "item_code": "sku",
+                        "movement_type": "type", "quantity": "qty", "value": "amount"},
+            "movement_types": {"PICK": "pick"},
+        },
+    })
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+
+    error = await engine.call_error(
+        "update_segmentation_plan", workspace=workspace, changes=_basis("value"),
+    )
+
+    assert "ABC is Infeasible with this plan" in error
+    assert (
+        "The Movements map a value, but ABC by value is worked out from units picked times "
+        "unit price, so it needs a unit price or unit cost in the Item Master; the "
+        "Movements' value is not used."
+    ) in error

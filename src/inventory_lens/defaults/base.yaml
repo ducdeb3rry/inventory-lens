@@ -48,8 +48,9 @@ values:
       operator's goals (slotting, cycle counting, labour) follow pick activity, not value.
       The Analyst may choose Hits (order lines picked, which drive picking labour), cube
       moved (units picked times Cube) or value (units picked times unit price) instead;
-      each is feasible only when the data holds order references, dimensions or unit
-      prices.
+      each is feasible only when the data holds order references, or the Items' dimensions
+      or unit prices (or unit costs) in the Item Master. A value mapped on Movements is
+      not used for ABC by value.
   abc.cut_off_rule:
     applies_to: "Segmentation Method: ABC"
     value: cumulative_share

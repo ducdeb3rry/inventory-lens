@@ -427,7 +427,8 @@ def create_server() -> MCPServer:
         parameter `abc.basis` is its ABC Basis: units_picked, hits, cube_moved or value;
         Hits need order references (without them each pick Movement counts as one Hit, a
         caveat), cube moved needs the Items' length, width and height, and value their unit
-        price or unit cost. Each value
+        price or unit cost in the Item Master (a value mapped on Movements is not used).
+        Each value
         needs the Analyst's `reasoning`, in English, and is recorded with source
         "Analyst". A method may also take `included` (true or false; leaving it out needs
         the Analyst's `reasoning`) and `override`: the Analyst's reason, in English, for

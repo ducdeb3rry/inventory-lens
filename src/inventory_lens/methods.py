@@ -450,18 +450,34 @@ def _no_prices(measured: Measurements, purpose: str) -> str | None:
     return None
 
 
+MOVEMENT_VALUE_UNUSED = (
+    "The Movements map a value, but ABC by value is worked out from units picked times "
+    "unit price, so it needs a unit price or unit cost in the Item Master; the Movements' "
+    "value is not used."
+)
+
+
 def _picked_values(measured: Measurements, _: Defaults) -> tuple[str, str]:
-    """Value moved needs a unit price for the Items picked."""
+    """Value moved needs a unit price for the Items picked. A value the Movements map is
+    not used, and the detail says so, so that it never reads as missing value data."""
+    status, detail = _picked_prices(measured)
+    if "value" in measured.mapped_fields.get("movements", ()):
+        detail = f"{detail} {MOVEMENT_VALUE_UNUSED}"
+    if status == UNMET:
+        detail = f"{detail} {SUPPLY_VALUES}"
+    return status, detail
+
+
+def _picked_prices(measured: Measurements) -> tuple[str, str]:
     problem = _no_prices(measured, "to work out the value of what is picked")
     if problem:
-        return UNMET, f"{problem} {SUPPLY_VALUES}"
+        return UNMET, problem
     label = _price_label(measured)
     without, picks = measured.look_back_picks_without_unit_price, measured.look_back_picks
     if picks and without == picks:
         return UNMET, (
             f"None of the {picks:,} pick Movements in the Look-back Window is of an Item with "
-            f"a {label} that can be read, so there is no value to rank Items by. "
-            f"{SUPPLY_VALUES}"
+            f"a {label} that can be read, so there is no value to rank Items by."
         )
     if without:
         return CAVEAT, (
