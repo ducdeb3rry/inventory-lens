@@ -31,6 +31,8 @@ class Measurements:
     units_of_measure: tuple[str, ...] | None  # None when not mapped
     items: int
     clients: int  # distinct Clients in the Movements and the Item Master
+    sites: int  # distinct Sites the Movements name
+    unsited_picks: int  # picks whose Movement names no Site
     largest_data_source_rows: int
     # The data issues Profiling detects, before any Data Treatment, when measured for the
     # Data Landscape (see segmentation.measure_landscape).
@@ -94,7 +96,8 @@ def measure(
         "count(*) FILTER (movement_type IN (SELECT unnest($1::VARCHAR[]))), "
         "count(*) FILTER (movement_type IN (SELECT unnest($1::VARCHAR[])) "
         "AND (date IS NULL OR quantity IS NULL)), "
-        "count(*) FILTER (movement_type IS NULL) "
+        "count(*) FILTER (movement_type IS NULL), count(DISTINCT site), "
+        "count(*) FILTER (movement_type IN (SELECT unnest($1::VARCHAR[])) AND site IS NULL) "
         "FROM movements",
         [demand_types],
     ).fetchall()[0]
@@ -149,5 +152,7 @@ def measure(
         units_of_measure=units,
         items=int(evidence["items"]["count"]),
         clients=int(clients),
+        sites=int(row[6]),
+        unsited_picks=int(row[7]),
         largest_data_source_rows=max(int(part["rows"]) for part in evidence["parts"].values()),
     )

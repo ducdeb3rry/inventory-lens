@@ -447,6 +447,7 @@ def create_server() -> MCPServer:
         updated = plans.update(
             plan, changes, now(),
             check=lambda changed: segmentation.plan_verdicts(confirmed, changed, loaded),
+            level_problem=lambda level: segmentation.level_problem(confirmed, level),
         )
         return opened.record_plan(updated)
 
@@ -458,7 +459,7 @@ def create_server() -> MCPServer:
         drafted."""
         opened = Workspace.existing(workspace)
         plans.validate(opened.plan())
-        _require_current(opened, opened.plan())
+        _require_level(_require_current(opened, opened.plan()), opened.plan())
         _completed_discovery(opened)
         return opened.confirm_plan(plans.digest(opened.plan()))
 
@@ -500,6 +501,7 @@ def create_server() -> MCPServer:
                 "any Segmentation Run."
             )
         confirmed = _require_current(opened, plan)
+        _require_level(confirmed, plan)
         _completed_discovery(opened)
         result = segmentation.run(confirmed, plan, defaults.load())
         run_id = opened.record_run(
@@ -690,6 +692,19 @@ def _require_current(workspace: Workspace, plan: dict[str, Any]) -> ConfirmedMap
             "Draft a new Segmentation Plan from it and confirm that."
         )
     return confirmed
+
+
+def _require_level(confirmed: ConfirmedMapping, plan: dict[str, Any]) -> None:
+    """Refuse a plan, such as one edited by hand, whose Segmentation Level the confirmed
+    data cannot give."""
+    problem = segmentation.level_problem(
+        confirmed, plan["choices"]["segmentation_level"]["value"]
+    )
+    if problem:
+        raise plans.PlanError(
+            f"segmentation_plan.yaml cannot be used: segmentation_level: {problem} Fix the "
+            "file, or draft a new Segmentation Plan with draft_segmentation_plan."
+        )
 
 
 def _profiled(workspace: Workspace, name: str) -> dict[str, Any]:

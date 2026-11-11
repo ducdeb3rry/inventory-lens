@@ -14,6 +14,7 @@ from inventory_lens.canonical_model import MOVEMENT_TYPES
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError
 from inventory_lens.feasibility import FEASIBLE, INFEASIBLE, WITH_CAVEATS
+from inventory_lens.levels import LEVELS
 from inventory_lens.measurements import Measurements
 from inventory_lens.methods import (
     REGISTRY, Accepts, Method, combined_methods, combined_segmentation_problem, one_of, shown,
@@ -193,15 +194,21 @@ VERDICTS = {FEASIBLE: "Feasible", WITH_CAVEATS: "Feasible with Caveats", INFEASI
 # Gives each method's Feasibility Verdict under a plan.
 VerdictCheck = Callable[[dict[str, Any]], dict[str, dict[str, Any]]]
 
+# Gives why a Segmentation Level cannot be applied to the data at all, or None.
+LevelCheck = Callable[[str], str | None]
+
 
 def update(
-    plan: dict[str, Any], changes: dict[str, Any], at: str, check: VerdictCheck
+    plan: dict[str, Any], changes: dict[str, Any], at: str, check: VerdictCheck,
+    level_problem: LevelCheck,
 ) -> dict[str, Any]:
     """`plan` with the Analyst's `changes` applied, back to a draft for them to confirm.
     Every method's Feasibility Verdict is checked again with the changed plan by `check`,
     and an Infeasible method stays in it only with the Analyst's override. Refused,
     naming every problem, if any change names something unknown, gives a value that
-    cannot be used, or includes an Infeasible method without an override."""
+    cannot be used, chooses a Segmentation Level the data cannot give (`level_problem`
+    says why; no override can make up for it), or includes an Infeasible method without
+    an override."""
     updated = copy.deepcopy(plan)
     problems = []
     unknown = set(changes) - {*SECTIONS, "methods"}
@@ -224,6 +231,10 @@ def update(
         _align_demand(updated, changed, at, problems)
     if not problems:
         problems += _cross_problems(updated)
+    if not problems:
+        problem = level_problem(updated["choices"]["segmentation_level"]["value"])
+        if problem:
+            problems.append(f"segmentation_level: {problem}")
     inclusions = {}
     for name, method_changes in _mapping(changes, "methods", problems).items():
         if name not in REGISTRY:
@@ -518,7 +529,7 @@ COMBINED = "combined_segmentations"
 
 # The plan-wide choices, in plan order, with the values each accepts.
 CHOICES: dict[str, Accepts] = {
-    "segmentation_level": one_of("items_warehouse_wide"),
+    "segmentation_level": one_of(*LEVELS),
     "demand.movement_types": _movement_types,
     COMBINED: _combined_segmentations,
 }

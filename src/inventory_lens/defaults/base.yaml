@@ -10,7 +10,7 @@
 # version is recorded as "<base version>+<name>.<overlay version>".
 #
 # The v1 values target the 3PL warehouse operator (ADR-0003).
-version: 1.2.0
+version: 1.2.1
 values:
   segmentation_level:
     applies_to: Segmentation Plan
@@ -18,7 +18,15 @@ values:
     source: convention, no source
     reasoning: >-
       Storage Zones and pick faces are shared by every Client in the warehouse, so Items
-      are classed warehouse-wide unless the Analyst asks for another Segmentation Level.
+      are classed warehouse-wide, all Clients' Items ranked together, unless the Analyst
+      asks for another Segmentation Level; the Class Summary then breaks each class down
+      by Client. The Analyst may instead class Items within each Client, each Client's
+      Items ranked only against each other, as the Client would see them; or Stocking
+      Points, each Item at each site (such as a warehouse or store) ranked against the
+      other Stocking Points of the same site, which needs Movements that name their site.
+      At the Stocking Point level each Stocking Point gets its own Lifecycle Class, from
+      the first Movement and the last pick at its site, so an Item newly stocked at one
+      site is New there only; Data Treatments apply to the Movements as at any level.
   demand.movement_types:
     applies_to: Data Treatment
     value: [pick]

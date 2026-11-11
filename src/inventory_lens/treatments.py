@@ -3,10 +3,11 @@ and the one step that applies them ahead of every Segmentation Method.
 
 The step works on the canonical views that `canonical.load` created. `apply` replaces
 the `movements` view by the Movements as the plan's Data Treatments leave them, and
-assigns each Item its Lifecycle Class; `keep_out` then sets the `movements` and
-`item_master` views a method classes from, leaving out the Items with a Lifecycle Class
-when the plan keeps them out of that method. Methods read those views as before and need
-no change.
+assigns each Item (or each Stocking Point, at that Segmentation Level) its Lifecycle
+Class; `keep_out` then sets the `movements` and `item_master` views a method classes
+from, leaving out the Items with a Lifecycle Class when the plan keeps them out of that
+method, and narrowing them to one scope of the Segmentation Level, such as one Client or
+one Site. Methods read those views as before and need no change.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ from typing import Any
 
 import duckdb
 
-from inventory_lens.data_issues import is_demand, lifecycle_classes, outlier_cap
+from inventory_lens import sql
+from inventory_lens.data_issues import ITEM, is_demand, lifecycle_classes, outlier_cap
 from inventory_lens.methods import REGISTRY, Accepts, one_of, shown
 
 EXCLUDED, COUNTED = "excluded", "counted_as_demand"
@@ -81,10 +83,14 @@ LIFECYCLE_CLASSES: dict[str, Accepts] = {
 }
 
 
-def apply(con: duckdb.DuckDBPyConnection, parameters: dict[str, Any]) -> None:
+def apply(
+    con: duckdb.DuckDBPyConnection, parameters: dict[str, Any], keys: tuple[str, ...] = ITEM
+) -> None:
     """Apply the Data Treatments in `parameters` (a plan's values, see
     `plans.parameters`) to the canonical `movements` on `con`, and assign Lifecycle
-    Classes to the treated Movements' Items in the table `lifecycle_classes`.
+    Classes to the treated Movements' Items in the table `lifecycle_classes`; or, with
+    other `keys` than the Item's (client, item_code, site for Stocking Points), to what
+    they identify, each judged from its own Movements.
 
     Movement Types count as demand as demand.movement_types says, which the Data
     Treatments of returns, internal moves and adjustments agree with. Of the Movements
@@ -123,15 +129,9 @@ def apply(con: duckdb.DuckDBPyConnection, parameters: dict[str, Any]) -> None:
     con.execute(
         "CREATE TEMP TABLE lifecycle_classes AS " + lifecycle_classes(
             "treated_movements", demand, int(parameters["lifecycle.new_days"]),
-            int(parameters["lifecycle.obsolete_days"]),
+            int(parameters["lifecycle.obsolete_days"]), keys,
         )
     )
-
-
-_UNCLASSED = (
-    "NOT EXISTS (SELECT 1 FROM lifecycle_classes AS l "
-    "WHERE l.client = m.client AND l.item_code = m.item_code)"
-)
 
 
 def _has_view(con: duckdb.DuckDBPyConnection, name: str) -> bool:
@@ -142,28 +142,65 @@ def _has_view(con: duckdb.DuckDBPyConnection, name: str) -> bool:
 
 
 def keep_out(
-    con: duckdb.DuckDBPyConnection, parameters: dict[str, Any], method: str | None
+    con: duckdb.DuckDBPyConnection, parameters: dict[str, Any], method: str | None,
+    keys: tuple[str, ...] = ITEM, within: tuple[str, str] | None = None,
 ) -> None:
-    """Set the `movements` and `item_master` views on `con`, after `apply`, for `method`:
-    without the Items that have a Lifecycle Class if the plan keeps them out of it, else
-    (and for no method, None) with every Item. It may be called again for each method."""
+    """Set the `movements` and `item_master` views on `con`, after `apply` with the same
+    `keys`, for `method`: without what has a Lifecycle Class if the plan keeps it out of
+    the method, else (and for no method, None) with everything. It may be called again
+    for each method and scope.
+
+    `within`, a column of the Movements and one of its values, such as ("client", "ACME")
+    or ("site", "SGN"), narrows both views to that scope: the Movements with that value,
+    and the Item Master's Items that are in it (of that Client), or, for a column the Item
+    Master has not (a Site), that have a Movement in it. A key that the Item Master has
+    not must be the `within` column."""
     out = method is not None and method in parameters["lifecycle.kept_out_of"]
-    where = f" WHERE {_UNCLASSED}" if out else ""
+    value = sql.literal(within[1]) if within is not None else ""
+    movement_filters, item_filters = [], []
+    if out:
+        item_side = {
+            key: f"m.{key}" if key in ITEM else value
+            for key in keys if key in ITEM or (within is not None and key == within[0])
+        }
+        if len(item_side) < len(keys):
+            raise ValueError(f"Keeping out by {keys} needs a scope of {set(keys) - set(ITEM)}.")
+        movement_filters.append(_unclassed({key: f"m.{key}" for key in keys}))
+        item_filters.append(_unclassed(item_side))
+    if within is not None:
+        column = within[0]
+        movement_filters.append(f"m.{column} = {value}")
+        item_filters.append(
+            f"m.{column} = {value}" if column in ITEM else
+            "EXISTS (SELECT 1 FROM treated_movements AS t WHERE t.client = m.client "
+            f"AND t.item_code = m.item_code AND t.{column} = {value})"
+        )
     con.execute(
-        f"CREATE OR REPLACE TEMP VIEW movements AS SELECT * FROM treated_movements AS m{where}"
+        "CREATE OR REPLACE TEMP VIEW movements AS SELECT * FROM treated_movements AS m"
+        + _where(movement_filters)
     )
     if _has_view(con, "canonical_item_master"):
         con.execute(
             "CREATE OR REPLACE TEMP VIEW item_master AS "
-            f"SELECT * FROM canonical_item_master AS m{where}"
+            "SELECT * FROM canonical_item_master AS m" + _where(item_filters)
         )
 
 
-def lifecycle(con: duckdb.DuckDBPyConnection) -> dict[tuple[str, str], str]:
-    """Each Item with a Lifecycle Class, after `apply`, with its class."""
+def _unclassed(columns: dict[str, str]) -> str:
+    """A SQL condition: no Lifecycle Class is assigned where each key has the value of its
+    SQL expression in `columns`."""
+    matched = " AND ".join(f"l.{key} = {expression}" for key, expression in columns.items())
+    return f"NOT EXISTS (SELECT 1 FROM lifecycle_classes AS l WHERE {matched})"
+
+
+def _where(filters: list[str]) -> str:
+    return f" WHERE {' AND '.join(filters)}" if filters else ""
+
+
+def lifecycle(con: duckdb.DuckDBPyConnection) -> dict[tuple[str, ...], str]:
+    """Each Item with a Lifecycle Class, after `apply`, with its class: keyed by the
+    `keys` it was applied with, in order."""
     return {
-        (str(client), str(item_code)): str(class_)
-        for client, item_code, class_ in con.execute(
-            "SELECT client, item_code, lifecycle_class FROM lifecycle_classes"
-        ).fetchall()
+        tuple(str(value) for value in row[:-1]): str(row[-1])
+        for row in con.execute("SELECT * FROM lifecycle_classes").fetchall()
     }

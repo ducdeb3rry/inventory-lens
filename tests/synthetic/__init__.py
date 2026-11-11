@@ -468,6 +468,80 @@ def _small_hand_checked(directory: Path, rng: random.Random) -> SyntheticOrganiz
     )
 
 
+# --- several sites and Clients, with classes worked out by hand at every level ------------
+
+# Two Clients and two sites, SGN and HAN, over the same 52 weeks to 2025-12-30 as the
+# small-hand-checked organization: week w (w = 0 for the latest) ends on 2025-12-30 minus
+# 7w days, and every pick falls on that day. Units picked in week w, for each Item at each
+# site; None is a pick whose Movement names no site (nor bin).
+MULTI_SITE_WEEKLY_PICKS: dict[tuple[str, str], dict[str | None, Callable[[int], int]]] = {
+    ("ACME", "A-FAST"): {
+        "SGN": lambda w: 40,  # every week
+        "HAN": lambda w: 10 if w <= 5 else 0,  # stocked at HAN only for the last 6 weeks
+    },
+    ("ACME", "A-MID"): {"SGN": lambda w: 20 if w % 2 == 0 else 0},  # every other week
+    ("ACME", "A-LOOSE"): {None: lambda w: 50 if w == 30 else 0},  # once, at no site
+    ("BOREAL", "B-BIG"): {"HAN": lambda w: 100},
+    ("BOREAL", "B-SPLIT"): {  # 30 every week, from SGN in even weeks and HAN in odd ones
+        "SGN": lambda w: 30 if w % 2 == 0 else 0,
+        "HAN": lambda w: 30 if w % 2 == 1 else 0,
+    },
+    ("BOREAL", "B-MID"): {"HAN": lambda w: 12},
+    ("BOREAL", "B-SMALL"): {"SGN": lambda w: 2},
+    ("BOREAL", "B-NEVER"): {},  # in the Item Master, never moved
+}
+# One receipt, of B-BIG at HAN on the first day, makes the history 364 days: exactly the
+# 52-week Look-back Window.
+MULTI_SITE_RECEIPT = ("BOREAL", "B-BIG", "HAN")
+
+
+def _multi_site(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    # The seed only draws descriptions and bins, none of which change any class.
+    item_rows = [
+        [client, code, f"{rng.choice(_ADJECTIVES)} {rng.choice(_NOUNS)}", rng.choice(_CATEGORIES)]
+        for client, code in MULTI_SITE_WEEKLY_PICKS
+    ]
+
+    def bin_at(site: str | None) -> str:
+        # A bin inside the site, such as "A-03-2": a Location, never the site itself.
+        if site is None:
+            return ""
+        return f"{rng.choice('ABCD')}-{rng.randint(1, 12):02d}-{rng.randint(1, 4)}"
+
+    received = MULTI_SITE_RECEIPT
+    rows: list[list[object]] = [
+        [HAND_FIRST_DAY.isoformat(), *received, bin_at(received[2]), "RCV", 500],
+    ]
+    for week in range(52):
+        day = HAND_LAST_DAY - timedelta(days=7 * week)
+        for (client, code), sites in MULTI_SITE_WEEKLY_PICKS.items():
+            for site, picks in sites.items():
+                if picks(week):
+                    rows.append([
+                        day.isoformat(), client, code, site or "", bin_at(site), "PICK",
+                        picks(week),
+                    ])
+    rows.sort(key=lambda row: (str(row[0]), str(row[1]), str(row[2]), str(row[3])))
+
+    item_master = directory / "item_master.csv"
+    _write(item_master, ["client", "item_code", "description", "category"], item_rows)
+    movements = directory / "movements.csv"
+    _write(movements, ["movement_date", "client", "item_code", "warehouse", "bin_location",
+                       "movement_type", "quantity"], rows)
+    return SyntheticOrganization(
+        name="multi-site",
+        description=(
+            "Two Clients with 8 Items picked at two sites, SGN and HAN, over the 52 weeks to "
+            "2025-12-30, with each Movement's site in a warehouse column and its bin in a "
+            "bin_location column. The picks are chosen so that the classes at every "
+            "Segmentation Level can be worked out by hand: one Item newly stocked at one "
+            "site, one picked from both sites in turn, one picked at no named site, and one "
+            "never moved."
+        ),
+        data_sources={"item_master": item_master, "movements": movements},
+    )
+
+
 ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]] = {
     "clean-baseline-3pl": _clean_baseline_3pl,
     "short-history": _short_history,
@@ -476,4 +550,5 @@ ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]]
     "shared-item-codes": _shared_item_codes,
     "messy-data": _messy_data,
     "small-hand-checked": _small_hand_checked,
+    "multi-site": _multi_site,
 }

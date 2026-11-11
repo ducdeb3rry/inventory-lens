@@ -120,8 +120,9 @@ METHODS = ("ABC", "XYZ", "FSN")
      "ABC parameter abc.look_back_weeks: 0 must be a whole number of weeks, at least 1."),
     ({"methods": {"ABC": {"parameters": {"abc.look_back_weeks": {"value": 26}}}}},
      "ABC parameter abc.look_back_weeks needs the Analyst's reasoning"),
-    ({"choices": {"segmentation_level": {"value": "stocking_points", "reasoning": REASON}}},
-     "segmentation_level: 'stocking_points' is not supported. Supported: items_warehouse_wide."),
+    ({"choices": {"segmentation_level": {"value": "sku_location", "reasoning": REASON}}},
+     "segmentation_level: 'sku_location' is not supported. Supported: items_warehouse_wide, "
+     "items_within_each_client, stocking_points."),
     ({"choices": {"demand.movement_types": {"value": ["pick", "sale"], "reasoning": REASON}}},
      "demand.movement_types: 'sale' is not a Movement Type."),
     ({"choices": {"demand.movement_types": {"value": [], "reasoning": REASON}}},

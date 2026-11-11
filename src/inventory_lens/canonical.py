@@ -1,7 +1,7 @@
 """The Canonical Model as DuckDB views, read through the confirmed Field Mapping.
 
 `load` turns the mapped Data Sources into the views `movements` (client, item_code,
-date, quantity, movement_code, movement_type) and, when an Item Master is mapped,
+date, quantity, movement_code, site, movement_type; site is NULL when not mapped) and, when an Item Master is mapped,
 `item_master` (client, item_code, unit_of_measure). Values that cannot be read as their
 field's type are NULL, so every later computation sees the same, measured data.
 """
@@ -74,7 +74,8 @@ def load(con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping) -> None:
         f"CAST({sql.quoted(columns['item_code'])} AS VARCHAR) AS item_code, "
         f"{_date(source, columns['date'], date_format)} AS date, "
         f"{_quantity(source, columns['quantity'])} AS quantity, "
-        f"CAST({sql.quoted(columns['movement_type'])} AS VARCHAR) AS movement_code "
+        f"CAST({sql.quoted(columns['movement_type'])} AS VARCHAR) AS movement_code, "
+        f"{_text(columns.get('site'))} AS site "
         f"FROM {source.view}) AS m "
         "LEFT JOIN movement_type_codes AS codes ON codes.code = m.movement_code"
     )
@@ -134,6 +135,11 @@ def _date(source: _Read, column: str, date_format: str | None) -> str:
     if date_format:
         return f"CAST(try_strptime({text}, {sql.literal(date_format)}) AS DATE)"
     return f"TRY_CAST({text} AS DATE)"
+
+
+def _text(column: str | None) -> str:
+    """An optional text field, NULL when the Field Mapping does not map it."""
+    return f"CAST({sql.quoted(column)} AS VARCHAR)" if column else "CAST(NULL AS VARCHAR)"
 
 
 def _quantity(source: _Read, column: str) -> str:
