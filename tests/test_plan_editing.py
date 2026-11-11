@@ -127,7 +127,7 @@ METHODS = ("ABC", "XYZ", "FSN")
     ({"choices": {"demand.movement_types": {"value": [], "reasoning": REASON}}},
      "demand.movement_types: needs at least one Movement Type"),
     ({"plan": "replace"},
-     "Changes may only name `choices` and `methods`"),
+     "Changes may only name `choices`, `data_treatments`, `lifecycle_classes` and `methods`"),
 ])
 async def test_changes_naming_unknown_parameters_or_values_are_rejected(
     engine: Engine, tmp_path: Path, changes: dict[str, Any], problem: str
@@ -249,7 +249,8 @@ async def test_a_longer_look_back_window_lets_the_analyst_include_a_method_left_
 ) -> None:
     # The only pick is on 2024-01-01, outside the 52 weeks ending 2025-06-01, but inside
     # 104 weeks (from 2023-06-05). With 518 days of history, less than 104 weeks, ABC is
-    # Feasible with Caveats.
+    # Feasible with Caveats. A1, unpicked for 517 days, would be Obsolete and kept out of
+    # ABC under the Defaults' 365 days, so the Analyst moves that Cut-off to two years too.
     workspace = await _hand_made(
         engine, tmp_path, "2024-01-01,ACME,A1,PICK,5\n2025-06-01,ACME,A1,RCV,5\n"
     )
@@ -259,7 +260,9 @@ async def test_a_longer_look_back_window_lets_the_analyst_include_a_method_left_
         "update_segmentation_plan", workspace=workspace,
         changes={"methods": {"ABC": {"included": True, "parameters": {
             "abc.look_back_weeks": {"value": 104, "reasoning": "Two seasons of picks."},
-        }}}},
+        }}}, "lifecycle_classes": {
+            "lifecycle.obsolete_days": {"value": 730, "reasoning": "Two seasons of picks."},
+        }},
     )
     run = await _run(engine, workspace)
 

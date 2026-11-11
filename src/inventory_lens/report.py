@@ -146,7 +146,10 @@ def discovery(workspace: Workspace, confirmed: ConfirmedMapping) -> Discovery:
         raise ReportError("The Data Landscape is not confirmed, so there is no report yet.")
     loaded = defaults.load()
     feasibility = segmentation.check_feasibility(confirmed, loaded)
-    draft = plans.draft(loaded, feasibility, confirmed.fingerprints, confirmed.digest)
+    draft = plans.draft(
+        loaded, feasibility, confirmed.fingerprints, confirmed.digest,
+        segmentation.measure_landscape(confirmed, loaded),
+    )
     return Discovery(
         defaults_version=str(feasibility["defaults_version"]),
         field_mapping_confirmed_at=str(workspace.data_landscape()["field_mapping"]["confirmed_at"]),

@@ -113,9 +113,11 @@ async def test_the_plan_summary_gives_the_verdict_and_the_analysts_override(
 
 
 async def _make_stale(tmp_path: Path) -> None:
-    """Add a pick to the Movements file behind the hand-made plan."""
+    """Add a pick to the Movements file behind the hand-made plan, for A6, which has moved
+    since 2025-08-01 (a first Movement on 2025-12-31 would make an Item New, and keep it
+    out of ABC)."""
     with (tmp_path / "moves.csv").open("a", encoding="utf-8") as stream:
-        stream.write("2025-12-31,ACME,A7,PICK,40\n")
+        stream.write("2025-12-31,ACME,A6,PICK,40\n")
 
 
 async def test_a_run_on_a_stale_plan_is_refused_with_the_reason_and_profiling_offered(
