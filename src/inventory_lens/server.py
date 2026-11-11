@@ -13,6 +13,7 @@ from inventory_lens import (
     data_sources, defaults, discrepancies, field_mapping, interview, landscape, plans, profiler,
     segmentation,
 )
+from inventory_lens import report
 from inventory_lens.canonical import ConfirmedMapping
 from inventory_lens.canonical_model import ITEM_IDENTITY
 from inventory_lens.errors import EngineError
@@ -354,6 +355,47 @@ def create_server() -> MCPServer:
         return _checked_feasibility(opened, _confirmed_mapping(opened), defaults.load())
 
     @tool
+    def render_discovery_report(workspace: str) -> dict[str, Any]:
+        """Render the Discovery Report in English Markdown to discovery_report.md in the
+        Workspace, and return it with its `sections` in order. Sections of `kind`
+        `deterministic` are written by the engine: the Basis of this report (with the
+        Defaults version and the Data Sources), the confirmed Data Landscape, data
+        quality, every Discrepancy and how it was resolved, the Feasibility Verdict of
+        every Segmentation Method and the recommended methods. Rendering again from the
+        same Workspace gives the same deterministic sections. Sections of `kind`
+        `narrative` hold what was recorded with record_report_narrative, labelled as
+        written by the LLM. Refused until Discovery is complete, or once the Data Sources
+        changed since the Data Landscape was confirmed."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        sections = _report_sections(opened)
+        markdown, rendered = report.render(sections, opened.report_narrative())
+        path = opened.write_discovery_report(markdown)
+        return {
+            "path": str(path),
+            "report": markdown,
+            "sections": [section.as_dict() for section in rendered],
+        }
+
+    @tool
+    def record_report_narrative(workspace: str, section: str, narrative: str) -> dict[str, Any]:
+        """Record narrative for the Discovery Report on one `section`: `overview` (shown
+        first) or a deterministic section (basis, data_landscape, data_quality,
+        discrepancies, feasibility, recommended_methods), shown after that section and
+        labelled as written by the LLM. Write it in English, from the engine's results
+        only, and never state a number those results do not give. It replaces any
+        narrative recorded on that section before. If the section changes afterwards, the
+        report marks the narrative as written for an earlier version. Returns the
+        sections that have narrative. Render the report again to include it."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        stored = report.with_narrative(
+            opened.report_narrative(), _report_sections(opened), section, narrative, now()
+        )
+        opened.record_report_narrative(stored)
+        return {"sections": list(stored)}
+
+    @tool
     def draft_segmentation_plan(workspace: str) -> dict[str, Any]:
         """Draft the Segmentation Plan from the Defaults and fresh Feasibility Verdicts,
         replacing any earlier plan. Refused until Discovery is complete. Every choice
@@ -611,6 +653,12 @@ def _completed_discovery(workspace: Workspace) -> ConfirmedMapping:
             "complete_discovery."
         )
     return _confirmed_landscape(workspace)
+
+
+def _report_sections(workspace: Workspace) -> list[report.Section]:
+    """The Discovery Report's deterministic sections. Like recommendations, the report
+    needs a completed Discovery whose confirmed Data Landscape still holds."""
+    return report.deterministic_sections(report.discovery(workspace, _completed_discovery(workspace)))
 
 
 def _require_not_stale(workspace: Workspace, plan: dict[str, Any]) -> None:

@@ -40,6 +40,8 @@ async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools() -> Non
         "confirm_data_landscape",
         "complete_discovery",
         "check_feasibility",
+        "render_discovery_report",
+        "record_report_narrative",
         "draft_segmentation_plan",
         "update_segmentation_plan",
         "confirm_segmentation_plan",
