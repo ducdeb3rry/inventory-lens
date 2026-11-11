@@ -21,7 +21,7 @@ from typing import Any
 from inventory_lens import data_issues
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError, required_text
-from inventory_lens.methods import REGISTRY, combined_methods
+from inventory_lens.methods import Method, combined_methods
 from inventory_lens.report import DETERMINISTIC, Section, content_digest, markdown_table
 
 # The parts of a Class Policy, in order, with their titles; `_named` gives them mid-sentence.
@@ -45,11 +45,13 @@ class PolicyError(EngineError):
 # --- Class Policies ------------------------------------------------------------------------
 
 def class_policies(
-    defaults: Defaults, methods: list[str], combined: list[str]
+    defaults: Defaults, methods: dict[str, Method], combined: list[str]
 ) -> dict[str, Any]:
     """The Class Policy of each Lifecycle Class, of every class of each method in
-    `methods` and of every cell of each Combined Segmentation in `combined`, from the
-    Policy Library in `defaults`, with the source of every value."""
+    `methods` (as the plan configures it, such as ABC on the plan's ABC Basis) and of
+    every cell of each Combined Segmentation in `combined`, from the Policy Library in
+    `defaults`, with the source of every value. A policy is looked up by the method's name
+    and class, whatever its parameters."""
     library = defaults.policy_library
     entries = library.get("classes", {})
     resolution = library.get("resolution", {})
@@ -70,24 +72,26 @@ def class_policies(
         "methods": {
             name: {
                 class_: _policy(library, [(name, class_, entries.get(name, {}).get(class_))])
-                for class_ in REGISTRY[name].classes
+                for class_ in method.classes
             }
-            for name in methods
+            for name, method in methods.items()
         },
         "combined_segmentations": {
-            name: _cells(library, name) for name in combined
+            name: _cells(library, name, methods) for name in combined
         },
     }
 
 
-def _cells(library: dict[str, Any], name: str) -> dict[str, Any]:
+def _cells(
+    library: dict[str, Any], name: str, configured: dict[str, Method]
+) -> dict[str, Any]:
     methods = combined_methods(name)
     order = [method for method in library.get("resolution", {}).get("order", [])
              if method in methods]
     order += [method for method in methods if method not in order]
     entries = library.get("classes", {})
     cells = {}
-    for classes in itertools.product(*(REGISTRY[method].classes for method in methods)):
+    for classes in itertools.product(*(configured[method].classes for method in methods)):
         joined = dict(zip(methods, classes, strict=True))
         cells["".join(classes)] = {
             "classes": joined,

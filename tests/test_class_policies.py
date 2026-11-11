@@ -90,6 +90,7 @@ async def test_the_baseline_run_gives_every_class_its_policy_exactly_as_the_poli
     assert policies["policy_library_version"] == _yaml(DEFAULTS_DIR / "base.yaml")["version"]
     assert {method: list(found) for method, found in policies["methods"].items()} == {
         "ABC": ["A", "B", "C"], "XYZ": ["X", "Y", "Z"], "FSN": ["F", "S", "N"],
+        "HML": ["H", "M", "L"],
     }
     for class_ in ("A", "B", "C"):
         assert _values(policies["methods"]["ABC"][class_]["policy"]) == _expected(
@@ -99,6 +100,12 @@ async def test_the_baseline_run_gives_every_class_its_policy_exactly_as_the_poli
         assert _values(policies["methods"]["FSN"][class_]["policy"]) == _expected(
             ("FSN", class_, classes["FSN"][class_])
         ), class_
+    # The research gives no policy by unit price: HML's classes have none, said plainly.
+    for class_ in ("H", "M", "L"):
+        assert policies["methods"]["HML"][class_] == {
+            "policy": None,
+            "no_policy": f"The Policy Library has no Class Policy for HML {class_}.",
+        }
     assert _values(policies["methods"]["XYZ"]["Z"]["policy"]) == _expected(
         ("XYZ", "Z", classes["XYZ"]["Z"])
     )
@@ -152,6 +159,25 @@ async def test_a_combined_cell_takes_fsn_ns_storage_zone_over_its_abc_class(
     assert azf["pick_face_replenishment"]["from"] == "XYZ Z"
 
 
+async def test_abc_on_another_abc_basis_gets_its_classs_policy(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # The research keys policies to the ABC class on the plan's ABC Basis, whatever it is.
+    workspace = await _baseline(engine, tmp_path)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    await engine.call("update_segmentation_plan", workspace=workspace, changes={
+        "methods": {"ABC": {"parameters": {"abc.basis": {"value": "hits", "reasoning": REASON}}}},
+    })
+
+    run = await _run(engine, workspace)
+
+    classes = _library()["classes"]["ABC"]
+    for class_ in ("A", "B", "C"):
+        assert _values(run["class_policies"]["methods"]["ABC"][class_]["policy"]) == _expected(
+            ("ABC", class_, classes[class_])
+        ), class_
+
+
 async def test_a_class_with_no_entry_in_the_policy_library_says_it_has_no_policy(
     engine: Engine, tmp_path: Path
 ) -> None:
@@ -197,7 +223,7 @@ async def test_the_class_policies_are_rendered_with_every_value_and_its_source(
     assert rendered["path"] == str(path)
     assert path.read_text(encoding="utf-8") == rendered["markdown"]
     assert [s["section"] for s in rendered["sections"]] == [
-        "resolution", "Lifecycle Class", "ABC", "XYZ", "FSN", "ABC-XYZ",
+        "resolution", "Lifecycle Class", "ABC", "XYZ", "FSN", "HML", "ABC-XYZ",
     ]
     assert {s["kind"] for s in rendered["sections"]} == {"deterministic"}
     abc = next(s for s in rendered["sections"] if s["section"] == "ABC")["markdown"]
