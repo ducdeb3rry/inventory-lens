@@ -76,3 +76,12 @@ def test_the_resume_step_shows_the_analyst_a_confirmed_plan_edited_since() -> No
     assert "show the Analyst that the confirmed plan was edited" in skill
     assert "`segmentation_plan.confirmation_recorded`" in skill
     assert "`invalid`" in skill and "`unreadable`" in skill
+
+
+def test_the_instructions_keep_the_llms_narrative_apart_from_the_discovery_report() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    for tool in ("render_discovery_report", "record_report_narrative"):
+        assert f"`{tool}`" in skill, tool
+    assert "the engine writes every number in it" in skill
+    assert "never state a number it did not give" in skill
