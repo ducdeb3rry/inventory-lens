@@ -13,7 +13,9 @@ from inventory_lens.canonical_model import MOVEMENT_TYPES
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError
 from inventory_lens.feasibility import FEASIBLE, INFEASIBLE, WITH_CAVEATS
-from inventory_lens.methods import REGISTRY, Accepts, Method, one_of, shown
+from inventory_lens.methods import (
+    REGISTRY, Accepts, Method, combined_methods, combined_segmentation_problem, one_of, shown,
+)
 
 FORMAT_VERSION = 1
 
@@ -56,15 +58,57 @@ def draft(
             **({} if included else {"left_out_by": INVENTORY_LENS}),
             "parameters": {key: _choice(defaults, key) for key in method.parameters},
         }
+    choices = {key: _choice(defaults, key) for key in CHOICES}
+    choices[COMBINED] = _drafted_combinations(choices[COMBINED], methods)
     return {
         "format_version": FORMAT_VERSION,
         "status": "draft",
         "defaults_version": defaults.version,
         "data_sources": dict(fingerprints),
         "field_mapping": field_mapping,  # digest of the confirmed Field Mapping drafted from
-        "choices": {key: _choice(defaults, key) for key in CHOICES},
+        "choices": choices,
         "methods": methods,
     }
+
+
+def _drafted_combinations(choice: dict[str, Any], methods: dict[str, Any]) -> dict[str, Any]:
+    """The Defaults' Combined Segmentations that the drafted `methods` can produce: one
+    that needs a method left out is left out too, and the reasoning says why."""
+    kept, left_out = [], []
+    for name in choice["value"]:
+        missing = [method for method in combined_methods(name) if not methods[method]["included"]]
+        if missing:
+            because = " and ".join(
+                f"{method} is {VERDICTS[methods[method]['verdict']]}" for method in missing
+            )
+            left_out.append(f"{name}, because {because}")
+        else:
+            kept.append(name)
+    if not left_out:
+        return choice
+    return {
+        **choice,
+        "value": kept,
+        "reasoning": f"{choice['reasoning']} Left out: {'; '.join(left_out)}.",
+    }
+
+
+def _left_out_combinations(plan: dict[str, Any]) -> list[str]:
+    """A problem for each Combined Segmentation in `plan` that needs a method the plan
+    leaves out: its joint classes cannot be produced."""
+    problems = []
+    for name in plan["choices"][COMBINED]["value"]:
+        missing = [
+            method for method in combined_methods(name)
+            if plan["methods"][method]["included"] is not True
+        ]
+        if missing:
+            them = "it" if len(missing) == 1 else "them"
+            problems.append(
+                f"Combined Segmentation {name} needs {', '.join(missing)}, which the plan "
+                f"leaves out. Include {them}, or take {name} out of {COMBINED}."
+            )
+    return problems
 
 
 def _reasoning(name: str, verdict: dict[str, Any], override: dict[str, Any] | None = None) -> str:
@@ -132,6 +176,8 @@ def update(
         verdicts = check(updated)
         for name, entry in updated["methods"].items():
             _settle(name, entry, verdicts[name], inclusions.get(name, {}), at, problems)
+    if not problems:
+        problems += _left_out_combinations(updated)
     if problems:
         raise PlanError("The change is rejected. " + " ".join(problems))
     updated["status"] = "draft"
@@ -325,10 +371,27 @@ def _movement_types(value: Any) -> str | None:
     return None
 
 
+def _combined_segmentations(value: Any) -> str | None:
+    """The Combined Segmentations to produce: a list, each named once."""
+    if not isinstance(value, list):
+        return f"{shown(value)} must be a list of Combined Segmentations, such as [ABC-XYZ]."
+    for name in value:
+        problem = combined_segmentation_problem(name)
+        if problem:
+            return problem
+    repeated = sorted({name for name in value if value.count(name) > 1})
+    if repeated:
+        return f"names {', '.join(repeated)} more than once."
+    return None
+
+
+COMBINED = "combined_segmentations"
+
 # The plan-wide choices, in plan order, with the values each accepts.
 CHOICES: dict[str, Accepts] = {
     "segmentation_level": one_of("items_warehouse_wide"),
     "demand.movement_types": _movement_types,
+    COMBINED: _combined_segmentations,
 }
 
 
@@ -383,6 +446,8 @@ def validate(plan: dict[str, Any]) -> None:
             problems.append(f"The plan is missing Segmentation Method {name}.")
         elif name in methods:
             _check_method(method, methods[name], problems)
+    if not problems:
+        problems += _left_out_combinations(plan)
     if problems:
         raise PlanError(
             "segmentation_plan.yaml cannot be used: " + " ".join(problems) + " Fix the file, "

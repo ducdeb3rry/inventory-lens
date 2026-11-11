@@ -10,7 +10,7 @@
 # version is recorded as "<base version>+<name>.<overlay version>".
 #
 # The v1 values target the 3PL warehouse operator (ADR-0003).
-version: 1.0.0
+version: 1.1.0
 values:
   segmentation_level:
     applies_to: Segmentation Plan
@@ -26,6 +26,17 @@ values:
     reasoning: >-
       Only picks count as demand: receipts, internal moves, adjustments and returns do not
       take labour at the pick face in the same way.
+  combined_segmentations:
+    applies_to: Segmentation Plan
+    value: [ABC-XYZ]
+    source: >-
+      SAP, ABC/XYZ Analysis, SCM 7.0 EHP2 (APO Demand Planning); reading its cells for
+      pick-face replenishment is convention, no source (docs/research/3pl-defaults.md, §2
+      and §7)
+    reasoning: >-
+      ABC-XYZ gives each Item a joint class such as AX: how much it is picked, and how
+      steadily. Steady pick demand suits min/max pick-face replenishment, while erratic
+      demand (Z) is better served by wave- or order-triggered replenishment.
   abc.basis:
     applies_to: "Segmentation Method: ABC"
     value: units_picked
@@ -71,3 +82,67 @@ values:
     reasoning: >-
       The last 52 weeks (364 days) of Movements, ending on and including the latest
       Movement date, cover one full season; with less history, all of it is used.
+  xyz.measure:
+    applies_to: "Segmentation Method: XYZ"
+    value: coefficient_of_variation
+    source: >-
+      SAP, ABC/XYZ Analysis, SCM 7.0 EHP2 (APO Demand Planning): the variance coefficient
+      of consumption; the population standard deviation and counting Demand Periods with
+      no pick are convention, no source (docs/research/3pl-defaults.md, Open question 3)
+    reasoning: >-
+      Each Item's coefficient of variation is the population standard deviation of its
+      units picked per Demand Period divided by their mean, counting Demand Periods with no
+      pick as zero. It compares variability across Items picked in very different amounts.
+  xyz.demand_period:
+    applies_to: "Segmentation Method: XYZ"
+    value: week
+    source: convention, no source
+    reasoning: >-
+      Pick-face replenishment and labour plans work in daily and weekly cycles, and 52
+      weekly Demand Periods give a steadier measure than 12 monthly ones. Demand Periods
+      are counted back from the latest Movement date, so that each is whole.
+  xyz.cut_offs:
+    applies_to: "Segmentation Method: XYZ"
+    value: {X: 0.5, Y: 1.0}
+    source: convention, no source
+    reasoning: >-
+      X holds Items whose coefficient of variation is at most 0.5, Y those up to 1.0, and Z
+      the rest, including Items with no picks. Weekly Demand Periods vary more than monthly
+      ones, so these Cut-offs are wider than the 0.3 and 0.7 sometimes used monthly.
+  xyz.look_back_weeks:
+    applies_to: "Segmentation Method: XYZ"
+    value: 52
+    source: convention, no source
+    reasoning: >-
+      The same 52 weeks as ABC, ending on and including the latest Movement date, so that
+      a full season of demand is measured.
+  xyz.minimum_history_weeks:
+    applies_to: "Method Requirements: XYZ"
+    value: {feasible: 26, feasible_with_caveats: 13}
+    source: convention, no source
+    reasoning: >-
+      XYZ needs a Look-back Window holding at least 13 whole weeks to measure how demand
+      varies, and 26 to see a season; between the two it is Feasible with Caveats.
+  fsn.measure:
+    applies_to: "Segmentation Method: FSN"
+    value: share_of_weeks_picked
+    source: convention, no source
+    reasoning: >-
+      FSN measures how often an Item moves as the share of the weeks in its Look-back
+      Window in which it has a pick with a positive quantity. It needs only picks, not
+      Stock Snapshots, and one pick does not reset it as a date-of-last-pick rule would.
+  fsn.cut_offs:
+    applies_to: "Segmentation Method: FSN"
+    value: {F: 50}
+    source: convention, no source
+    reasoning: >-
+      F holds Items picked in at least 50% of the weeks, S those picked in fewer weeks but
+      at least one, and N those with no pick in the Look-back Window.
+  fsn.look_back_weeks:
+    applies_to: "Segmentation Method: FSN"
+    value: 26
+    source: convention, no source
+    reasoning: >-
+      The last 26 weeks (182 days), ending on and including the latest Movement date and
+      counted in whole weeks back from it: long enough for a slow mover to be picked,
+      short enough that N means stock no one has picked for half a year.
