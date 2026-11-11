@@ -182,7 +182,7 @@ def _yaml(path: Path) -> dict[str, Any]:
     return data
 
 
-DEFAULTS_VERSION = "1.1.0"  # the shipped Defaults; bump with base.yaml
+DEFAULTS_VERSION = "1.2.0"  # the shipped Defaults; bump with base.yaml
 
 
 async def test_the_drafted_plan_records_each_choice_with_its_reasoning_version_and_fingerprints(
@@ -357,8 +357,8 @@ async def test_a_run_writes_classes_as_csv_and_excel_a_class_summary_and_a_froze
         ]
         workbook.close()
         assert excel_rows[0] == csv_rows[0]
-        assert [row[1:3] + row[-1:] for row in excel_rows] == [
-            row[1:3] + row[-1:] for row in csv_rows
+        assert [row[:2] + row[-1:] for row in excel_rows] == [
+            row[:2] + row[-1:] for row in csv_rows
         ]
     assert confirmed_plan["status"] == "confirmed"
 

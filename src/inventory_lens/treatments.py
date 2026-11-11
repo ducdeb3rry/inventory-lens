@@ -3,9 +3,10 @@ and the one step that applies them ahead of every Segmentation Method.
 
 The step works on the canonical views that `canonical.load` created. `apply` replaces
 the `movements` view by the Movements as the plan's Data Treatments leave them, and
-assigns each Item its Lifecycle Class; `keep_out` then leaves the Items with a Lifecycle
-Class out of the `movements` and `item_master` views a method classes from, when the plan
-keeps them out of that method. Methods read those views as before and need no change.
+assigns each Item its Lifecycle Class; `keep_out` then sets the `movements` and
+`item_master` views a method classes from, leaving out the Items with a Lifecycle Class
+when the plan keeps them out of that method. Methods read those views as before and need
+no change.
 """
 
 from __future__ import annotations
@@ -115,6 +116,9 @@ def apply(con: duckdb.DuckDBPyConnection, parameters: dict[str, Any]) -> None:
         + (f" WHERE NOT {outlier}" if outliers == EXCLUDED else "")
     )
     con.execute("CREATE TEMP VIEW movements AS SELECT * FROM treated_movements")
+    if _has_view(con, "item_master"):
+        con.execute("ALTER VIEW item_master RENAME TO canonical_item_master")
+        con.execute("CREATE TEMP VIEW item_master AS SELECT * FROM canonical_item_master")
     con.execute(
         "CREATE TEMP TABLE lifecycle_classes AS " + lifecycle_classes(
             "treated_movements", demand, int(parameters["lifecycle.new_days"]),
@@ -129,23 +133,28 @@ _UNCLASSED = (
 )
 
 
-def keep_out(con: duckdb.DuckDBPyConnection, parameters: dict[str, Any], method: str) -> None:
-    """Leave the Items with a Lifecycle Class out of the `movements` and `item_master`
-    views on `con`, if the plan keeps them out of `method`."""
-    if method not in parameters["lifecycle.kept_out_of"]:
-        return
-    con.execute("DROP VIEW movements")
-    con.execute(
-        f"CREATE TEMP VIEW movements AS SELECT * FROM treated_movements AS m WHERE {_UNCLASSED}"
-    )
-    (has_item_master,) = con.execute(
-        "SELECT count(*) FROM duckdb_views() WHERE temporary AND view_name = 'item_master'"
+def _has_view(con: duckdb.DuckDBPyConnection, name: str) -> bool:
+    (found,) = con.execute(
+        "SELECT count(*) FROM duckdb_views() WHERE temporary AND view_name = ?", [name]
     ).fetchall()[0]
-    if has_item_master:
-        con.execute("ALTER VIEW item_master RENAME TO canonical_item_master")
+    return bool(found)
+
+
+def keep_out(
+    con: duckdb.DuckDBPyConnection, parameters: dict[str, Any], method: str | None
+) -> None:
+    """Set the `movements` and `item_master` views on `con`, after `apply`, for `method`:
+    without the Items that have a Lifecycle Class if the plan keeps them out of it, else
+    (and for no method, None) with every Item. It may be called again for each method."""
+    out = method is not None and method in parameters["lifecycle.kept_out_of"]
+    where = f" WHERE {_UNCLASSED}" if out else ""
+    con.execute(
+        f"CREATE OR REPLACE TEMP VIEW movements AS SELECT * FROM treated_movements AS m{where}"
+    )
+    if _has_view(con, "canonical_item_master"):
         con.execute(
-            "CREATE TEMP VIEW item_master AS SELECT * FROM canonical_item_master AS m "
-            f"WHERE {_UNCLASSED}"
+            "CREATE OR REPLACE TEMP VIEW item_master AS "
+            f"SELECT * FROM canonical_item_master AS m{where}"
         )
 
 

@@ -292,7 +292,7 @@ async def test_demand_and_a_data_treatment_that_disagree_are_rejected(
     ({"lifecycle_classes": {"lifecycle.new_days": _treatment(400)}},
      "lifecycle.new_days (400) must be below lifecycle.obsolete_days (365)"),
     ({"lifecycle_classes": {"lifecycle.kept_out_of": _treatment(["ABC", "ZZZ"])}},
-     "'ZZZ' is not a Segmentation Method. Methods: ABC."),
+     "'ZZZ' is not a Segmentation Method. Methods: ABC, XYZ, FSN."),
     ({"lifecycle_classes": {"lifecycle.new": _treatment(91)}},
      "There is no Lifecycle Class choice 'lifecycle.new'. Lifecycle Class choices: "
      "lifecycle.new_days, lifecycle.obsolete_days, lifecycle.kept_out_of."),
@@ -433,7 +433,7 @@ async def test_the_draft_plan_takes_its_lifecycle_cut_offs_from_the_defaults(
     assert {key: entry["value"] for key, entry in lifecycle.items()} == {
         "lifecycle.new_days": 91,
         "lifecycle.obsolete_days": 365,
-        "lifecycle.kept_out_of": ["ABC"],
+        "lifecycle.kept_out_of": ["ABC", "XYZ", "FSN"],
     }
     for key, entry in lifecycle.items():
         assert entry["reasoning"].strip(), key
@@ -442,7 +442,7 @@ async def test_the_draft_plan_takes_its_lifecycle_cut_offs_from_the_defaults(
     assert summary["measures"]["obsolete_items"]["value"] == 2
 
 
-async def test_new_and_obsolete_items_are_kept_out_of_abc_with_their_lifecycle_class(
+async def test_new_and_obsolete_items_are_kept_out_of_the_methods_with_their_lifecycle_class(
     engine: Engine, tmp_path: Path
 ) -> None:
     workspace = await _lifecycle(engine, tmp_path)
@@ -455,10 +455,31 @@ async def test_new_and_obsolete_items_are_kept_out_of_abc_with_their_lifecycle_c
     ]
     abc = run["class_summary"]["ABC"]
     assert (abc["items"], abc["total_units_picked"]) == (3, 23)
-    assert run["class_summary"]["lifecycle_classes"] == {
-        "kept_out_of": ["ABC"],
-        "classes": [{"class": "New", "items": 1}, {"class": "Obsolete", "items": 2}],
-    }
+    for method in ("ABC", "XYZ", "FSN"):
+        assert run["class_summary"][method]["kept_out"] == {"New": 1, "Obsolete": 2}, method
+
+
+async def test_an_item_kept_out_of_one_method_only_is_classed_by_the_others(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # Kept out of ABC alone, FRESH is still classed by XYZ and FSN; with no ABC class, it
+    # has no ABC-XYZ joint class either.
+    workspace = await _lifecycle(engine, tmp_path)
+
+    await _update(
+        engine, workspace,
+        lifecycle_classes={"lifecycle.kept_out_of": _treatment(["ABC"], "Rank only known Items.")},
+    )
+    run = await _run(engine, workspace)
+
+    rows = {row["item_code"]: row for row in run["rows"]}
+    fresh = rows["FRESH"]
+    assert (fresh["lifecycle_class"], fresh["abc_class"], fresh["abc_xyz_class"]) == ("New", "", "")
+    assert fresh["xyz_class"] and fresh["fsn_class"]
+    assert rows["STEADY"]["abc_xyz_class"] == "A" + rows["STEADY"]["xyz_class"]
+    assert run["class_summary"]["ABC"]["kept_out"] == {"New": 1, "Obsolete": 2}
+    assert run["class_summary"]["XYZ"]["kept_out"] == {"New": 0, "Obsolete": 0}
+    assert run["class_summary"]["ABC-XYZ"]["items"] == 3
 
 
 async def test_the_analyst_changes_a_lifecycle_cut_off_and_the_run_uses_it(

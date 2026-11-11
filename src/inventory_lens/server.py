@@ -377,7 +377,9 @@ def create_server() -> MCPServer:
         """Change the Segmentation Plan as the Analyst asks. `changes` has the plan's
         shape, naming only what changes, for example {"choices": {"demand.movement_types":
         {"value": ["pick"], "reasoning": ...}}, "methods": {"ABC": {"parameters":
-        {"abc.cut_offs": {"value": {"A": 70, "B": 90}, "reasoning": ...}}}}}. Each value
+        {"abc.cut_offs": {"value": {"A": 70, "B": 90}, "reasoning": ...}}}}}. The choice
+        `combined_segmentations` lists the Combined Segmentations to produce, such as
+        ["ABC-XYZ", "ABC-FSN"], each needing every method it combines in the plan. Each value
         needs the Analyst's `reasoning`, in English, and is recorded with source
         "Analyst". A method may also take `included` (true or false; leaving it out needs
         the Analyst's `reasoning`) and `override`: the Analyst's reason, in English, for
@@ -427,8 +429,9 @@ def create_server() -> MCPServer:
         Data Sources changed since it was drafted: offer the Analyst a fresh round of
         Profiling, as the refusal says. An Infeasible method runs only under the
         Analyst's override of the reason it is Infeasible now. Writes the Item classes
-        (CSV and Excel), the Class Summary (with each method's verdict and any override
-        applied) and a frozen copy of the plan to a new folder under runs/, and returns the
+        and joint classes (CSV and Excel), the Class Summary (with each method's verdict and
+        any override applied, and a grid for each Combined Segmentation) and a frozen copy
+        of the plan to a new folder under runs/, and returns the
         Class Summary."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()

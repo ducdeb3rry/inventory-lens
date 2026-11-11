@@ -7,7 +7,7 @@ from typing import Any
 
 from inventory_lens.defaults import Defaults
 from inventory_lens.measurements import Measurements
-from inventory_lens.methods import CAVEAT, REGISTRY, UNMET, Method
+from inventory_lens.methods import CAVEAT, UNMET, Method
 
 FEASIBLE, WITH_CAVEATS, INFEASIBLE = "feasible", "feasible_with_caveats", "infeasible"
 
@@ -33,10 +33,3 @@ def verdict(method: Method, measured: Measurements, defaults: Defaults) -> dict[
         "measured": measured.summary(),
     }
     return result
-
-
-def check(measured: Measurements, defaults: Defaults) -> dict[str, Any]:
-    return {
-        "defaults_version": defaults.version,
-        "verdicts": [verdict(method, measured, defaults) for method in REGISTRY.values()],
-    }
