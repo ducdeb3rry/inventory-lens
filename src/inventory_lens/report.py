@@ -391,12 +391,17 @@ NARRATIVE_SECTIONS = (OVERVIEW, *SECTIONS)
 
 # --- narrative ---------------------------------------------------------------------------
 
+def content_digest(content: str) -> str:
+    """Identifies the deterministic content an LLM's text was written for."""
+    return f"sha256:{hashlib.sha256(content.encode('utf-8')).hexdigest()}"
+
+
 def _written_for(sections: list[Section], section: str) -> str:
     """Identifies the deterministic content a narrative on `section` comments on: that
     section, or the whole report for the overview."""
-    content = [s.markdown for s in sections if section == OVERVIEW or s.section == section]
-    digest = hashlib.sha256("\n".join(content).encode("utf-8")).hexdigest()
-    return f"sha256:{digest}"
+    return content_digest("\n".join(
+        s.markdown for s in sections if section == OVERVIEW or s.section == section
+    ))
 
 
 def with_narrative(
@@ -481,9 +486,12 @@ def _cell(value: Any) -> str:
     return _text(value).replace("|", "\\|")
 
 
-def _table(header: tuple[str, ...], rows: list[tuple[Any, ...]]) -> list[str]:
+def markdown_table(header: tuple[str, ...], rows: list[tuple[Any, ...]]) -> list[str]:
     return [
         "| " + " | ".join(header) + " |",
         "|" + "|".join("---" for _ in header) + "|",
         *("| " + " | ".join(_cell(value) for value in row) + " |" for row in rows),
     ]
+
+
+_table = markdown_table

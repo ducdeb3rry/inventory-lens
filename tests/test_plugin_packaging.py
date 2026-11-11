@@ -47,4 +47,6 @@ async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools() -> Non
         "confirm_segmentation_plan",
         "run_segmentation",
         "list_segmentation_runs",
+        "record_advice",
+        "render_class_policies",
     }

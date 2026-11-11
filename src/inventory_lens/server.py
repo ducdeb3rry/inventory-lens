@@ -10,8 +10,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from inventory_lens import (
-    data_sources, defaults, discrepancies, field_mapping, interview, landscape, plans, profiler,
-    segmentation,
+    data_sources, defaults, discrepancies, field_mapping, interview, landscape, plans, policies,
+    profiler, segmentation,
 )
 from inventory_lens import report
 from inventory_lens.canonical import ConfirmedMapping
@@ -474,7 +474,15 @@ def create_server() -> MCPServer:
         and joint classes (CSV and Excel), the Class Summary (with each method's verdict and
         any override applied, and a grid for each Combined Segmentation) and a frozen copy
         of the plan to a new folder under runs/, and returns the
-        Class Summary."""
+        Class Summary. Also writes and returns the `class_policies` from the Policy Library
+        in the Defaults: a Class Policy (Storage Zone, Cycle Count frequency,
+        event-triggered Cycle Counts, Pick Face, Pick-Face Replenishment, and review of slow
+        and non-moving stock, each value with its `source` and the class it comes `from`)
+        for each Lifecycle Class, every class of each method and every Combined
+        Segmentation cell, with how a cell's policy is resolved. A class the Policy Library
+        has no entry for has `policy: null` and says so in `no_policy`. They are frozen with
+        the run, with the Defaults version they came from, and rendered to
+        class_policies.md in the run folder."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         plan = opened.plan()
@@ -501,21 +509,70 @@ def create_server() -> MCPServer:
             )
         confirmed = _require_current(opened, plan)
         _completed_discovery(opened)
-        result = segmentation.run(confirmed, plan, defaults.load())
-        run_id = opened.record_run(
-            plan, result.header, result.rows, result.class_summary, result.overrides
+        loaded = defaults.load()
+        result = segmentation.run(confirmed, plan, loaded)
+        class_policies = policies.class_policies(
+            loaded, [name for name, entry in plan["methods"].items() if entry["included"]],
+            list(plan["choices"][plans.COMBINED]["value"]),
         )
+        run_id = opened.record_run(
+            plan, result.header, result.rows, result.class_summary, result.overrides,
+            class_policies,
+        )
+        opened.write_class_policies(run_id, policies.render(run_id, class_policies, {})[0])
         return {
             "run": run_id,
             "folder": str(opened.run_folder(run_id)),
             "class_summary": result.class_summary,
+            "class_policies": class_policies,
+        }
+
+    @tool
+    def record_advice(
+        workspace: str, run: str, segmentation: str, class_name: str, advice: str
+    ) -> dict[str, Any]:
+        """Record Advice on one Class Policy of Segmentation Run `run`: the policy of
+        `class_name` in `segmentation`, which is a method (such as "ABC" and "A"), a
+        Combined Segmentation (such as "ABC-XYZ" and "AZ") or "Lifecycle Class" (with "New"
+        or "Obsolete"). Advice is context-specific guidance for this organization, in
+        English, drawn from what the Analyst said and the engine returned. It never carries
+        policy numbers: Advice holding a digit or a number written as a word is refused,
+        since every number in a Class Policy comes from the Policy Library. It is stored
+        apart from the Class Policies and replaces any Advice recorded on that class
+        before. Returns the classes with Advice. Render the Class Policies again with
+        render_class_policies to include it."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        stored = policies.with_advice(
+            opened.advice(run), opened.class_policies(run), segmentation, class_name, advice,
+            now(),
+        )
+        opened.record_advice(run, stored)
+        return {"advice": {name: list(classes) for name, classes in stored.items()}}
+
+    @tool
+    def render_class_policies(workspace: str, run: str) -> dict[str, Any]:
+        """Render the Class Policies of Segmentation Run `run` in English Markdown to
+        class_policies.md in its folder, and return it with its `sections` in order.
+        Sections of `kind` `deterministic` are written by the engine from the Class
+        Policies frozen with the run, whatever the Defaults are now. Sections of `kind`
+        `advice` hold what was recorded with record_advice, each labelled as Advice
+        written by the LLM, after the section of its class."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        markdown, rendered = policies.render(run, opened.class_policies(run), opened.advice(run))
+        path = opened.write_class_policies(run, markdown)
+        return {
+            "path": str(path),
+            "markdown": markdown,
+            "sections": [section.as_dict() for section in rendered],
         }
 
     @tool
     def list_segmentation_runs(workspace: str) -> dict[str, Any]:
         """List every Segmentation Run kept in the Workspace, oldest first: its `run`
         number, when it ran (`ran_at`), the `defaults_version` its plan was built from,
-        its `folder`, the Analyst's `overrides` it ran with, and a `plan_summary` of the
+        the `policy_library_version` its Class Policies came from, its `folder`, the Analyst's `overrides` it ran with, and a `plan_summary` of the
         plan it used: each choice's value, and each method's inclusion, Feasibility
         Verdict and parameter values, or who left it out. Each run is summarized from the
         frozen copy of its own plan, not the plan as it is now. Report them as returned."""
@@ -525,6 +582,7 @@ def create_server() -> MCPServer:
                 "run": run["run"],
                 "ran_at": run["ran_at"],
                 "defaults_version": run["defaults_version"],
+                "policy_library_version": run.get("policy_library_version"),
                 "folder": str(opened.run_folder(run["run"])),
                 "overrides": run.get("overrides", {}),
                 "plan_summary": plans.summary(run["plan"]),

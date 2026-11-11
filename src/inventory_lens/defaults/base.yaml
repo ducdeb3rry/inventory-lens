@@ -10,7 +10,7 @@
 # version is recorded as "<base version>+<name>.<overlay version>".
 #
 # The v1 values target the 3PL warehouse operator (ADR-0003).
-version: 1.2.0
+version: 1.3.0
 values:
   segmentation_level:
     applies_to: Segmentation Plan
@@ -234,3 +234,266 @@ values:
       their Movements, which would misclassify them: a New Item has too little history to
       be ranked fairly, and an Obsolete Item's old picks would still rank it. They are
       listed with their Lifecycle Class instead.
+
+# --- Policy Library -----------------------------------------------------------------------
+# The curated default Class Policies (docs/research/3pl-defaults.md, sections 5 to 7 and
+# the Proposed Defaults). A Class Policy has these parts, each a value with its `source`
+# and `reasoning`:
+#   storage_zone                golden, standard or reserve
+#   cycle_count_frequency       how often the Items are counted in the rolling Cycle Count
+#   pick_face                   fixed, dynamic or none
+#   pick_face_replenishment     how stock is moved from reserve to the Pick Face
+#   slow_and_non_moving_review  whether the Items are raised with the Client for review
+# `classes` holds the values for each Segmentation Method's classes; a class, or a part,
+# missing here has no policy. `lifecycle_classes` holds the whole Class Policy of each
+# Lifecycle Class. `every_class` is added to every Class Policy. `resolution` says how a
+# Combined Segmentation cell's policy is put together from the classes it joins.
+policy_library:
+  resolution:
+    rule: first_class_in_order
+    order: [FSN, XYZ, ABC]
+    source: >-
+      convention, no source (docs/research/3pl-defaults.md, §6: "FSN N and Obsolete →
+      reserve whatever their ABC class"; §7: Z "replaces min/max" for any ABC class)
+    reasoning: >-
+      A Combined Segmentation cell joins one class from each method combined. Each part of
+      its policy comes from the first of those classes, in the order FSN, XYZ, ABC, that
+      has a value for the part, so FSN N's reserve Storage Zone and Cycle Count overrule
+      the ABC class's, and XYZ Z's wave- or order-triggered Pick-Face Replenishment
+      overrules min/max. Methods not in the order come after it, in the order the cell
+      combines them. A part no class in the cell has a value for has no policy.
+  every_class:
+    event_triggered_counts:
+      value: a Cycle Count on a Short Pick and when a location reaches zero
+      source: >-
+        Oracle, Warehouse Management Cloud Implementation and Configuration Guide 26A,
+        ch. 8, Cycle Count Triggers, p. 66; Microsoft, Dynamics 365 Supply Chain
+        Management, Cycle counting
+      reasoning: >-
+        A Short Pick or an empty location shows the stock records may be wrong, so the
+        location is counted then, whatever the Item's class.
+  classes:
+    ABC:
+      A:
+        storage_zone:
+          value: golden
+          source: >-
+            convention, no source (principle: Bartholdi & Hackman, Warehouse & Distribution
+            Science 0.98.1, §6.2.2, §8.4 and ch. 9)
+          reasoning: >-
+            The Items picked most go where picking is fastest. ABC is on the plan's ABC
+            Basis.
+        cycle_count_frequency:
+          value: 12 counts a year
+          source: >-
+            convention, no source (mechanism: SAP, Cycle Counting Method of Physical
+            Inventory; Oracle, Inventory User's Guide R12.1, Cycle Counting)
+          reasoning: >-
+            The operator's exposure to count errors grows with handling, so the busiest
+            Items are counted most often.
+        pick_face:
+          value: fixed
+          source: >-
+            convention, no source (mechanism: SAP EWM 9.0, Replenishment Control;
+            Microsoft, Dynamics 365 Replenishment overview; Oracle WMS Cloud 26A, ch. 10)
+          reasoning: >-
+            An Item picked all the time keeps its own Pick Face, which min/max can refill
+            even when it runs empty.
+        pick_face_replenishment:
+          value: >-
+            min/max run daily before picking, plus wave- or order-triggered replenishment
+            between cycles
+          source: >-
+            convention, no source (mechanism: Microsoft, Dynamics 365 Replenishment
+            overview; SAP EWM 9.0, Replenishment Control)
+          reasoning: >-
+            Min/max fills the Pick Face before picking starts; demand-triggered
+            replenishment covers what a busy day draws down in between.
+      B:
+        storage_zone:
+          value: standard
+          source: >-
+            convention, no source (principle: Bartholdi & Hackman, Warehouse & Distribution
+            Science 0.98.1, §6.2.2, §8.4 and ch. 9)
+          reasoning: >-
+            Items picked less often than A go in standard locations, leaving the golden
+            zone to A.
+        cycle_count_frequency:
+          value: 4 counts a year
+          source: >-
+            convention, no source (mechanism: SAP, Cycle Counting Method of Physical
+            Inventory; Oracle, Inventory User's Guide R12.1, Cycle Counting)
+          reasoning: >-
+            Counted less often than A and more often than C, following how much they are
+            handled.
+        pick_face:
+          value: fixed
+          source: >-
+            convention, no source (mechanism: SAP EWM 9.0, Replenishment Control;
+            Microsoft, Dynamics 365 Replenishment overview; Oracle WMS Cloud 26A, ch. 10)
+          reasoning: >-
+            B Items are picked steadily enough to keep their own Pick Face.
+        pick_face_replenishment:
+          value: min/max run daily
+          source: >-
+            convention, no source (mechanism: Microsoft, Dynamics 365 Replenishment
+            overview; SAP EWM 9.0, Replenishment Control)
+          reasoning: >-
+            A daily min/max run is enough to keep the Pick Face filled for B Items.
+      C:
+        storage_zone:
+          value: reserve
+          source: >-
+            convention, no source (principle: Bartholdi & Hackman, Warehouse & Distribution
+            Science 0.98.1, §6.2.2, §8.4 and ch. 9)
+          reasoning: >-
+            Items picked least are better picked from reserve than given fast-pick space.
+        cycle_count_frequency:
+          value: 1 count a year
+          source: >-
+            convention, no source (mechanism: SAP, Cycle Counting Method of Physical
+            Inventory; Oracle, Inventory User's Guide R12.1, Cycle Counting)
+          reasoning: >-
+            Rarely handled, so rarely miscounted; once a year, plus the event-triggered
+            counts.
+        pick_face:
+          value: dynamic, or none (picked from reserve)
+          source: >-
+            convention, no source (mechanism: SAP EWM 9.0, Replenishment Control;
+            Microsoft, Dynamics 365 Replenishment overview; Oracle WMS Cloud 26A, ch. 10)
+          reasoning: >-
+            A C Item is given a Pick Face only while it needs one, or is picked from
+            reserve.
+        pick_face_replenishment:
+          value: wave- or order-triggered only
+          source: >-
+            convention, no source (mechanism: Microsoft, Dynamics 365 Replenishment
+            overview; SAP EWM 9.0, Replenishment Control)
+          reasoning: >-
+            Stock is brought forward only for the orders that need it.
+    XYZ:
+      Z:
+        pick_face_replenishment:
+          value: wave- or order-triggered, in place of min/max
+          source: >-
+            convention, no source (mechanism: Microsoft, Dynamics 365 Replenishment
+            overview; SAP EWM 9.0, Replenishment Control)
+          reasoning: >-
+            Min/max assumes steady usage; for erratic demand, stock is brought forward for
+            the orders that need it, whatever the ABC class.
+    FSN:
+      F:
+        slow_and_non_moving_review:
+          value: not raised with the Client
+          source: convention, no source (docs/research/3pl-defaults.md, Proposed Defaults)
+          reasoning: >-
+            Only FSN N and Obsolete Items are raised with the Client.
+      S:
+        slow_and_non_moving_review:
+          value: not raised with the Client
+          source: convention, no source (docs/research/3pl-defaults.md, Proposed Defaults)
+          reasoning: >-
+            Only FSN N and Obsolete Items are raised with the Client; a slow mover is still
+            picked within the FSN Look-back Window.
+      N:
+        storage_zone:
+          value: reserve
+          source: >-
+            convention, no source (principle: Bartholdi & Hackman, Warehouse & Distribution
+            Science 0.98.1, §8.4, Fig. 8.4, p. 111)
+          reasoning: >-
+            Not picked in the FSN Look-back Window, so it goes to reserve whatever its ABC
+            class.
+        cycle_count_frequency:
+          value: 1 count a year
+          source: convention, no source
+          reasoning: >-
+            Not handled, so rarely miscounted; counted once a year, plus the
+            event-triggered counts.
+        pick_face:
+          value: none
+          source: >-
+            convention, no source (mechanism: SAP EWM 9.0, Replenishment Control;
+            Microsoft, Dynamics 365 Replenishment overview; Oracle WMS Cloud 26A, ch. 10)
+          reasoning: >-
+            An Item no one picks needs no Pick Face.
+        pick_face_replenishment:
+          value: none (picked from reserve)
+          source: >-
+            convention, no source (mechanism: Microsoft, Dynamics 365 Replenishment
+            overview; SAP EWM 9.0, Replenishment Control)
+          reasoning: >-
+            With no Pick Face there is nothing to replenish; a rare pick is made from
+            reserve.
+        slow_and_non_moving_review:
+          value: raised with the Client
+          source: convention, no source (docs/research/3pl-defaults.md, Proposed Defaults)
+          reasoning: >-
+            Stock with no pick for the whole FSN Look-back Window, but not yet Obsolete, is
+            a review list to raise with the Client.
+  lifecycle_classes:
+    New:
+      storage_zone:
+        value: standard
+        source: >-
+          convention, no source (principle: Bartholdi & Hackman, Warehouse & Distribution
+          Science 0.98.1, §6.2.2 and §14.2.1, p. 234)
+        reasoning: >-
+          Too new to be classed, so it takes a standard location until it is.
+      cycle_count_frequency:
+        value: 1 count when the Item leaves New
+        source: convention, no source
+        reasoning: >-
+          Counted once when it has enough history to be classed, then as its class says.
+      pick_face:
+        value: dynamic
+        source: >-
+          convention, no source (mechanism: SAP EWM 9.0, Replenishment Control; Microsoft,
+          Dynamics 365 Replenishment overview; Oracle WMS Cloud 26A, ch. 10)
+        reasoning: >-
+          Its demand is not known yet, so it has a Pick Face only while it needs one.
+      pick_face_replenishment:
+        value: wave- or order-triggered until the Item is classed
+        source: >-
+          convention, no source (mechanism: Microsoft, Dynamics 365 Replenishment overview;
+          SAP EWM 9.0, Replenishment Control)
+        reasoning: >-
+          With no demand history, min/max has nothing to be set from.
+      slow_and_non_moving_review:
+        value: not raised with the Client
+        source: convention, no source (docs/research/3pl-defaults.md, Proposed Defaults)
+        reasoning: >-
+          Only FSN N and Obsolete Items are raised with the Client; a New Item has too
+          little history to be slow or non-moving.
+    Obsolete:
+      storage_zone:
+        value: reserve
+        source: >-
+          convention, no source (principle: Bartholdi & Hackman, Warehouse & Distribution
+          Science 0.98.1, §8.4, Fig. 8.4, p. 111)
+        reasoning: >-
+          No pick for a year or more: reserve, whatever class it had.
+      cycle_count_frequency:
+        value: 1 count a year, alongside the review with the Client
+        source: convention, no source
+        reasoning: >-
+          Counted when it is raised with the Client, so the review has a checked quantity.
+      pick_face:
+        value: none
+        source: >-
+          convention, no source (mechanism: SAP EWM 9.0, Replenishment Control; Microsoft,
+          Dynamics 365 Replenishment overview; Oracle WMS Cloud 26A, ch. 10)
+        reasoning: >-
+          An Item no one picks needs no Pick Face.
+      pick_face_replenishment:
+        value: none (picked from reserve)
+        source: >-
+          convention, no source (mechanism: Microsoft, Dynamics 365 Replenishment overview;
+          SAP EWM 9.0, Replenishment Control)
+        reasoning: >-
+          With no Pick Face there is nothing to replenish.
+      slow_and_non_moving_review:
+        value: raised with the Client
+        source: convention, no source (docs/research/3pl-defaults.md, Proposed Defaults)
+        reasoning: >-
+          Stock that has not been picked for a year or more is raised with the Client.

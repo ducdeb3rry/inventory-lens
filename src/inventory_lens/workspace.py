@@ -245,6 +245,7 @@ class Workspace:
         rows: list[list[Any]],
         class_summary: dict[str, Any],
         overrides: dict[str, str],
+        class_policies: dict[str, Any] | None = None,
     ) -> str:
         """Keep a Segmentation Run in a new folder under runs/, numbered 0001, 0002, ...:
         the classes as CSV and Excel, the Class Summary, a frozen copy of the plan and the
@@ -266,14 +267,52 @@ class Workspace:
         )
         self._write_yaml(folder / "class_summary.yaml", class_summary)
         self._write_yaml(folder / "plan.yaml", plan)
+        if class_policies is not None:
+            self._write_yaml(folder / "class_policies.yaml", class_policies)
         self._write_yaml(folder / "run.yaml", {
             "run": run_id,
             "ran_at": now(),
             "defaults_version": plan["defaults_version"],
             "data_sources": plan["data_sources"],
             "overrides": overrides,
+            **({"policy_library_version": class_policies["policy_library_version"]}
+               if class_policies is not None else {}),
         })
         return run_id
+
+    def _kept_run(self, run_id: str) -> Path:
+        folder = self.run_folder(run_id)
+        if not run_id.isdigit() or not (folder / "run.yaml").is_file():
+            kept = ", ".join(run["run"] for run in self.runs()) or "none yet"
+            raise WorkspaceError(
+                f"There is no Segmentation Run {run_id!r} in this Workspace. Runs: {kept}."
+            )
+        return folder
+
+    def class_policies(self, run_id: str) -> dict[str, Any]:
+        """The Class Policies frozen with Segmentation Run `run_id`, as the Policy Library
+        gave them when it ran."""
+        path = self._kept_run(run_id) / "class_policies.yaml"
+        if not path.is_file():
+            raise WorkspaceError(
+                f"Segmentation Run {run_id} was made before runs kept Class Policies, so it "
+                "has none. Run the Segmentation Plan again for Class Policies."
+            )
+        return self._read_yaml(path)
+
+    def advice(self, run_id: str) -> dict[str, Any]:
+        """The LLM's Advice on Segmentation Run `run_id`'s Class Policies, kept apart from
+        them, by segmentation and class."""
+        path = self._kept_run(run_id) / "advice.yaml"
+        return dict(self._read_yaml(path).get("advice", {})) if path.is_file() else {}
+
+    def record_advice(self, run_id: str, advice: dict[str, Any]) -> None:
+        self._write_yaml(self._kept_run(run_id) / "advice.yaml", {"advice": advice})
+
+    def write_class_policies(self, run_id: str, markdown: str) -> Path:
+        path = self._kept_run(run_id) / "class_policies.md"
+        path.write_text(markdown, encoding="utf-8")
+        return path
 
     def run_folder(self, run_id: str) -> Path:
         return self.root / "runs" / run_id

@@ -94,3 +94,13 @@ def test_the_instructions_keep_the_llms_narrative_apart_from_the_discovery_repor
         assert f"`{tool}`" in skill, tool
     assert "the engine writes every number in it" in skill
     assert "never state a number it did not give" in skill
+
+
+def test_the_instructions_report_class_policies_as_returned_and_label_advice() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    for tool in ("record_advice", "render_class_policies"):
+        assert f"`{tool}`" in skill, tool
+    assert "Report each Class Policy as returned" in skill
+    assert "label it as Advice" in skill
+    assert "Advice never carries a number" in skill
