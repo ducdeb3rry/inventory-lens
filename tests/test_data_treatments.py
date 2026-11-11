@@ -649,3 +649,20 @@ async def test_the_messy_data_organization_is_classed_under_other_data_treatment
     abc = run["class_summary"]["ABC"]
     assert abc["total_units_picked"] == total
     assert [(c["class"], c["items"], c["units_picked"]) for c in abc["classes"]] == classes
+
+
+async def test_the_discovery_report_gives_every_data_issue_count_of_the_messy_data_organization(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # The report lists the confirmed Data Landscape Summary's Measures, whatever they are.
+    workspace = await _messy(engine, tmp_path)
+
+    report = (await engine.call("render_discovery_report", workspace=workspace))["report"]
+
+    for measure, count in [
+        ("returns", MESSY_RETURNS), ("negative_quantities", MESSY_NEGATIVE_PICKS),
+        ("outliers", MESSY_OUTLIERS), ("internal_moves", MESSY_INTERNAL_MOVES),
+        ("adjustments", MESSY_ADJUSTMENTS), ("new_items", len(MESSY_NEW)),
+        ("obsolete_items", len(MESSY_OBSOLETE)),
+    ]:
+        assert f"| {measure} | {count} |" in report, measure
