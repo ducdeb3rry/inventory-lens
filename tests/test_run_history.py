@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from conftest import Engine, acknowledged_workspace, new_session
-from test_segmentation import HAND_ITEMS, HAND_MOVEMENTS, _hand_made, _mapped
+from test_segmentation import DEFAULTS_VERSION, HAND_ITEMS, HAND_MOVEMENTS, _hand_made, _mapped
 
 pytestmark = pytest.mark.anyio
 
@@ -68,7 +68,7 @@ async def test_runs_are_listed_with_their_date_plan_summary_and_defaults_version
         frozen = _yaml(Path(workspace) / "runs" / run["run"] / "run.yaml")
         assert run["ran_at"] == frozen["ran_at"]
         datetime.fromisoformat(run["ran_at"])
-        assert run["defaults_version"] == "1.0.0"
+        assert run["defaults_version"] == DEFAULTS_VERSION
         assert run["folder"] == str(Path(workspace).resolve() / "runs" / run["run"])
     assert listed[0]["ran_at"] <= listed[1]["ran_at"]
     # Each run is summarized from the plan it used, not the plan as it is now.

@@ -45,6 +45,13 @@ class Measurements:
         date when there is less history than that."""
         return _look_back_start(self.earliest, self.latest, self.look_back_weeks)
 
+    @property
+    def look_back_days(self) -> int:
+        """How many days the Look-back Window spans."""
+        if self.look_back_start is None or self.latest is None:
+            return 0
+        return (self.latest - self.look_back_start).days + 1
+
     def summary(self) -> dict[str, Any]:
         return {
             "movements": self.movements,
