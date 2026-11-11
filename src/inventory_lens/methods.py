@@ -32,9 +32,6 @@ class Requirement:
     name: str
     description: str
     check: Check
-    # Whether the Analyst may override a verdict that is Infeasible because this
-    # requirement is not met.
-    overridable: bool = True
 
 
 @dataclass(frozen=True)
@@ -746,32 +743,39 @@ def _confirmed_classes(measured: Measurements, _: Defaults) -> tuple[str, str]:
         f"the Analyst's Confirmation, Criticality Rules give "
         f"{counts['conflicting_rules']:,} Items different classes, and "
         f"{counts['to_propose']:,} have no Criticality Rule, label or proposal. An Item's "
-        "criticality is never invented, so VED cannot be applied, even under an Override, "
-        "until every Item has a confirmed class."
+        "criticality is never invented: under an Override, VED classes only the Items with "
+        "a confirmed class, and the others have no VED class."
     )
 
 
 def _classify_ved(
     con: duckdb.DuckDBPyConnection, parameters: dict[str, Any], measured: Measurements
 ) -> Classed:
-    """Class every Item by the VED class the Analyst confirmed, with its source and, for a
-    class from a Criticality Rule, the rule's number: Vital first, then Essential and
-    Desirable, each by Client and item code."""
+    """Class every Item with a VED class the Analyst confirmed by that class, with its
+    source and, for a class from a Criticality Rule, the rule's number: Vital first, then
+    Essential and Desirable, each by Client and item code. An Item with no confirmed class,
+    which VED's Feasibility Verdict allows only under the Analyst's Override, is never given
+    one: it is left unclassed, and the summary counts it by where its class stands."""
     ved = measured.ved_classes
     assert ved is not None, "VED classes are applied to the data before VED runs"
-    if len(ved.confirmed) < len(ved.items):
-        raise ValueError("VED classes Items only once every Item has a confirmed class.")
-    items = sorted(ved.items, key=lambda item: VED_CLASSES.index(str(item.ved_class)))
+    items = sorted(ved.confirmed, key=lambda item: VED_CLASSES.index(str(item.ved_class)))
     classed = [
         ItemClass(item.item.client, item.item.item_code, (item.source, item.rule),
                   str(item.ved_class))
         for item in items
     ]
+    counts = ved.counts()
     return Classed(classed, {
         "items": len(classed),
         "criticality_rules": len(ved.rules),
         "sources": ved.by_source(),
         "classes": class_counts(classed, VED_CLASSES),
+        "unclassed": {
+            "items": counts["items"] - counts["confirmed"],
+            "awaiting_confirmation": counts["awaiting_confirmation"],
+            "conflicting_rules": counts["conflicting_rules"],
+            "nothing_recorded": counts["to_propose"],
+        },
     })
 
 
@@ -791,7 +795,7 @@ VED = Method(
     requirements=(
         Requirement("confirmed_classes", "Every Item has a VED class the Analyst confirmed: "
                     "from a Criticality Rule, their label, or a proposal they confirmed.",
-                    _confirmed_classes, overridable=False),
+                    _confirmed_classes),
         Requirement("scale", "The data is within the supported scale.", _scale),
     ),
     classify=_classify_ved,

@@ -106,3 +106,5 @@ def test_the_instructions_ask_for_criticality_rules_then_propose_then_get_confir
     assert steps == sorted(steps)
     assert "Never confirm a VED class on the Analyst's behalf" in skill
     assert "Handling Attributes are never criticality" in skill
+    assert "show them how many Items would be left with no VED class" in skill
+    assert "before recording their Override" in skill

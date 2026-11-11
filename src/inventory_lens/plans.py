@@ -433,11 +433,6 @@ def override_problem(
     before the data or the plan changed, does not hold."""
     if verdict["verdict"] != INFEASIBLE:
         return None
-    if verdict.get("overridable") is False:
-        return (
-            f"{name} is Infeasible with {under}: {verdict['reason']} This verdict cannot be "
-            f"overridden: leave {name} out until the data meets its Method Requirements."
-        )
     if override is None:
         return (
             f"{name} is Infeasible with {under}: {verdict['reason']} Including it needs an "

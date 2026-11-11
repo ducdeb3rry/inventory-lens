@@ -18,10 +18,7 @@ _LOOK_BACK = ("look_back_window", "look_back_picks", "negative_picks")
 
 
 def verdict(method: Method, measured: Measurements, defaults: Defaults) -> dict[str, Any]:
-    """The method's Feasibility Verdict. `overridable` is false when a requirement that is
-    not met cannot be overridden by the Analyst."""
     requirements = []
-    overridable = True
     for requirement in method.requirements:
         status, detail = requirement.check(measured, defaults)
         requirements.append({
@@ -30,8 +27,6 @@ def verdict(method: Method, measured: Measurements, defaults: Defaults) -> dict[
             "status": status,
             "detail": detail,
         })
-        if status == UNMET and not requirement.overridable:
-            overridable = False
     unmet = [r["detail"] for r in requirements if r["status"] == UNMET]
     caveats = [r["detail"] for r in requirements if r["status"] == CAVEAT]
     summary = measured.summary()
@@ -42,7 +37,6 @@ def verdict(method: Method, measured: Measurements, defaults: Defaults) -> dict[
         "verdict": INFEASIBLE if unmet else WITH_CAVEATS if caveats else FEASIBLE,
         "reason": " ".join(unmet) or None,
         "caveats": caveats,
-        "overridable": overridable,
         "requirements": requirements,
         "measured": summary,
     }

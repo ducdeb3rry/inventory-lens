@@ -449,27 +449,11 @@ async def test_ved_feasibility_reflects_how_many_items_have_confirmed_classes(
     # Proposals count only once the Analyst confirms them.
     assert "3 of 8 Items" in proposed["reason"]
     assert "5 proposals await the Analyst's Confirmation" in proposed["reason"]
-    assert before["overridable"] is False
     assert confirmed["verdict"] == "feasible"
     assert confirmed["reason"] is None
     detail = confirmed["requirements"][0]["detail"]
     assert "Every one of the 8 Items has a VED class the Analyst confirmed" in detail
     assert "3 by Criticality Rules" in detail and "5 by proposals" in detail
-
-
-async def test_an_infeasible_ved_cannot_be_overridden(engine: Engine, tmp_path: Path) -> None:
-    workspace = await _mapped(engine, tmp_path)
-    await complete_discovery(engine, workspace)
-    plan = await engine.call("draft_segmentation_plan", workspace=workspace)
-
-    error = await engine.call_error(
-        "update_segmentation_plan", workspace=workspace,
-        changes={"methods": {"VED": {"override": "Run it anyway."}}},
-    )
-
-    assert plan["methods"]["VED"]["included"] is False
-    assert plan["methods"]["VED"]["left_out_by"] == "Inventory Lens"
-    assert "VED is Infeasible" in error and "cannot be overridden" in error
 
 
 # --- ABC-VED -------------------------------------------------------------------------------
@@ -636,3 +620,141 @@ async def test_an_item_kept_out_of_abc_keeps_its_ved_class_but_has_no_abc_ved_cl
     ]
     assert summary["ABC-VED"]["items"] == 1
     assert summary["ABC-VED"]["grid"]["A"]["V"]["items"] == 1
+
+
+# --- VED under an Override --------------------------------------------------------------------
+
+async def _discovered(engine: Engine, workspace: str) -> None:
+    """Confirm the Data Landscape and complete Discovery, every other Interview Topic marked
+    not applicable."""
+    await engine.call("summarize_data_landscape", workspace=workspace)
+    await engine.call("confirm_data_landscape", workspace=workspace)
+    for topic in ("objectives", "operating_model", "target_kpis", "preferences"):
+        await engine.call(
+            "set_interview_topic_status", workspace=workspace, topic=topic,
+            status="not_applicable", reason="Not relevant for this test.",
+        )
+    await engine.call("complete_discovery", workspace=workspace)
+
+
+OVERRIDE = "Slot the Items we know are Vital now; the rest can follow."
+
+
+async def _overridden(engine: Engine, tmp_path: Path) -> str:
+    """VED confirmed for 4 of the 8 Items and applied, with ABC-VED, under the Analyst's
+    Override. Rule 1 makes MEDILINK's 3 Medical Items Vital; rules 2 and 3 disagree on
+    GLOVES-M (E and D) and neither is narrower; BLEACH-5L's proposal is confirmed, KETTLE's
+    awaits Confirmation, and CANDLE and VASE have nothing recorded."""
+    workspace = await _mapped(engine, tmp_path)
+    await engine.call(
+        "record_criticality_rules", workspace=workspace, answer=ANSWER, rules=[
+            MEDICAL_IS_VITAL,
+            {"condition": {"client": "MEDILINK"}, "ved_class": "E",
+             "commitment": "Every MEDILINK Item ships within 24 hours."},
+            {"condition": {"category": "Consumables"}, "ved_class": "D",
+             "commitment": "Consumables carry no service commitment."},
+        ],
+    )
+    await engine.call("propose_ved_classes", workspace=workspace, proposals=PROPOSALS[1:3])
+    await engine.call(
+        "confirm_ved_classes", workspace=workspace, confirmations=[_confirmation(PROPOSALS[1])],
+    )
+    await _discovered(engine, workspace)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    return workspace
+
+
+async def test_ved_runs_under_an_override_classing_only_the_items_with_a_confirmed_class(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _overridden(engine, tmp_path)
+    feasibility = _ved(await engine.call("check_feasibility", workspace=workspace))
+
+    plan = await engine.call(
+        "update_segmentation_plan", workspace=workspace, changes={
+            "methods": {"VED": {"override": OVERRIDE}},
+            "choices": {"combined_segmentations": {
+                "value": ["ABC-XYZ", "ABC-VED"], "reasoning": "Vital Items go in the golden zone.",
+            }},
+        },
+    )
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    run = await engine.call("run_segmentation", workspace=workspace)
+
+    assert feasibility["verdict"] == "infeasible"
+    assert "4 of 8 Items have a VED class the Analyst confirmed" in feasibility["reason"]
+    ved = plan["methods"]["VED"]
+    assert (ved["included"], ved["override"]["reason"]) == (True, OVERRIDE)
+    with (Path(workspace) / "runs" / run["run"] / "classes.csv").open(newline="") as stream:
+        rows = {row["item_code"]: row for row in csv.DictReader(stream)}
+    classed = {"INSULIN-PEN": "V", "SYRINGE-5ML": "V", "OXYGEN-2L": "V", "BLEACH-5L": "D"}
+    assert {item: row["ved_class"] for item, row in rows.items()} == {
+        item: classed.get(item, "") for item in HAND_ABC
+    }
+    for item in ("GLOVES-M", "KETTLE", "CANDLE", "VASE"):
+        assert rows[item]["ved_source"] == rows[item]["ved_rule"] == "", item
+        assert rows[item]["abc_ved_class"] == "", item
+        assert rows[item]["abc_class"] == HAND_ABC[item], item
+    assert {item: rows[item]["abc_ved_class"] for item in classed} == {
+        item: HAND_ABC[item] + ved_class for item, ved_class in classed.items()
+    }
+    summary = run["class_summary"]["VED"]
+    assert summary["verdict"] == "infeasible"
+    assert summary["override"]["reason"] == OVERRIDE
+    assert summary["items"] == 4
+    assert [(c["class"], c["items"]) for c in summary["classes"]] == [("V", 3), ("E", 0), ("D", 1)]
+    assert summary["unclassed"] == {
+        "items": 4, "awaiting_confirmation": 1, "conflicting_rules": 1, "nothing_recorded": 2,
+    }
+    combined = run["class_summary"]["ABC-VED"]
+    assert combined["items"] == 4
+    assert {
+        row: {column: cell["items"] for column, cell in cells.items()}
+        for row, cells in combined["grid"].items()
+    } == {
+        "A": {"V": 2, "E": 0, "D": 0},
+        "B": {"V": 0, "E": 0, "D": 1},
+        "C": {"V": 1, "E": 0, "D": 0},
+    }
+    runs = await engine.call("list_segmentation_runs", workspace=workspace)
+    assert runs["runs"][-1]["overrides"] == {"VED": OVERRIDE}
+
+
+async def test_the_override_of_ved_lapses_once_every_item_has_a_confirmed_class(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _overridden(engine, tmp_path)
+    await engine.call(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"methods": {"VED": {"override": OVERRIDE}}},
+    )
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+
+    await engine.call(
+        "confirm_ved_classes", workspace=workspace, confirmations=[
+            {"client": "MEDILINK", "item_code": "GLOVES-M", "ved_class": "E"},
+            _confirmation(PROPOSALS[2]),
+            {"client": "HOMEWARE", "item_code": "CANDLE", "ved_class": "D"},
+            {"client": "HOMEWARE", "item_code": "VASE", "ved_class": "D"},
+        ],
+    )
+    run = await engine.call("run_segmentation", workspace=workspace)
+    plan = await engine.call(
+        "update_segmentation_plan", workspace=workspace,
+        changes={"choices": {"combined_segmentations": {
+            "value": ["ABC-VED"], "reasoning": "Vital Items go in the golden zone.",
+        }}},
+    )
+
+    ved = run["class_summary"]["VED"]
+    assert ved["verdict"] == "feasible"
+    assert "override" not in ved
+    assert ved["items"] == 8
+    assert ved["unclassed"] == {
+        "items": 0, "awaiting_confirmation": 0, "conflicting_rules": 0, "nothing_recorded": 0,
+    }
+    runs = await engine.call("list_segmentation_runs", workspace=workspace)
+    assert runs["runs"][-1]["overrides"] == {}
+    assert plan["methods"]["VED"]["included"] is True
+    assert plan["methods"]["VED"]["verdict"] == "feasible"
+    assert "override" not in plan["methods"]["VED"]
