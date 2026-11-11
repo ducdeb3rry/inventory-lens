@@ -3,8 +3,8 @@ returns, negative quantities, outliers, internal moves and adjustments, and the 
 that are New or Obsolete. Each is counted deterministically (ADR-0001); the Segmentation
 Plan gives each kind of data issue a Data Treatment, and each Item a Lifecycle Class.
 
-The SQL here reads the canonical `movements` view or a table of the same shape (client,
-item_code, date, quantity, movement_code, movement_type)."""
+The SQL here reads the canonical `movements` view, or a table made from it, and needs its
+columns client, item_code, date, quantity and movement_type; any others are left alone."""
 
 from __future__ import annotations
 

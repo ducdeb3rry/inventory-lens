@@ -97,10 +97,12 @@ def apply(con: duckdb.DuckDBPyConnection, parameters: dict[str, Any]) -> None:
     negative = parameters["negative_quantities"]
     quantity = "-quantity" if negative == ABSOLUTE else "quantity"
     con.execute("ALTER VIEW movements RENAME TO canonical_movements")
+    # Every column of the canonical Movements is carried through; only the quantity, or
+    # whether the Movement is kept at all, is treated.
     con.execute(
-        "CREATE TEMP TABLE signed_movements AS SELECT client, item_code, date, "
-        f"CASE WHEN {picked} AND quantity < 0 THEN {quantity} ELSE quantity END AS quantity, "
-        "movement_code, movement_type FROM canonical_movements"
+        "CREATE TEMP TABLE signed_movements AS SELECT * REPLACE ("
+        f"CASE WHEN {picked} AND quantity < 0 THEN {quantity} ELSE quantity END AS quantity) "
+        "FROM canonical_movements"
         + (f" WHERE NOT coalesce({picked} AND quantity < 0, false)" if negative == EXCLUDED else "")
     )
     outliers = parameters["outliers"]
@@ -109,10 +111,9 @@ def apply(con: duckdb.DuckDBPyConnection, parameters: dict[str, Any]) -> None:
     con.execute(
         f"CREATE TEMP TABLE treated_movements AS WITH caps AS "
         f"({outlier_cap('signed_movements', demand, multiple)}) "
-        "SELECT client, item_code, date, "
+        "SELECT signed_movements.* REPLACE ("
         + (f"CASE WHEN {outlier} THEN cap ELSE quantity END" if outliers == CAPPED else "quantity")
-        + " AS quantity, movement_code, movement_type "
-        "FROM signed_movements LEFT JOIN caps USING (client, item_code)"
+        + " AS quantity) FROM signed_movements LEFT JOIN caps USING (client, item_code)"
         + (f" WHERE NOT {outlier}" if outliers == EXCLUDED else "")
     )
     con.execute("CREATE TEMP VIEW movements AS SELECT * FROM treated_movements")
