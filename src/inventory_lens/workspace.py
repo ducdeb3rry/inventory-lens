@@ -152,13 +152,13 @@ class Workspace:
         return dict(landscape["field_mapping"])
 
     def record_landscape_summary(self, summary: dict[str, Any]) -> None:
-        """Keep the Data Landscape summary last shown to the Analyst until they confirm it."""
+        """Keep the Data Landscape Summary last shown to the Analyst until they confirm it."""
         self._write_yaml(self._summary_file, {**summary, "summarized_at": now()})
 
     def landscape_summary(self) -> dict[str, Any]:
         if not self._summary_file.exists():
             raise WorkspaceError(
-                "No Data Landscape summary is waiting for Confirmation. Call "
+                "No Data Landscape Summary is waiting for Confirmation. Call "
                 "summarize_data_landscape, show the Analyst the summary, and confirm once "
                 "they agree."
             )
@@ -174,7 +174,7 @@ class Workspace:
         return dict(landscape["confirmation"])
 
     def landscape_confirmation(self) -> dict[str, Any] | None:
-        """The Data Landscape summary the Analyst confirmed, with the Field Mapping digest
+        """The Data Landscape Summary the Analyst confirmed, with the Field Mapping digest
         and Data Source fingerprints it was measured from, or None."""
         confirmation = self.data_landscape().get("confirmation")
         return dict(confirmation) if confirmation is not None else None

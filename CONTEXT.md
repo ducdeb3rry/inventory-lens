@@ -71,7 +71,7 @@ Inventory Lens inspecting Data Sources directly to infer their structure, conten
 _Avoid_: Scanning, data audit
 
 **Target KPI**:
-An inventory performance measure the Analyst cares about, such as turnover or fill rate, captured in the Interview to shape the Segmentation Plan. Inventory Lens does not compute it.
+An inventory performance indicator the Analyst cares about, such as turnover or fill rate, captured in the Interview to shape the Segmentation Plan. Inventory Lens does not compute it.
 _Avoid_: Metric, goal
 
 **Interview**:
@@ -93,6 +93,14 @@ _Avoid_: Validation, approval, sign-off
 **Data Landscape**:
 Inventory Lens's confirmed understanding of what data an organization has, how it is structured, and how complete and reliable it is.
 _Avoid_: Data inventory, data map, schema
+
+**Measure**:
+One quantity Inventory Lens computes from the data through the confirmed Field Mapping, such as the days of history or the number of Clients. Only measured values count, never what the Analyst stated.
+_Avoid_: Metric, statistic, figure, KPI
+
+**Data Landscape Summary**:
+The Data Landscape as measured: each mapped part of the Canonical Model with its Data Source, and each Measure with its value. It is what the Analyst confirms and what Discrepancies are checked against.
+_Avoid_: Profile, overview, data report
 
 **Discovery Report**:
 The deliverable of Discovery: the Data Landscape, an assessment of data quality, which Segmentation Methods are feasible, and which are recommended.
@@ -117,8 +125,12 @@ The data a Segmentation Method needs in order to be applied, such as required fi
 _Avoid_: Prerequisites, preconditions
 
 **Feasibility Verdict**:
-Whether the Data Landscape meets a Segmentation Method's Method Requirements: Feasible, Feasible with Caveats, or Infeasible with a stated reason. The Analyst may override an Infeasible verdict, and the override is recorded in the Segmentation Plan.
+Whether the Data Landscape meets a Segmentation Method's Method Requirements: Feasible, Feasible with Caveats, or Infeasible with a stated reason. The Analyst may override an Infeasible verdict, and the Override is recorded in the Segmentation Plan.
 _Avoid_: Eligibility, readiness score
+
+**Override**:
+The Analyst's decision, recorded in the Segmentation Plan with their reason, to apply a Segmentation Method despite an Infeasible Feasibility Verdict. It holds only while the method is Infeasible for the reason that was overridden.
+_Avoid_: Exception, waiver, bypass, force
 
 **Segmentation Method**:
 A rule for sorting items into classes along one dimension. The supported methods are ABC, XYZ, VED, FSN and HML.
@@ -177,6 +189,10 @@ _Avoid_: Pseudo-class, exclusion, status
 **Segmentation Plan**:
 The editable record of which Segmentation Methods and Combined Segmentations to apply and with which parameters, each with the reasoning behind it. Inventory Lens proposes it from Discovery; the Analyst may change it.
 _Avoid_: Settings, configuration, preferences
+
+**Left-out Method**:
+A Segmentation Method the Segmentation Plan does not apply, recorded with who left it out: Inventory Lens, because it is Infeasible, or the Analyst, whose reason stands whatever its Feasibility Verdict becomes.
+_Avoid_: Excluded method, disabled method, dropped method
 
 **Segmentation Run**:
 Applying a Segmentation Plan to the data to give each item its class. It happens only when the Analyst explicitly asks for it. Every Segmentation Run is kept, together with the plan it used and a fingerprint of the Data Sources.

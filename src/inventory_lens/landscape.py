@@ -1,4 +1,4 @@
-"""The Data Landscape summary: what the data holds, as measured through the confirmed
+"""The Data Landscape Summary: what the data holds, as measured through the confirmed
 Field Mapping, for the Analyst to confirm and for Discrepancies to be checked against."""
 
 from __future__ import annotations
