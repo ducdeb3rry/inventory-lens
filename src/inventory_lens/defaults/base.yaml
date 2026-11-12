@@ -22,11 +22,12 @@ values:
       asks for another Segmentation Level; the Class Summary then breaks each class down
       by Client. The Analyst may instead class Items within each Client, each Client's
       Items ranked only against each other, as the Client would see them; or Stocking
-      Points, each Item at each site (such as a warehouse or store) ranked against the
-      other Stocking Points of the same site, which needs Movements that name their site.
-      At the Stocking Point level each Stocking Point gets its own Lifecycle Class, from
-      the first Movement and the last pick at its site, so an Item newly stocked at one
-      site is New there only; Data Treatments apply to the Movements as at any level.
+      Points, each Item at each Site (such as a warehouse or store) ranked against the
+      other Stocking Points of the same Site, which needs Movements that name their Site;
+      a Location, such as a bin or slot, is not a Site. At the Stocking Point level each
+      Stocking Point gets its own Lifecycle Class, from the first Movement and the last
+      pick at its Site, so an Item newly stocked at one Site is New there only; Data
+      Treatments apply to the Movements as at any level.
   demand.movement_types:
     applies_to: Data Treatment
     value: [pick]

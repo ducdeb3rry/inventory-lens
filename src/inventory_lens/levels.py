@@ -48,10 +48,10 @@ class Level:
 
 
 NO_SITE = (
-    "The Field Mapping maps no site for the Movements, so there are no Stocking Points to "
+    "The Field Mapping maps no Site for the Movements, so there are no Stocking Points to "
     "class: a Stocking Point is an Item at one Site, such as a warehouse, distribution "
-    "center or store. A bin or slot (the Movements' location) is not a site. Map the "
-    "column that names each Movement's Site, if a Data Source has one."
+    "center or store. A Location, such as a bin or slot, is not a Site. Map the column "
+    "that names each Movement's Site, if a Data Source has one."
 )
 
 
@@ -61,9 +61,9 @@ def _sites(measured: Measurements, _: Defaults) -> tuple[str, str]:
     if measured.unsited_picks:
         return CAVEAT, (
             f"{measured.unsited_picks:,} of the {measured.pick_movements:,} pick Movements "
-            "name no site, so they belong to no Stocking Point and are left out."
+            "name no Site, so they belong to no Stocking Point and are left out."
         )
-    return MET, f"Every pick Movement names its site, of {measured.sites:,} sites."
+    return MET, f"Every pick Movement names its Site, of {measured.sites:,} Sites."
 
 
 ITEMS_WAREHOUSE_WIDE = Level("items_warehouse_wide", ITEM, None, by_client=True)

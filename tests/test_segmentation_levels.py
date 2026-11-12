@@ -191,7 +191,7 @@ async def test_the_drafted_plan_classes_items_warehouse_wide_and_explains_the_ot
     assert level["value"] == WAREHOUSE_WIDE
     # The reasoning tells the Analyst what each level does, and how Lifecycle Classes are
     # given at the Stocking Point level.
-    for words in ("within each Client", "Stocking Point", "site", "Lifecycle Class"):
+    for words in ("within each Client", "Stocking Point", "Site", "Lifecycle Class"):
         assert words in level["reasoning"], words
 
 
@@ -409,7 +409,7 @@ async def test_stocking_points_have_a_caveat_for_picks_that_name_no_site(
 
     for name, method in plan["methods"].items():
         assert method["verdict"] == "feasible_with_caveats", name
-        assert "1 of the 293 pick Movements name no site" in method["reasoning"], name
+        assert "1 of the 293 pick Movements name no Site" in method["reasoning"], name
         assert run["class_summary"][name]["verdict"] == "feasible_with_caveats"
     # Warehouse-wide, the site does not matter: every method is Feasible.
     feasibility = await engine.call("check_feasibility", workspace=workspace)
@@ -460,8 +460,8 @@ async def test_stocking_points_are_refused_when_the_movements_name_no_site(
     )
 
     assert "segmentation_level" in error
-    assert "no site" in error
-    assert "A bin or slot (the Movements' location) is not a site" in error
+    assert "no Site" in error
+    assert "A Location, such as a bin or slot, is not a Site" in error
     # Refused as a level, not as Infeasible methods to override.
     assert "override" not in error
     assert plan_file.read_text(encoding="utf-8") == before
@@ -479,7 +479,7 @@ async def test_a_plan_edited_by_hand_to_stocking_points_without_a_site_is_refuse
     error = await engine.call_error("confirm_segmentation_plan", workspace=workspace)
 
     assert "segmentation_level" in error
-    assert "no site" in error
+    assert "no Site" in error
 
 
 # --- Data Treatments at every level --------------------------------------------------------------

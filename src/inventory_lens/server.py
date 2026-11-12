@@ -421,7 +421,15 @@ def create_server() -> MCPServer:
         {"value": ["pick"], "reasoning": ...}}, "methods": {"ABC": {"parameters":
         {"abc.cut_offs": {"value": {"A": 70, "B": 90}, "reasoning": ...}}}}}. The choice
         `combined_segmentations` lists the Combined Segmentations to produce, such as
-        ["ABC-XYZ", "ABC-FSN"], each needing every method it combines in the plan. Each value
+        ["ABC-XYZ", "ABC-FSN"], each needing every method it combines in the plan. The
+        choice `segmentation_level` is items_warehouse_wide (every Item ranked against all
+        the others), items_within_each_client (each Client's Items ranked against each
+        other) or stocking_points (each Item at each Site, ranked against the other
+        Stocking Points of its Site); stocking_points is refused when the Field Mapping
+        maps no Site for the Movements, since a Location such as a bin is not a Site, and
+        no override can make up for it. Each method's Feasibility Verdict is checked at
+        the plan's level: picks that name no Site are a caveat at the Stocking Point
+        level. Each value
         needs the Analyst's `reasoning`, in English, and is recorded with source
         "Analyst". A method may also take `included` (true or false; leaving it out needs
         the Analyst's `reasoning`) and `override`: the Analyst's reason, in English, for
@@ -475,7 +483,17 @@ def create_server() -> MCPServer:
         and joint classes (CSV and Excel), the Class Summary (with each method's verdict and
         any override applied, and a grid for each Combined Segmentation) and a frozen copy
         of the plan to a new folder under runs/, and returns the
-        Class Summary."""
+        Class Summary.
+
+        What is classed follows the plan's Segmentation Level. Warehouse-wide, the classes
+        file has one row per Item, and each method and Combined Segmentation in the Class
+        Summary has `by_client`: for each Client, its Items and, per class or cell, its
+        Items there, their `share_of_client_items` (of the Client's own Items) and the
+        Client's `client_share_of_class` (of all Items in the class). Within each Client,
+        the Class Summary gives the counts over every Item and `clients`, each Client's
+        own summary. At the Stocking Point level the classes file has one row per
+        Stocking Point, with its `site` and its own Lifecycle Class, and the Class Summary
+        counts `stocking_points`, with `sites`, each Site's own summary."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         plan = opened.plan()
