@@ -2,10 +2,10 @@
 
 `load` turns the mapped Data Sources into the views `movements` (client, item_code,
 date, quantity, movement_code, movement_type, order_ref, order_line, site) and, when an
-Item Master is mapped, `item_master` (client, item_code, unit_of_measure, unit_price,
-unit_cost, length, width, height). Optional fields the Field Mapping does not map are
-NULL, and so are values that cannot be read as their field's type, so every later
-computation sees the same, measured data.
+Item Master is mapped, `item_master` (client, item_code, unit_price, unit_cost, length,
+width, height, unit_of_measure, description, category). Optional fields the Field Mapping
+does not map are NULL, and so are values that cannot be read as their field's type, so
+every later computation sees the same, measured data.
 """
 
 from __future__ import annotations
@@ -94,7 +94,9 @@ def load(con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping) -> None:
             "CREATE TEMP VIEW item_master AS SELECT DISTINCT "
             f"CAST({sql.quoted(columns['client'])} AS VARCHAR) AS client, "
             f"CAST({sql.quoted(columns['item_code'])} AS VARCHAR) AS item_code, "
-            f"{numbers}{_text(columns.get('unit_of_measure'))} AS unit_of_measure "
+            f"{numbers}{_text(columns.get('unit_of_measure'))} AS unit_of_measure, "
+            f"{_text(columns.get('description'))} AS description, "
+            f"{_text(columns.get('category'))} AS category "
             f"FROM {source.view} "
             f"WHERE {sql.quoted(columns['client'])} IS NOT NULL "
             f"AND {sql.quoted(columns['item_code'])} IS NOT NULL"

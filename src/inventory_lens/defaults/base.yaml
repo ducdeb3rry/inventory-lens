@@ -10,7 +10,7 @@
 # version is recorded as "<base version>+<name>.<overlay version>".
 #
 # The v1 values target the 3PL warehouse operator (ADR-0003).
-version: 1.3.1
+version: 1.3.2
 values:
   segmentation_level:
     applies_to: Segmentation Plan
@@ -260,7 +260,8 @@ values:
       New and Obsolete Items are kept out of the Segmentation Methods that class Items by
       their Movements, which would misclassify them: a New Item has too little history to
       be ranked fairly, and an Obsolete Item's old picks would still rank it. They are
-      listed with their Lifecycle Class instead. HML is not in the list: it classes Items
-      by unit price from the Item Master, not by Movements, and a New or Obsolete Item's
-      unit price says as much as any other's (an Obsolete Item of high value is still one
-      to store securely).
+      listed with their Lifecycle Class instead. VED and HML are not in the list: VED
+      classes Items by the Analyst's Criticality Rules and Confirmation, and HML by unit
+      price from the Item Master, not by Movements. A New or Obsolete Item is as critical to
+      its Client as any other, and its unit price says as much as any other's (an Obsolete
+      Item of high value is still one to store securely).

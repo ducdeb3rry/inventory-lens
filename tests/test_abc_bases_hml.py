@@ -378,7 +378,7 @@ async def test_hml_is_infeasible_without_prices_and_says_clients_would_need_to_s
     report = await engine.call("render_discovery_report", workspace=workspace)
 
     assert [verdict["method"] for verdict in feasibility["verdicts"]] == [
-        "ABC", "XYZ", "FSN", "HML",
+        "ABC", "XYZ", "VED", "FSN", "HML",
     ]
     hml = _verdict(feasibility, "HML")
     assert hml["verdict"] == "infeasible"

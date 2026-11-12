@@ -41,7 +41,7 @@ PARTS = {
     "item_master": Part(
         required=ITEM_IDENTITY,
         optional=("description", "category", "unit_cost", "unit_price", "unit_of_measure",
-                  "length", "width", "height", "weight"),
+                  "length", "width", "height", "weight", "handling_attributes"),
     ),
     "movements": Part(
         required=("date", *ITEM_IDENTITY, "quantity", "movement_type"),
@@ -96,6 +96,15 @@ FIELDS = {
     "height": Field(NUMBER, ("height", "chieu cao")),
     "weight": Field(NUMBER, (
         "weight", "gross weight", "net weight", "trong luong", "khoi luong", "can nang",
+    )),
+    # Physical or regulatory properties that limit where and how an Item may be stored. They
+    # are never criticality.
+    "handling_attributes": Field(TEXT, (
+        "handling attributes", "handling attribute", "handling", "handling class",
+        "handling code", "storage condition", "storage conditions", "storage requirement",
+        "hazmat", "hazardous", "hazard class", "dangerous goods", "dg class",
+        "temperature class", "temperature zone",
+        "dieu kien bao quan", "bao quan", "hang nguy hiem",
     )),
     "date": Field(DATE, (
         "date", "movement date", "transaction date", "trans date", "txn date", "posting date",

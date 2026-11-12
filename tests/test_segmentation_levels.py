@@ -207,9 +207,9 @@ async def test_the_analyst_chooses_each_segmentation_level(
         "value": level, "reasoning": REASON, "source": "Analyst",
         "changed_at": plan["choices"]["segmentation_level"]["changed_at"],
     }
-    # HML is left out: the Item Master gives no unit price.
+    # HML and VED are left out: there are no unit prices and no VED classes.
     assert {name: method["included"] for name, method in plan["methods"].items()} == {
-        "ABC": True, "XYZ": True, "FSN": True, "HML": False,
+        "ABC": True, "XYZ": True, "FSN": True, "HML": False, "VED": False,
     }
 
 
@@ -417,7 +417,8 @@ async def test_stocking_points_have_a_caveat_for_picks_that_name_no_site(
     feasibility = await engine.call("check_feasibility", workspace=workspace)
     assert {
         verdict["method"]: verdict["verdict"] for verdict in feasibility["verdicts"]
-    } == {"ABC": "feasible", "XYZ": "feasible", "FSN": "feasible", "HML": "infeasible"}
+    } == {"ABC": "feasible", "XYZ": "feasible", "FSN": "feasible", "HML": "infeasible",
+          "VED": "infeasible"}
 
 
 async def test_lifecycle_classes_at_stocking_points_follow_the_plan(
@@ -579,3 +580,53 @@ async def test_hml_compares_unit_prices_within_the_scope_of_each_level(
     hml = run["class_summary"]["HML"]
     assert "look_back_window" not in hml
     assert hml["segmentation_level"] == level
+
+
+# --- VED at every level ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("level", [WAREHOUSE_WIDE, WITHIN_EACH_CLIENT, STOCKING_POINTS])
+async def test_an_items_ved_class_reaches_each_of_its_stocking_points(
+    engine: Engine, tmp_path: Path, level: str
+) -> None:
+    # One Criticality Rule makes every BOREAL Item Vital; nothing is recorded for ACME's,
+    # so VED runs only under the Analyst's Override and ACME's Items stay unclassed. A
+    # Stocking Point has its Item's VED class: B-SPLIT is Vital at SGN and at HAN.
+    organization = generate("multi-site", tmp_path / "data", seed=1)
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    for path in organization.data_sources.values():
+        await engine.call("register_data_source", workspace=workspace, path=str(path))
+    await engine.call("validate_field_mapping", workspace=workspace, mapping=MULTI_SITE_MAPPING)
+    await engine.call("confirm_field_mapping", workspace=workspace)
+    await engine.call(
+        "record_criticality_rules", workspace=workspace,
+        answer="BOREAL's contract promises same-day dispatch of everything.",
+        rules=[{"condition": {"client": "BOREAL"}, "ved_class": "V",
+                "commitment": "BOREAL: same-day dispatch."}],
+    )
+    await engine.call("summarize_data_landscape", workspace=workspace)
+    await engine.call("confirm_data_landscape", workspace=workspace)
+    for topic in ("objectives", "operating_model", "target_kpis", "preferences"):
+        await engine.call(
+            "set_interview_topic_status", workspace=workspace, topic=topic,
+            status="not_applicable", reason="Not relevant for this test.",
+        )
+    await engine.call("complete_discovery", workspace=workspace)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    await _at_level(engine, workspace, level, methods={
+        "VED": {"override": "Class BOREAL's Items now; ACME's can follow."},
+    })
+
+    run = await _run(engine, workspace)
+
+    if level == STOCKING_POINTS:
+        assert _by_stocking_point(run, "ved_class") == {
+            point: "V" if point[0].startswith("B-") else "" for point in STOCKING_POINT_ABC
+        }
+        ved = run["class_summary"]["VED"]
+        assert ved["stocking_points"] == 5
+        assert sum(site["stocking_points"] for site in ved["sites"].values()) == 5
+    else:
+        assert _by_item(run, "ved_class") == {
+            item: "V" if item.startswith("B-") else "" for item in WAREHOUSE_WIDE_ABC
+        }
+        assert run["class_summary"]["VED"]["items"] == 5

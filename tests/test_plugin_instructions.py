@@ -102,3 +102,17 @@ def test_the_instructions_never_take_a_location_for_the_site() -> None:
     assert "a Location, such as a bin or slot, is never the Site" in skill
     assert "Stocking Points are refused when no Site is mapped" in skill
     assert "`share_of_client_items`" in skill and "`client_share_of_class`" in skill
+
+
+def test_the_instructions_ask_for_criticality_rules_then_propose_then_get_confirmation() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    steps = [skill.index(f"`{tool}`") for tool in (
+        "record_criticality_rules", "summarize_ved_classes", "propose_ved_classes",
+        "confirm_ved_classes",
+    )]
+    assert steps == sorted(steps)
+    assert "Never confirm a VED class on the Analyst's behalf" in skill
+    assert "Handling Attributes are never criticality" in skill
+    assert "show them how many Items would be left with no VED class" in skill
+    assert "before recording their Override" in skill
