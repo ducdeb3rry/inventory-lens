@@ -612,21 +612,40 @@ async def test_an_items_ved_class_reaches_each_of_its_stocking_points(
         )
     await engine.call("complete_discovery", workspace=workspace)
     await engine.call("draft_segmentation_plan", workspace=workspace)
-    await _at_level(engine, workspace, level, methods={
-        "VED": {"override": "Class BOREAL's Items now; ACME's can follow."},
-    })
+    await _at_level(
+        engine, workspace, level,
+        methods={"VED": {"override": "Class BOREAL's Items now; ACME's can follow."}},
+        choices={
+            "segmentation_level": {"value": level, "reasoning": REASON},
+            "combined_segmentations": {"value": ["ABC-XYZ", "ABC-VED"], "reasoning": REASON},
+        },
+    )
 
     run = await _run(engine, workspace)
 
+    # ABC-VED's joint class is the ABC class at the level followed by the VED class; an
+    # Item, or Stocking Point, with no VED class has none.
+    summary = run["class_summary"]
     if level == STOCKING_POINTS:
         assert _by_stocking_point(run, "ved_class") == {
             point: "V" if point[0].startswith("B-") else "" for point in STOCKING_POINT_ABC
         }
-        ved = run["class_summary"]["VED"]
-        assert ved["stocking_points"] == 5
-        assert sum(site["stocking_points"] for site in ved["sites"].values()) == 5
+        assert _by_stocking_point(run, "abc_ved_class") == {
+            point: abc + "V" if point[0].startswith("B-") and abc else ""
+            for point, abc in STOCKING_POINT_ABC.items()
+        }
+        assert summary["VED"]["stocking_points"] == 5
+        assert sum(site["stocking_points"] for site in summary["VED"]["sites"].values()) == 5
+        # At HAN: B-BIG is AV, B-SPLIT BV and B-MID CV.
+        han = summary["ABC-VED"]["sites"]["HAN"]["grid"]
+        assert [han[abc]["V"]["stocking_points"] for abc in "ABC"] == [1, 1, 1]
     else:
+        abc = WAREHOUSE_WIDE_ABC if level == WAREHOUSE_WIDE else WITHIN_EACH_CLIENT_ABC
         assert _by_item(run, "ved_class") == {
             item: "V" if item.startswith("B-") else "" for item in WAREHOUSE_WIDE_ABC
         }
-        assert run["class_summary"]["VED"]["items"] == 5
+        assert _by_item(run, "abc_ved_class") == {
+            item: abc[item] + "V" if item.startswith("B-") else "" for item in abc
+        }
+        assert summary["VED"]["items"] == 5
+        assert summary["ABC-VED"]["items"] == 5
