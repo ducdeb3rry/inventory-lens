@@ -207,8 +207,9 @@ async def test_the_analyst_chooses_each_segmentation_level(
         "value": level, "reasoning": REASON, "source": "Analyst",
         "changed_at": plan["choices"]["segmentation_level"]["changed_at"],
     }
+    # HML is left out: the Item Master gives no unit price.
     assert {name: method["included"] for name, method in plan["methods"].items()} == {
-        "ABC": True, "XYZ": True, "FSN": True,
+        "ABC": True, "XYZ": True, "FSN": True, "HML": False,
     }
 
 
@@ -407,13 +408,16 @@ async def test_stocking_points_have_a_caveat_for_picks_that_name_no_site(
     plan = await _at_level(engine, workspace, STOCKING_POINTS)
     run = await _run(engine, workspace)
 
-    for name, method in plan["methods"].items():
+    for name in ("ABC", "XYZ", "FSN"):
+        method = plan["methods"][name]
         assert method["verdict"] == "feasible_with_caveats", name
         assert "1 of the 293 pick Movements name no Site" in method["reasoning"], name
         assert run["class_summary"][name]["verdict"] == "feasible_with_caveats"
     # Warehouse-wide, the site does not matter: every method is Feasible.
     feasibility = await engine.call("check_feasibility", workspace=workspace)
-    assert {verdict["verdict"] for verdict in feasibility["verdicts"]} == {"feasible"}
+    assert {
+        verdict["method"]: verdict["verdict"] for verdict in feasibility["verdicts"]
+    } == {"ABC": "feasible", "XYZ": "feasible", "FSN": "feasible", "HML": "infeasible"}
 
 
 async def test_lifecycle_classes_at_stocking_points_follow_the_plan(
@@ -517,3 +521,61 @@ async def test_data_treatments_apply_at_every_level(
     assert x["units_picked"] == "50"
     with (Path(workspace) / "runs" / run["run"] / "classes.csv").open(newline="") as stream:
         assert len(list(csv.DictReader(stream))) == 2
+
+
+# --- HML at every level ------------------------------------------------------------------------
+
+# HML compares an Item's unit price with the other Items in the same scope: every Item
+# warehouse-wide, the Items of the same Client, or the Stocking Points of the same Site,
+# each Stocking Point priced at its Item's unit price. Of n Items with a price, H is those
+# that fewer than 10% of the n are priced above, M fewer than 30%, L the rest.
+#   ACME P1 100 (at S2), ACME P2 50 (at S1), BOREAL Q1 30 (at S1 and S2), BOREAL Q2 10 (S2).
+#   Warehouse-wide, n = 4: P1 has 0 above, H; P2 has 1 (25%, under 30%), M;
+#     Q1 has 2 (50%), L; Q2 has 3, L.
+#   Within each Client, n = 2: P1 H, P2 1 of 2 above (50%), L; Q1 H, Q2 L.
+#   Stocking Points: at S1, n = 2: P2 H, Q1 L. At S2, n = 3: P1 H, Q1 1 of 3 above (33%), L;
+#     Q2 L.
+HML_BY_LEVEL = {
+    WAREHOUSE_WIDE: {("P1", ""): "H", ("P2", ""): "M", ("Q1", ""): "L", ("Q2", ""): "L"},
+    WITHIN_EACH_CLIENT: {("P1", ""): "H", ("P2", ""): "L", ("Q1", ""): "H", ("Q2", ""): "L"},
+    STOCKING_POINTS: {("P1", "S2"): "H", ("P2", "S1"): "H", ("Q1", "S1"): "L",
+                      ("Q1", "S2"): "L", ("Q2", "S2"): "L"},
+}
+
+
+@pytest.mark.parametrize("level", [WAREHOUSE_WIDE, WITHIN_EACH_CLIENT, STOCKING_POINTS])
+async def test_hml_compares_unit_prices_within_the_scope_of_each_level(
+    engine: Engine, tmp_path: Path, level: str
+) -> None:
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    moves, items = tmp_path / "moves.csv", tmp_path / "items.csv"
+    stocked = [("ACME", "P1", "S2"), ("ACME", "P2", "S1"), ("BOREAL", "Q1", "S1"),
+               ("BOREAL", "Q1", "S2"), ("BOREAL", "Q2", "S2")]
+    moves.write_text("date,client,sku,site,type,qty\n" + "".join(
+        f"{day},{client},{sku},{site},PICK,5\n"
+        for client, sku, site in stocked for day in ("2025-01-01", "2025-12-30")
+    ))
+    items.write_text("client,sku,price\nACME,P1,100\nACME,P2,50\nBOREAL,Q1,30\nBOREAL,Q2,10\n")
+    for path in (moves, items):
+        await engine.call("register_data_source", workspace=workspace, path=str(path))
+    await _mapped(engine, workspace, {
+        "item_master": {"data_source": "items",
+                        "columns": {"client": "client", "item_code": "sku",
+                                    "unit_price": "price"}},
+        "movements": {"data_source": "moves",
+                      "columns": {"date": "date", "client": "client", "item_code": "sku",
+                                  "site": "site", "movement_type": "type",
+                                  "quantity": "qty"},
+                      "movement_types": {"PICK": "pick"}},
+    })
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    await _at_level(engine, workspace, level)
+
+    run = await _run(engine, workspace)
+
+    assert {
+        (row["item_code"], row.get("site", "")): row["hml_class"] for row in run["rows"]
+    } == HML_BY_LEVEL[level]
+    hml = run["class_summary"]["HML"]
+    assert "look_back_window" not in hml
+    assert hml["segmentation_level"] == level

@@ -63,18 +63,23 @@ def _measured_by_method(
 
 
 def check_feasibility(confirmed: ConfirmedMapping, defaults: Defaults) -> dict[str, Any]:
-    """Each method's Feasibility Verdict, with demand and its Look-back Window as the
-    Defaults set them."""
+    """Each method's Feasibility Verdict, with demand, its Look-back Window and its other
+    parameters (such as the ABC Basis) as the Defaults set them."""
     demand = list(defaults.value("demand.movement_types"))
-    measured = _measured_by_method(confirmed, {
-        name: (demand, int(defaults.value(method.look_back)))
+    parameters = {
+        name: {**{key: defaults.value(key) for key in method.parameters},
+               "demand.movement_types": demand}
         for name, method in REGISTRY.items()
+    }
+    configured = {name: REGISTRY[name].configured(values) for name, values in parameters.items()}
+    measured = _measured_by_method(confirmed, {
+        name: _settings(method, parameters[name]) for name, method in configured.items()
     })
     return {
         "defaults_version": defaults.version,
         "verdicts": [
             feasibility.verdict(method, measured[name], defaults)
-            for name, method in REGISTRY.items()
+            for name, method in configured.items()
         ],
     }
 
@@ -88,7 +93,9 @@ class RunResult:
 
 
 def _settings(method: Method, parameters: dict[str, Any]) -> tuple[list[str], int]:
-    return list(parameters["demand.movement_types"]), int(parameters[method.look_back])
+    """Demand, and the weeks of the method's Look-back Window (0 for a method with none)."""
+    weeks = int(parameters[method.look_back]) if method.look_back else 0
+    return list(parameters["demand.movement_types"]), weeks
 
 
 def _plan_wide(plan: dict[str, Any]) -> dict[str, Any]:
@@ -100,17 +107,18 @@ def _plan_wide(plan: dict[str, Any]) -> dict[str, Any]:
 def plan_verdicts(
     confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults
 ) -> dict[str, dict[str, Any]]:
-    """Each method's Feasibility Verdict with the demand and Look-back Window `plan` gives
-    it, rather than the Defaults', and the Method Requirements its Segmentation Level
-    adds."""
+    """Each method's Feasibility Verdict with the demand, Look-back Window and other
+    parameters (such as the ABC Basis) `plan` gives it, rather than the Defaults', and the
+    Method Requirements its Segmentation Level adds."""
     level = _level(plan)
+    parameters = {name: plans.parameters(plan, name) for name in REGISTRY}
+    configured = {name: REGISTRY[name].configured(values) for name, values in parameters.items()}
     measured = _measured_by_method(confirmed, {
-        name: _settings(method, plans.parameters(plan, name))
-        for name, method in REGISTRY.items()
+        name: _settings(method, parameters[name]) for name, method in configured.items()
     }, _plan_wide(plan))
     return {
         name: feasibility.verdict(levels.at_level(method, level), measured[name], defaults)
-        for name, method in REGISTRY.items()
+        for name, method in configured.items()
     }
 
 
@@ -146,6 +154,7 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
     if problem:
         raise EngineError(f"The Segmentation Plan's segmentation_level cannot be used: {problem}")
     classed: dict[str, dict[Key, ItemClass]] = {}
+    methods: dict[str, Method] = {}
     summary: dict[str, Any] = {}
     overrides: dict[str, str] = {}
     plan_wide = _plan_wide(plan)
@@ -158,8 +167,8 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
         treatments.keep_out(con, plan_wide, None, level.keys)
         scopes = levels.scopes(con, level, confirmed.has("item_master"))
         for name in included:
-            method = REGISTRY[name]
             parameters = plans.parameters(plan, name)
+            method = methods[name] = REGISTRY[name].configured(parameters)
             demand, weeks = _settings(method, parameters)
             # The Method Requirements and the Look-back Window are measured on every Item,
             # warehouse-wide; the method then classes each scope of the level in turn,
@@ -189,10 +198,10 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
                 "verdict": verdict["verdict"],
                 **({"override": override} if override is not None else {}),
                 "segmentation_level": level.name,
-                "look_back_window": {
+                **({"look_back_window": {
                     "start": start.isoformat() if start else None,
                     "end": measured.latest.isoformat() if measured.latest else None,
-                },
+                }} if method.look_back else {}),
                 **levels.named(_method_summary(level, method, scoped, classed[name]), level),
                 # What its Lifecycle Classes kept out of the method, by class.
                 "kept_out": {
@@ -207,7 +216,7 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
     joint = {name: _joint_classes(name, classed) for name in combined}
     for name in combined:
         summary[name] = levels.named(_combined_summary(level, name, joint[name]), level)
-    header, rows = _table(level, included, classed, combined, joint, lifecycle)
+    header, rows = _table(level, included, methods, classed, combined, joint, lifecycle)
     return RunResult(header, rows, summary, overrides)
 
 
@@ -328,18 +337,19 @@ def _combined_summary(level: Level, name: str, joint: dict[Key, str]) -> dict[st
 
 
 def _table(
-    level: Level, included: list[str], classed: dict[str, dict[Key, ItemClass]],
-    combined: list[str], joint: dict[str, dict[Key, str]], lifecycle: dict[Key, str],
+    level: Level, included: list[str], methods: dict[str, Method],
+    classed: dict[str, dict[Key, ItemClass]], combined: list[str],
+    joint: dict[str, dict[Key, str]], lifecycle: dict[Key, str],
 ) -> tuple[list[str], list[list[Any]]]:
     """The classes file: one row per Item (or Stocking Point, with its Site), with its
-    Lifecycle Class, each method's columns and class, then each joint class. Rows come in
-    the order of the first method run, scope by scope, then those it did not class, in
-    each later method's order, then those with a Lifecycle Class that no method classed,
-    in order of what identifies them. A method that one was kept out of leaves its cells
-    empty."""
+    Lifecycle Class, each method's columns (as the plan configures it) and class, then
+    each joint class. Rows come in the order of the first method run, scope by scope,
+    then those it did not class, in each later method's order, then those with a
+    Lifecycle Class that no method classed, in order of what identifies them. A method
+    that one was kept out of leaves its cells empty."""
     header = [*level.keys, "lifecycle_class"]
     for name in included:
-        header += [*REGISTRY[name].columns, REGISTRY[name].class_column]
+        header += [*methods[name].columns, methods[name].class_column]
     header += [combined_column(name) for name in combined]
     cells: dict[str, dict[Key, list[Any]]] = {
         name: {
@@ -355,7 +365,7 @@ def _table(
     for key in order:
         row = [*key, lifecycle.get(key)]
         for name in included:
-            row += cells[name].get(key, [None] * (len(REGISTRY[name].columns) + 1))
+            row += cells[name].get(key, [None] * (len(methods[name].columns) + 1))
         row += [joint[name].get(key) for name in combined]
         rows.append(row)
     return header, rows

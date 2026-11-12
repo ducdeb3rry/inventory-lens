@@ -10,7 +10,7 @@
 # version is recorded as "<base version>+<name>.<overlay version>".
 #
 # The v1 values target the 3PL warehouse operator (ADR-0003).
-version: 1.2.1
+version: 1.3.1
 values:
   segmentation_level:
     applies_to: Segmentation Plan
@@ -24,7 +24,10 @@ values:
       Items ranked only against each other, as the Client would see them; or Stocking
       Points, each Item at each Site (such as a warehouse or store) ranked against the
       other Stocking Points of the same Site, which needs Movements that name their Site;
-      a Location, such as a bin or slot, is not a Site. At the Stocking Point level each
+      a Location, such as a bin or slot, is not a Site. Every method that compares an
+      Item with the others, such as ABC by its share and HML by its unit price, compares
+      it only with those in the same scope: the same Client, or the same Site, where a
+      Stocking Point has its Item's unit price. At the Stocking Point level each
       Stocking Point gets its own Lifecycle Class, from the first Movement and the last
       pick at its Site, so an Item newly stocked at one Site is New there only; Data
       Treatments apply to the Movements as at any level.
@@ -55,6 +58,11 @@ values:
     reasoning: >-
       WMS exports almost always hold pick quantities but often lack unit cost, and the
       operator's goals (slotting, cycle counting, labour) follow pick activity, not value.
+      The Analyst may choose Hits (order lines picked, which drive picking labour), cube
+      moved (units picked times Cube) or value (units picked times unit price) instead;
+      each is feasible only when the data holds order references, or the Items' dimensions
+      or unit prices (or unit costs) in the Item Master. A value mapped on Movements is
+      not used for ABC by value.
   abc.cut_off_rule:
     applies_to: "Segmentation Method: ABC"
     value: cumulative_share
@@ -155,6 +163,16 @@ values:
       The last 26 weeks (182 days), ending on and including the latest Movement date and
       counted in whole weeks back from it: long enough for a slow mover to be picked,
       short enough that N means stock no one has picked for half a year.
+  hml.cut_offs:
+    applies_to: "Segmentation Method: HML"
+    value: {H: 10, M: 30}
+    source: convention, no source
+    reasoning: >-
+      Items are compared by unit price (or unit cost, where no unit price is mapped)
+      against the other Items with one: H holds the Items that fewer than 10% of them are
+      priced above, M those that fewer than 30% are, and L the rest, including Items with
+      no unit price. Cutting on the share of Items rather than on amounts of money works
+      whatever the currency.
 
   # --- Data Treatments ------------------------------------------------------------------
   # One for each kind of data issue Profiling detects. Returns, internal moves and
@@ -242,4 +260,7 @@ values:
       New and Obsolete Items are kept out of the Segmentation Methods that class Items by
       their Movements, which would misclassify them: a New Item has too little history to
       be ranked fairly, and an Obsolete Item's old picks would still rank it. They are
-      listed with their Lifecycle Class instead.
+      listed with their Lifecycle Class instead. HML is not in the list: it classes Items
+      by unit price from the Item Master, not by Movements, and a New or Obsolete Item's
+      unit price says as much as any other's (an Obsolete Item of high value is still one
+      to store securely).

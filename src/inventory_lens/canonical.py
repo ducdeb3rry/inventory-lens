@@ -1,9 +1,11 @@
 """The Canonical Model as DuckDB views, read through the confirmed Field Mapping.
 
 `load` turns the mapped Data Sources into the views `movements` (client, item_code,
-date, quantity, movement_code, site, movement_type; site is NULL when not mapped) and, when an Item Master is mapped,
-`item_master` (client, item_code, unit_of_measure). Values that cannot be read as their
-field's type are NULL, so every later computation sees the same, measured data.
+date, quantity, movement_code, movement_type, order_ref, order_line, site) and, when an
+Item Master is mapped, `item_master` (client, item_code, unit_of_measure, unit_price,
+unit_cost, length, width, height). Optional fields the Field Mapping does not map are
+NULL, and so are values that cannot be read as their field's type, so every later
+computation sees the same, measured data.
 """
 
 from __future__ import annotations
@@ -75,6 +77,8 @@ def load(con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping) -> None:
         f"{_date(source, columns['date'], date_format)} AS date, "
         f"{_quantity(source, columns['quantity'])} AS quantity, "
         f"CAST({sql.quoted(columns['movement_type'])} AS VARCHAR) AS movement_code, "
+        f"{_text(columns.get('order_ref'))} AS order_ref, "
+        f"{_text(columns.get('order_line'))} AS order_line, "
         f"{_text(columns.get('site'))} AS site "
         f"FROM {source.view}) AS m "
         "LEFT JOIN movement_type_codes AS codes ON codes.code = m.movement_code"
@@ -82,13 +86,16 @@ def load(con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping) -> None:
     if confirmed.has("item_master"):
         columns = confirmed.columns("item_master")
         source = _read(con, confirmed, "item_master", [])
-        unit = columns.get("unit_of_measure")
+        numbers = "".join(
+            f"{_optional_number(source, columns.get(field))} AS {field}, "
+            for field in ITEM_NUMBERS
+        )
         con.execute(
             "CREATE TEMP VIEW item_master AS SELECT DISTINCT "
             f"CAST({sql.quoted(columns['client'])} AS VARCHAR) AS client, "
             f"CAST({sql.quoted(columns['item_code'])} AS VARCHAR) AS item_code, "
-            + (f"CAST({sql.quoted(unit)} AS VARCHAR)" if unit else "CAST(NULL AS VARCHAR)")
-            + f" AS unit_of_measure FROM {source.view} "
+            f"{numbers}{_text(columns.get('unit_of_measure'))} AS unit_of_measure "
+            f"FROM {source.view} "
             f"WHERE {sql.quoted(columns['client'])} IS NOT NULL "
             f"AND {sql.quoted(columns['item_code'])} IS NOT NULL"
         )
@@ -137,9 +144,18 @@ def _date(source: _Read, column: str, date_format: str | None) -> str:
     return f"TRY_CAST({text} AS DATE)"
 
 
+# The Item Master's optional numbers, for ABC by cube moved or by value and for HML.
+ITEM_NUMBERS = ("unit_price", "unit_cost", "length", "width", "height")
+
+
 def _text(column: str | None) -> str:
     """An optional text field, NULL when the Field Mapping does not map it."""
     return f"CAST({sql.quoted(column)} AS VARCHAR)" if column else "CAST(NULL AS VARCHAR)"
+
+
+def _optional_number(source: _Read, column: str | None) -> str:
+    """An optional number field, NULL when the Field Mapping does not map it."""
+    return _quantity(source, column) if column else "CAST(NULL AS DECIMAL(38, 6))"
 
 
 def _quantity(source: _Read, column: str) -> str:

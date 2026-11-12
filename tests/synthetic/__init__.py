@@ -542,6 +542,126 @@ def _multi_site(directory: Path, rng: random.Random) -> SyntheticOrganization:
     )
 
 
+# --- no order references ------------------------------------------------------------------
+
+# One Client, CASCADE, and 6 Items, with dimensions (cm) and unit prices in the Item Master
+# but no order reference on any Movement. Every pick falls in the 52 weeks to 2025-12-30;
+# a receipt of each Item on 2025-01-01 and of N1 on 2025-12-30 makes the history exactly
+# that Look-back Window. Per Item: length, width, height, unit price (None when the Item
+# Master leaves it blank) and the quantity of each of its pick Movements.
+NO_REFS_LAST_DAY = date(2025, 12, 30)
+NO_REFS_FIRST_DAY = NO_REFS_LAST_DAY - timedelta(days=363)
+NO_REFS_ITEMS: dict[str, tuple[tuple[int, int, int] | None, str | None, list[int]]] = {
+    "N1": ((10, 8, 5), "2.00", [10] * 20),  # Cube 400: 200 units, 80,000 cube, 400 value
+    "N2": ((50, 40, 25), "12.00", [5] * 3),  # Cube 50,000: 15 units, 750,000 cube, 180 value
+    "N3": ((10, 10, 5), "3.00", [10, 5, 5, 5, 5, 5, 5]),  # Cube 500: 40 units, 20,000, 120
+    "N4": ((25, 10, 10), "5.00", [4] * 15),  # Cube 2,500: 60 units, 150,000 cube, 300 value
+    "N5": ((100, 50, 50), "899.99", []),  # never picked
+    "N6": (None, None, [4] * 5),  # no dimensions and no price: 20 units
+}
+
+
+def _no_order_references(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    # Persona: the Analyst says "we always have order numbers"; the WMS export has none.
+    # The seed only draws descriptions, categories, pick dates and receipt quantities, none
+    # of which change any class.
+    item_rows: list[list[object]] = []
+    for code, (dimensions, price, _) in NO_REFS_ITEMS.items():
+        item_rows.append([
+            "CASCADE", code, f"{rng.choice(_ADJECTIVES)} {rng.choice(_NOUNS)}",
+            rng.choice(_CATEGORIES), *(dimensions or ("", "", "")), price or "",
+        ])
+    rows: list[list[object]] = []
+    for code in NO_REFS_ITEMS:
+        rows.append([NO_REFS_FIRST_DAY.isoformat(), "CASCADE", code, "RCV", rng.randint(1, 50) * 12])
+    rows.append([NO_REFS_LAST_DAY.isoformat(), "CASCADE", "N1", "RCV", rng.randint(1, 50) * 12])
+    days = (NO_REFS_LAST_DAY - NO_REFS_FIRST_DAY).days
+    for code, (_, _, quantities) in NO_REFS_ITEMS.items():
+        for quantity in quantities:
+            day = NO_REFS_FIRST_DAY + timedelta(days=rng.randint(1, days))
+            rows.append([day.isoformat(), "CASCADE", code, "PICK", quantity])
+    rows.sort(key=lambda row: (str(row[0]), str(row[2]), str(row[3]), str(row[4])))
+
+    item_master = directory / "item_master.csv"
+    _write(item_master, ["client", "item_code", "description", "category", "length", "width",
+                         "height", "unit_price"], item_rows)
+    movements = directory / "movements.csv"
+    _write(movements, ["movement_date", "client", "item_code", "movement_type", "quantity"], rows)
+    return SyntheticOrganization(
+        name="no-order-references",
+        description=(
+            "One Client with 6 Items whose Movements carry no order reference, over the 52 "
+            "weeks to 2025-12-30: 50 pick Movements, with dimensions and unit prices for 5 of "
+            "the Items, chosen so that ABC by Hits, cube moved and value, and HML, can be "
+            "worked out by hand."
+        ),
+        data_sources={"item_master": item_master, "movements": movements},
+    )
+
+
+# --- no prices ----------------------------------------------------------------------------
+
+# One Client, ACME, and 5 Items, with no unit price, unit cost or dimensions in the Item
+# Master. Every pick carries an order reference and line. Per Item, its order lines, each
+# as the quantities of the pick Movements that picked it. P1 is on two lines of one order;
+# P4's one order line was picked in three Movements. History is the 52 weeks to 2025-12-30.
+NO_PRICES_LAST_DAY = date(2025, 12, 30)
+NO_PRICES_FIRST_DAY = NO_PRICES_LAST_DAY - timedelta(days=363)
+NO_PRICES_ORDER_LINES: dict[str, list[list[int]]] = {
+    "P1": [[50], [50]],  # 2 Hits, 100 units
+    "P2": [[1]] * 12,  # 12 Hits, 12 units
+    "P3": [[2]] * 5,  # 5 Hits, 10 units
+    "P4": [[1, 1, 1]],  # 1 Hit, 3 pick Movements
+    "P5": [],  # never picked
+}
+
+
+def _no_prices(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    # Persona: the Analyst says "every Item has a price"; the Item Master has none.
+    item_rows = [
+        ["ACME", code, f"{rng.choice(_ADJECTIVES)} {rng.choice(_NOUNS)}", rng.choice(_CATEGORIES)]
+        for code in NO_PRICES_ORDER_LINES
+    ]
+    order = rng.randrange(100_000)
+    days = (NO_PRICES_LAST_DAY - NO_PRICES_FIRST_DAY).days
+    rows: list[list[object]] = []
+    for code in NO_PRICES_ORDER_LINES:
+        rows.append([NO_PRICES_FIRST_DAY.isoformat(), "ACME", code, "RCV",
+                     rng.randint(1, 50) * 12, f"PO-{order:06d}", 1])
+        order += 1
+    rows.append([NO_PRICES_LAST_DAY.isoformat(), "ACME", "P1", "RCV", 120, f"PO-{order:06d}", 1])
+    order += 1
+    for code, lines in NO_PRICES_ORDER_LINES.items():
+        # P1's lines share one order; every other order line is an order of its own.
+        shared = code == "P1"
+        for number, picks in enumerate(lines, start=1):
+            day = NO_PRICES_FIRST_DAY + timedelta(days=rng.randint(1, days))
+            for quantity in picks:
+                rows.append([day.isoformat(), "ACME", code, "PICK", quantity,
+                             f"SO-{order:06d}", number if shared else 1])
+            if not shared:
+                order += 1
+        if shared:
+            order += 1
+    rows.sort(key=lambda row: (str(row[0]), str(row[5]), str(row[6])))
+
+    item_master = directory / "item_master.csv"
+    _write(item_master, ["client", "item_code", "description", "category"], item_rows)
+    movements = directory / "movements.csv"
+    _write(movements, ["movement_date", "client", "item_code", "movement_type", "quantity",
+                       "order_ref", "order_line"], rows)
+    return SyntheticOrganization(
+        name="no-prices",
+        description=(
+            "One Client with 5 Items and no unit price, unit cost or dimensions, whose picks "
+            "all carry an order reference and line, over the 52 weeks to 2025-12-30: 20 "
+            "order lines picked in 22 pick Movements, chosen so that ABC by Hits can be "
+            "worked out by hand."
+        ),
+        data_sources={"item_master": item_master, "movements": movements},
+    )
+
+
 ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]] = {
     "clean-baseline-3pl": _clean_baseline_3pl,
     "short-history": _short_history,
@@ -551,4 +671,6 @@ ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]]
     "messy-data": _messy_data,
     "small-hand-checked": _small_hand_checked,
     "multi-site": _multi_site,
+    "no-order-references": _no_order_references,
+    "no-prices": _no_prices,
 }
