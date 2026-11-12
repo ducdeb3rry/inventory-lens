@@ -10,6 +10,7 @@ import yaml
 
 from conftest import Engine
 from test_segmentation import _baseline
+from test_ved import OVERRIDE, _classified, _overridden
 from test_xyz_fsn_combined import _small_hand_checked
 
 pytestmark = pytest.mark.anyio
@@ -88,6 +89,7 @@ async def test_the_baseline_run_gives_every_class_its_policy_exactly_as_the_poli
     library = _library()
     classes = library["classes"]
     assert policies["policy_library_version"] == _yaml(DEFAULTS_DIR / "base.yaml")["version"]
+    # VED is left out of the baseline's plan: it has no Criticality Rules.
     assert {method: list(found) for method, found in policies["methods"].items()} == {
         "ABC": ["A", "B", "C"], "XYZ": ["X", "Y", "Z"], "FSN": ["F", "S", "N"],
         "HML": ["H", "M", "L"],
@@ -366,3 +368,68 @@ async def test_advice_on_a_class_or_run_that_does_not_exist_is_refused(
     assert "no Class Policies for 'VED'" in unknown_method and "ABC-XYZ" in unknown_method
     assert "no class 'D'" in unknown_class and "A, B, C" in unknown_class
     assert "no Segmentation Run '0042'" in unknown_run
+
+
+# --- VED: no entry in the Policy Library -------------------------------------------------------
+
+async def _ved_run(engine: Engine, workspace: str, **methods: Any) -> dict[str, Any]:
+    await engine.call("update_segmentation_plan", workspace=workspace, changes={
+        **({"methods": methods} if methods else {}),
+        "choices": {"combined_segmentations": {
+            "value": ["ABC-XYZ", "ABC-VED"], "reasoning": REASON,
+        }},
+    })
+    return await _run(engine, workspace)
+
+
+async def test_ved_classes_have_no_policy_and_abc_ved_cells_take_the_abc_classs(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _classified(engine, tmp_path)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+
+    run = await _ved_run(engine, workspace)
+
+    policies = run["class_policies"]
+    # The organization has no unit price, so HML is left out of its plan.
+    assert list(policies["methods"]) == ["ABC", "XYZ", "VED", "FSN"]
+    for class_ in ("V", "E", "D"):
+        assert policies["methods"]["VED"][class_] == {
+            "policy": None,
+            "no_policy": f"The Policy Library has no Class Policy for VED {class_}.",
+        }
+    # VED is outside the resolution order, and has no values: each ABC-VED cell takes every
+    # part the ABC class has, and names both classes where neither has a value.
+    classes = _library()["classes"]["ABC"]
+    cells = policies["combined_segmentations"]["ABC-VED"]
+    assert list(cells) == ["AV", "AE", "AD", "BV", "BE", "BD", "CV", "CE", "CD"]
+    for cell, entry in cells.items():
+        abc, ved = cell
+        assert entry["classes"] == {"ABC": abc, "VED": ved}
+        assert _values(entry["policy"]) == _expected(("ABC", abc, classes[abc])), cell
+        assert entry["policy"]["slow_and_non_moving_review"]["no_policy"] == (
+            f"The Policy Library has no review of slow and non-moving stock for ABC {abc} "
+            f"and VED {ved}."
+        ), cell
+
+
+async def test_a_run_under_an_override_of_ved_still_gets_every_class_policy(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # Only 4 of the 8 Items have a VED class: the rest have no ABC-VED class, but every
+    # class and cell still gets its Class Policy, which does not depend on the Items in it.
+    workspace = await _overridden(engine, tmp_path)
+
+    run = await _ved_run(engine, workspace, VED={"override": OVERRIDE})
+
+    assert run["class_summary"]["VED"]["override"]["reason"] == OVERRIDE
+    policies = run["class_policies"]
+    assert policies["methods"]["VED"]["E"]["policy"] is None
+    assert len(policies["combined_segmentations"]["ABC-VED"]) == 9
+    assert policies["combined_segmentations"]["ABC-VED"]["AE"]["policy"]["storage_zone"] == (
+        policies["methods"]["ABC"]["A"]["policy"]["storage_zone"]
+    )
+    rendered = await engine.call("render_class_policies", workspace=workspace, run=run["run"])
+    assert [s["section"] for s in rendered["sections"]] == [
+        "resolution", "Lifecycle Class", "ABC", "XYZ", "VED", "FSN", "ABC-XYZ", "ABC-VED",
+    ]

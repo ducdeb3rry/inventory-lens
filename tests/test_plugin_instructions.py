@@ -104,3 +104,17 @@ def test_the_instructions_report_class_policies_as_returned_and_label_advice() -
     assert "Report each Class Policy as returned" in skill
     assert "label it as Advice" in skill
     assert "Advice never carries a number" in skill
+
+
+def test_the_instructions_ask_for_criticality_rules_then_propose_then_get_confirmation() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    steps = [skill.index(f"`{tool}`") for tool in (
+        "record_criticality_rules", "summarize_ved_classes", "propose_ved_classes",
+        "confirm_ved_classes",
+    )]
+    assert steps == sorted(steps)
+    assert "Never confirm a VED class on the Analyst's behalf" in skill
+    assert "Handling Attributes are never criticality" in skill
+    assert "show them how many Items would be left with no VED class" in skill
+    assert "before recording their Override" in skill

@@ -9,14 +9,15 @@ from typing import Any
 
 import duckdb
 
-from inventory_lens import canonical, data_issues, feasibility, plans, treatments
+from inventory_lens import canonical, criticality, data_issues, feasibility, plans, treatments
 from inventory_lens.canonical import ConfirmedMapping
+from inventory_lens.criticality import Criticality, VedClasses
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError
 from inventory_lens.measurements import Measurements, measure
 from inventory_lens.methods import (
     REGISTRY, Classed, ItemClass, Method, class_counts, combined_column, combined_methods,
-    rounded,
+    described_items, rounded,
 )
 
 
@@ -42,9 +43,33 @@ def measure_landscape(confirmed: ConfirmedMapping, defaults: Defaults) -> Measur
     return replace(measured, data_issues=issues)
 
 
+def _ved_classes(
+    con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping, recorded: Criticality
+) -> VedClasses:
+    """Each Item's VED class, from the Criticality Rules and VED classes `recorded` in the
+    Interview, applied to the canonical views that `canonical.load` created on `con`."""
+    return criticality.apply(recorded, described_items(con, confirmed.has("item_master")))
+
+
+def ved_classes(confirmed: ConfirmedMapping, recorded: Criticality) -> VedClasses:
+    """Each Item's VED class, applied to the data through the confirmed Field Mapping."""
+    with duckdb.connect() as con:
+        canonical.load(con, confirmed)
+        return _ved_classes(con, confirmed, recorded)
+
+
+def _measure(
+    con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping, demand: list[str],
+    weeks: int, classes: VedClasses,
+) -> Measurements:
+    """What the data measures with `demand` over a Look-back Window of `weeks` (0 for a
+    method with none), with each Item's VED class."""
+    return replace(measure(con, confirmed, demand, weeks), ved_classes=classes)
+
+
 def _measured_by_method(
     confirmed: ConfirmedMapping, settings: dict[str, tuple[list[str], int]],
-    plan_wide: dict[str, Any] | None = None,
+    recorded: Criticality, plan_wide: dict[str, Any] | None = None,
 ) -> dict[str, Measurements]:
     """What the data measures for each method, given its demand Movement Types and
     Look-back Window in weeks; measured once for methods that share them. Under a plan,
@@ -54,16 +79,20 @@ def _measured_by_method(
         canonical.load(con, confirmed)
         if plan_wide is not None:
             treatments.apply(con, plan_wide)
+        classes = _ved_classes(con, confirmed, recorded)
         for demand, weeks in settings.values():
             key = (tuple(demand), weeks)
             if key not in measured:
-                measured[key] = measure(con, confirmed, demand, weeks)
+                measured[key] = _measure(con, confirmed, demand, weeks, classes)
     return {name: measured[(tuple(demand), weeks)] for name, (demand, weeks) in settings.items()}
 
 
-def check_feasibility(confirmed: ConfirmedMapping, defaults: Defaults) -> dict[str, Any]:
+def check_feasibility(
+    confirmed: ConfirmedMapping, defaults: Defaults, recorded: Criticality
+) -> dict[str, Any]:
     """Each method's Feasibility Verdict, with demand, its Look-back Window and its other
-    parameters (such as the ABC Basis) as the Defaults set them."""
+    parameters (such as the ABC Basis) as the Defaults set them, and the Criticality Rules
+    and VED classes `recorded` in the Interview."""
     demand = list(defaults.value("demand.movement_types"))
     parameters = {
         name: {**{key: defaults.value(key) for key in method.parameters},
@@ -73,7 +102,7 @@ def check_feasibility(confirmed: ConfirmedMapping, defaults: Defaults) -> dict[s
     configured = {name: REGISTRY[name].configured(values) for name, values in parameters.items()}
     measured = _measured_by_method(confirmed, {
         name: _settings(method, parameters[name]) for name, method in configured.items()
-    })
+    }, recorded)
     return {
         "defaults_version": defaults.version,
         "verdicts": [
@@ -104,7 +133,8 @@ def _plan_wide(plan: dict[str, Any]) -> dict[str, Any]:
 
 
 def plan_verdicts(
-    confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults
+    confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults,
+    recorded: Criticality,
 ) -> dict[str, dict[str, Any]]:
     """Each method's Feasibility Verdict with the demand, Look-back Window and other
     parameters (such as the ABC Basis) `plan` gives it, rather than the Defaults'."""
@@ -112,19 +142,23 @@ def plan_verdicts(
     configured = {name: REGISTRY[name].configured(values) for name, values in parameters.items()}
     measured = _measured_by_method(confirmed, {
         name: _settings(method, parameters[name]) for name, method in configured.items()
-    }, _plan_wide(plan))
+    }, recorded, _plan_wide(plan))
     return {
         name: feasibility.verdict(method, measured[name], defaults)
         for name, method in configured.items()
     }
 
 
-def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -> RunResult:
+def run(
+    confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults,
+    recorded: Criticality,
+) -> RunResult:
     """Apply the confirmed `plan`: class every Item with each included method, using the
-    parameter values frozen in the plan, not the current Defaults, then give each Item its
-    joint class in every Combined Segmentation the plan chooses. Each method's Method
-    Requirements are checked again first, against the data as it is now; an Infeasible
-    method runs only with the Analyst's override recorded in the plan."""
+    parameter values frozen in the plan, not the current Defaults, and the Criticality
+    Rules and VED classes `recorded` in the Interview, then give each Item its joint class
+    in every Combined Segmentation the plan chooses. Each method's Method Requirements are
+    checked again first, against the data as it is now; an Infeasible method runs only
+    with the Analyst's override recorded in the plan."""
     included = [name for name, entry in plan["methods"].items() if entry["included"]]
     if not included:
         raise EngineError(
@@ -143,6 +177,7 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
         # Lifecycle Class assigned, once for every method.
         treatments.apply(con, plan_wide)
         lifecycle = treatments.lifecycle(con)
+        classes = _ved_classes(con, confirmed, recorded)
         for name in included:
             parameters = plans.parameters(plan, name)
             method = methods[name] = REGISTRY[name].configured(parameters)
@@ -151,7 +186,7 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
             # the Items the plan keeps out of the method are then left out of what it
             # classes.
             treatments.keep_out(con, plan_wide, None)
-            measured = measure(con, confirmed, demand, weeks)
+            measured = _measure(con, confirmed, demand, weeks, classes)
             treatments.keep_out(con, plan_wide, name)
             verdict = feasibility.verdict(method, measured, defaults)
             # An override counts only while the method is Infeasible for the reason
@@ -162,6 +197,9 @@ def run(confirmed: ConfirmedMapping, plan: dict[str, Any], defaults: Defaults) -
                 raise EngineError(problem)
             if verdict["verdict"] != feasibility.INFEASIBLE:
                 override = None
+            if name in plan_wide["lifecycle.kept_out_of"]:
+                # The VED classes a method classes from leave out the Items kept out of it.
+                measured = replace(measured, ved_classes=_ved_classes(con, confirmed, recorded))
             classed[name] = method.classify(con, parameters, measured)
             start = measured.look_back_start
             summary[name] = {

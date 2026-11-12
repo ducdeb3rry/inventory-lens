@@ -292,7 +292,7 @@ async def test_demand_and_a_data_treatment_that_disagree_are_rejected(
     ({"lifecycle_classes": {"lifecycle.new_days": _treatment(400)}},
      "lifecycle.new_days (400) must be below lifecycle.obsolete_days (365)"),
     ({"lifecycle_classes": {"lifecycle.kept_out_of": _treatment(["ABC", "ZZZ"])}},
-     "'ZZZ' is not a Segmentation Method. Methods: ABC, XYZ, FSN, HML."),
+     "'ZZZ' is not a Segmentation Method. Methods: ABC, XYZ, VED, FSN, HML."),
     ({"lifecycle_classes": {"lifecycle.new": _treatment(91)}},
      "There is no Lifecycle Class choice 'lifecycle.new'. Lifecycle Class choices: "
      "lifecycle.new_days, lifecycle.obsolete_days, lifecycle.kept_out_of."),

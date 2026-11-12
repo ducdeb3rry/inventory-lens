@@ -248,10 +248,11 @@ values:
       New and Obsolete Items are kept out of the Segmentation Methods that class Items by
       their Movements, which would misclassify them: a New Item has too little history to
       be ranked fairly, and an Obsolete Item's old picks would still rank it. They are
-      listed with their Lifecycle Class instead. HML is not in the list: it classes Items
-      by unit price from the Item Master, not by Movements, and a New or Obsolete Item's
-      unit price says as much as any other's (an Obsolete Item of high value is still one
-      to store securely).
+      listed with their Lifecycle Class instead. VED and HML are not in the list: VED
+      classes Items by the Analyst's Criticality Rules and Confirmation, and HML by unit
+      price from the Item Master, not by Movements. A New or Obsolete Item is as critical to
+      its Client as any other, and its unit price says as much as any other's (an Obsolete
+      Item of high value is still one to store securely).
 
 # --- Policy Library -----------------------------------------------------------------------
 # The curated default Class Policies (docs/research/3pl-defaults.md, sections 5 to 7 and
@@ -263,9 +264,10 @@ values:
 #   pick_face_replenishment     how stock is moved from reserve to the Pick Face
 #   slow_and_non_moving_review  whether the Items are raised with the Client for review
 # `classes` holds the values for each Segmentation Method's classes; a class, or a part,
-# missing here has no policy. `lifecycle_classes` holds the whole Class Policy of each
-# Lifecycle Class. `every_class` is added to every Class Policy. `resolution` says how a
-# Combined Segmentation cell's policy is put together from the classes it joins.
+# missing here has no policy: VED and HML have no entries, since the research gives no
+# policy by criticality or by unit price. `lifecycle_classes` holds the whole Class Policy
+# of each Lifecycle Class. `every_class` is added to every Class Policy. `resolution` says
+# how a Combined Segmentation cell's policy is put together from the classes it joins.
 policy_library:
   resolution:
     rule: first_class_in_order
