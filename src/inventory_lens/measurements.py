@@ -9,6 +9,7 @@ from typing import Any
 import duckdb
 
 from inventory_lens.canonical import ConfirmedMapping
+from inventory_lens.criticality import VedClasses
 from inventory_lens.data_issues import DataIssues
 
 
@@ -45,6 +46,9 @@ class Measurements:
     items: int
     clients: int  # distinct Clients in the Movements and the Item Master
     largest_data_source_rows: int
+    # Each Item's VED class from the Interview's Criticality Rules and the classes the
+    # Analyst confirmed, as applied to the data (see segmentation).
+    ved_classes: VedClasses | None = None
     # The data issues Profiling detects, before any Data Treatment, when measured for the
     # Data Landscape (see segmentation.measure_landscape).
     data_issues: DataIssues | None = None

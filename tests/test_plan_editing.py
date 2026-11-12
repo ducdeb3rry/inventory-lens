@@ -102,6 +102,8 @@ async def test_cut_offs_that_do_not_add_up_are_rejected_and_the_plan_is_unchange
 
 
 REASON = "Asked by the Analyst."
+# The methods measured from picks. VED, with no VED class confirmed here, is Infeasible
+# and left out of every plan in these tests.
 METHODS = ("ABC", "XYZ", "FSN")
 
 
@@ -109,8 +111,8 @@ METHODS = ("ABC", "XYZ", "FSN")
     ({"methods": {"ABC": {"parameters": {"abc.cutoffs": {"value": 1, "reasoning": REASON}}}}},
      "ABC has no parameter 'abc.cutoffs'. Its parameters: abc.basis, abc.cut_off_rule, "
      "abc.cut_offs, abc.boundary_item, abc.look_back_weeks."),
-    ({"methods": {"VED": {"parameters": {}}}},
-     "There is no Segmentation Method 'VED' in the plan. Methods: ABC, XYZ, FSN, HML."),
+    ({"methods": {"ZZZ": {"parameters": {}}}},
+     "There is no Segmentation Method 'ZZZ' in the plan. Methods: ABC, XYZ, VED, FSN, HML."),
     ({"choices": {"demand": {"value": ["pick"], "reasoning": REASON}}},
      "There is no plan choice 'demand'. Choices: segmentation_level, demand.movement_types, "
      "combined_segmentations."),
@@ -377,8 +379,8 @@ ABC_PARAMETERS = ["methods", "ABC", "parameters"]
      "demand.movement_types: needs at least one Movement Type"),
     (_set(["methods", "ABC", "included"], "yes"),
      "ABC `included` must be true or false"),
-    (_set(["methods", "VED"], {}),
-     "There is no Segmentation Method 'VED'"),
+    (_set(["methods", "ZZZ"], {}),
+     "There is no Segmentation Method 'ZZZ'"),
     (_set(["status"], "approved"),
      "`status` must be draft or confirmed"),
     (_delete(["choices"]),

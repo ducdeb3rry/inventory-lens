@@ -14,6 +14,7 @@ from typing import Any
 
 import duckdb
 
+from inventory_lens import criticality
 from inventory_lens.defaults import Defaults
 from inventory_lens.data_sources import MAX_ITEMS, MAX_MOVEMENTS
 from inventory_lens.measurements import Measurements, item_values
@@ -63,8 +64,8 @@ class Method:
     classes: tuple[str, ...]  # its classes, in order; each one letter
     columns: tuple[str, ...]  # what it classes by, in the classes file before its class
     parameters: dict[str, Accepts]  # Defaults keys, in plan order, with their checks
-    # The parameter giving the Look-back Window in weeks; None for a method that classes
-    # by what the Item Master says, not by Movements, such as HML.
+    # The parameter giving the Look-back Window in weeks; None for a method that does not
+    # class by Movements, such as VED or HML.
     look_back: str | None
     requirements: tuple[Requirement, ...]
     classify: Classify
@@ -239,14 +240,40 @@ def _scale(measured: Measurements, _: Defaults) -> tuple[str, str]:
 # --- Items and Demand Periods -----------------------------------------------------------
 
 def _universe(measured: Measurements) -> str:
+    return _items("item_master" in measured.mapped_fields)
+
+
+def _items(has_item_master: bool) -> str:
     """Every Item: those in the Item Master and those with any Movement."""
     universe = (
         "SELECT DISTINCT client, item_code FROM movements "
         "WHERE client IS NOT NULL AND item_code IS NOT NULL"
     )
-    if "item_master" in measured.mapped_fields:
+    if has_item_master:
         universe = f"SELECT client, item_code FROM item_master UNION {universe}"
     return universe
+
+
+def described_items(
+    con: duckdb.DuckDBPyConnection, has_item_master: bool
+) -> list[criticality.Item]:
+    """Every Item with the description and category the Item Master gives it, if any,
+    by Client and item code."""
+    if not has_item_master:
+        return [
+            criticality.Item(client, item_code, None, None)
+            for client, item_code in con.execute(
+                f"{_items(False)} ORDER BY client, item_code"
+            ).fetchall()
+        ]
+    rows = con.execute(
+        f"WITH universe AS ({_items(True)}), described AS ("
+        "  SELECT client, item_code, min(description) AS description,"
+        "  min(category) AS category FROM item_master GROUP BY ALL)"
+        " SELECT u.client, u.item_code, d.description, d.category FROM universe AS u"
+        " LEFT JOIN described AS d USING (client, item_code) ORDER BY u.client, u.item_code"
+    ).fetchall()
+    return [criticality.Item(*row) for row in rows]
 
 
 def demand_periods(start: date | None, end: date | None, period: str) -> list[tuple[date, date]]:
@@ -1062,7 +1089,87 @@ HML = Method(
     classify=_classify_hml,
 )
 
-REGISTRY = {method.name: method for method in (ABC, XYZ, FSN, HML)}
+
+
+# --- VED from Criticality Rules and the classes the Analyst confirmed ------------------------
+
+def _confirmed_classes(measured: Measurements, _: Defaults) -> tuple[str, str]:
+    ved = measured.ved_classes
+    assert ved is not None, "VED classes are applied to the data before VED is checked"
+    counts, sources = ved.counts(), ved.by_source()
+    items, confirmed = counts["items"], counts["confirmed"]
+    by = (
+        f"{sources[criticality.RULE]:,} by Criticality Rules, "
+        f"{sources[criticality.ANALYST_LABEL]:,} by the Analyst's labels and "
+        f"{sources[criticality.PROPOSAL]:,} by proposals they confirmed"
+    )
+    if items and confirmed == items:
+        return MET, f"Every one of the {items:,} Items has a VED class the Analyst confirmed: {by}."
+    return UNMET, (
+        f"{confirmed:,} of {items:,} Items have a VED class the Analyst confirmed ({by}); "
+        f"{items - confirmed:,} do not: {counts['awaiting_confirmation']:,} proposals await "
+        f"the Analyst's Confirmation, Criticality Rules give "
+        f"{counts['conflicting_rules']:,} Items different classes, and "
+        f"{counts['to_propose']:,} have no Criticality Rule, label or proposal. An Item's "
+        "criticality is never invented: under an Override, VED classes only the Items with "
+        "a confirmed class, and the others have no VED class."
+    )
+
+
+def _classify_ved(
+    con: duckdb.DuckDBPyConnection, parameters: dict[str, Any], measured: Measurements
+) -> Classed:
+    """Class every Item with a VED class the Analyst confirmed by that class, with its
+    source and, for a class from a Criticality Rule, the rule's number: Vital first, then
+    Essential and Desirable, each by Client and item code. An Item with no confirmed class,
+    which VED's Feasibility Verdict allows only under the Analyst's Override, is never given
+    one: it is left unclassed, and the summary counts it by where its class stands."""
+    ved = measured.ved_classes
+    assert ved is not None, "VED classes are applied to the data before VED runs"
+    items = sorted(ved.confirmed, key=lambda item: VED_CLASSES.index(str(item.ved_class)))
+    classed = [
+        ItemClass(item.item.client, item.item.item_code, (item.source, item.rule),
+                  str(item.ved_class))
+        for item in items
+    ]
+    counts = ved.counts()
+    return Classed(classed, {
+        "items": len(classed),
+        "criticality_rules": len(ved.rules),
+        "sources": ved.by_source(),
+        "classes": class_counts(classed, VED_CLASSES),
+        "unclassed": {
+            "items": counts["items"] - counts["confirmed"],
+            "awaiting_confirmation": counts["awaiting_confirmation"],
+            "conflicting_rules": counts["conflicting_rules"],
+            "nothing_recorded": counts["to_propose"],
+        },
+    })
+
+
+VED_CLASSES = criticality.VED_CLASSES
+
+VED = Method(
+    name="VED",
+    description=(
+        "Classes Items by how critical they are to their Client's service commitments: V "
+        "(Vital), E (Essential) and D (Desirable), from the Analyst's Criticality Rules and "
+        "the VED classes they confirmed."
+    ),
+    classes=VED_CLASSES,
+    columns=("ved_source", "ved_rule"),
+    parameters={},
+    look_back=None,
+    requirements=(
+        Requirement("confirmed_classes", "Every Item has a VED class the Analyst confirmed: "
+                    "from a Criticality Rule, their label, or a proposal they confirmed.",
+                    _confirmed_classes),
+        Requirement("scale", "The data is within the supported scale.", _scale),
+    ),
+    classify=_classify_ved,
+)
+
+REGISTRY = {method.name: method for method in (ABC, XYZ, VED, FSN, HML)}
 
 
 # --- Combined Segmentations ----------------------------------------------------------------

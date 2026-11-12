@@ -19,6 +19,7 @@ from typing import Any
 
 from inventory_lens import defaults, plans, segmentation
 from inventory_lens.canonical import ConfirmedMapping
+from inventory_lens.criticality import Criticality
 from inventory_lens.errors import EngineError, required_text
 from inventory_lens.methods import CAVEAT, MET, REGISTRY, UNMET
 from inventory_lens.workspace import Workspace
@@ -145,7 +146,8 @@ def discovery(workspace: Workspace, confirmed: ConfirmedMapping) -> Discovery:
     if confirmation is None:
         raise ReportError("The Data Landscape is not confirmed, so there is no report yet.")
     loaded = defaults.load()
-    feasibility = segmentation.check_feasibility(confirmed, loaded)
+    recorded = Criticality.read(workspace.interview())
+    feasibility = segmentation.check_feasibility(confirmed, loaded, recorded)
     draft = plans.draft(
         loaded, feasibility, confirmed.fingerprints, confirmed.digest,
         segmentation.measure_landscape(confirmed, loaded),
