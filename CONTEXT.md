@@ -239,7 +239,7 @@ A pick that finds less stock at the Pick Face than the stock records show.
 _Avoid_: Stock-out, mis-pick
 
 **Policy Library**:
-The curated default Class Policies that Inventory Lens ships with, one per class or Combined Segmentation cell.
+The curated default Class Policies that Inventory Lens ships with in the Defaults: one per class, and a rule for putting a Combined Segmentation cell's policy together from the policies of the classes it joins.
 _Avoid_: Playbook, rulebook
 
 **Advice**:

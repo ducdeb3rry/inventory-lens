@@ -104,6 +104,16 @@ def test_the_instructions_never_take_a_location_for_the_site() -> None:
     assert "`share_of_client_items`" in skill and "`client_share_of_class`" in skill
 
 
+def test_the_instructions_report_class_policies_as_returned_and_label_advice() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    for tool in ("record_advice", "render_class_policies"):
+        assert f"`{tool}`" in skill, tool
+    assert "Report each Class Policy as returned" in skill
+    assert "label it as Advice" in skill
+    assert "Advice never carries a number" in skill
+
+
 def test_the_instructions_ask_for_criticality_rules_then_propose_then_get_confirmation() -> None:
     skill = SKILL.read_text(encoding="utf-8")
 

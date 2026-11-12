@@ -397,6 +397,12 @@ async def test_the_stocking_point_class_summary_counts_stocking_points_site_by_s
     assert combined["sites"]["SGN"]["grid"]["C"]["Y"]["stocking_points"] == 1  # A-MID
     # What is classed is a Stocking Point, never called an Item.
     assert not {key for key in _keys(summary) if key.startswith("item")}
+    # Class Policies are given per class, whatever the level.
+    policies = run["class_policies"]
+    assert {name: list(classes) for name, classes in policies["methods"].items()} == {
+        "ABC": ["A", "B", "C"], "XYZ": ["X", "Y", "Z"], "FSN": ["F", "S", "N"],
+    }
+    assert list(policies["combined_segmentations"]["ABC-XYZ"])[0] == "AX"
 
 
 async def test_stocking_points_have_a_caveat_for_picks_that_name_no_site(
