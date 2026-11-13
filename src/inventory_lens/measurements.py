@@ -45,6 +45,8 @@ class Measurements:
     look_back_picks_without_unit_price: int  # picks in the window of Items with none
     items: int
     clients: int  # distinct Clients in the Movements and the Item Master
+    sites: int  # distinct Sites the Movements name
+    unsited_picks: int  # picks whose Movement names no Site
     largest_data_source_rows: int
     # Each Item's VED class from the Interview's Criticality Rules and the classes the
     # Analyst confirmed, as applied to the data (see segmentation).
@@ -111,7 +113,8 @@ def measure(
         "count(*) FILTER (movement_type IN (SELECT unnest($1::VARCHAR[]))), "
         "count(*) FILTER (movement_type IN (SELECT unnest($1::VARCHAR[])) "
         "AND (date IS NULL OR quantity IS NULL)), "
-        "count(*) FILTER (movement_type IS NULL) "
+        "count(*) FILTER (movement_type IS NULL), count(DISTINCT site), "
+        "count(*) FILTER (movement_type IN (SELECT unnest($1::VARCHAR[])) AND site IS NULL) "
         "FROM movements",
         [demand_types],
     ).fetchall()[0]
@@ -168,6 +171,8 @@ def measure(
         **bases,
         items=int(evidence["items"]["count"]),
         clients=int(clients),
+        sites=int(row[6]),
+        unsited_picks=int(row[7]),
         largest_data_source_rows=max(int(part["rows"]) for part in evidence["parts"].values()),
     )
 

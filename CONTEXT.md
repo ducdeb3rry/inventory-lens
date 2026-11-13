@@ -62,6 +62,14 @@ _Avoid_: Volume, size
 The quantity of an Item on hand at a location on a given date.
 _Avoid_: Inventory level, balance, on-hand report
 
+**Site**:
+A warehouse, distribution center or store where Items are held, as a Movement names it. A Site is never a bin or slot inside it: that is a Location.
+_Avoid_: Facility, plant, node, depot
+
+**Location**:
+A storage position inside a Site, such as a bin or slot, where an Item's stock is put away or picked. A Location is never a Site, so it never identifies a Stocking Point.
+_Avoid_: Bin, slot, position
+
 **Field Mapping**:
 Which column of which Data Source supplies each field of the Canonical Model. Inventory Lens proposes it and the Analyst confirms it.
 _Avoid_: Column mapping, schema mapping
@@ -109,15 +117,15 @@ _Avoid_: Assessment report, findings, summary
 ## Segmentation
 
 **Item**:
-A distinct stocked product, identified by its Client together with its item code, across all locations.
+A distinct stocked product, identified by its Client together with its item code, across all Sites and Locations.
 _Avoid_: SKU, product, material, part
 
 **Stocking Point**:
-An Item held at one specific location, such as a warehouse or store.
+An Item held at one Site, such as a warehouse or store, identified by its Client, its item code and the Site.
 _Avoid_: SKU-location, item-location, node
 
 **Segmentation Level**:
-What a Segmentation Run classes and across what scope: Items warehouse-wide, Items within each Client, or Stocking Points. It is chosen in the Segmentation Plan, with Items warehouse-wide as the default.
+What a Segmentation Run classes and across what scope: Items warehouse-wide (every Item against all the others), Items within each Client (each Client's Items against each other), or Stocking Points (each Site's Stocking Points against each other). It is chosen in the Segmentation Plan, with Items warehouse-wide as the default.
 _Avoid_: Granularity, grain
 
 **Method Requirements**:

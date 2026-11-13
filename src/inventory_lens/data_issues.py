@@ -77,22 +77,33 @@ def outlier_cap(table: str, demand: list[str], multiple: Decimal) -> str:
     )
 
 
-def lifecycle_classes(table: str, demand: list[str], new_days: int, obsolete_days: int) -> str:
-    """A query giving each Item in `table` with a Lifecycle Class, and the class.
+ITEM = ("client", "item_code")
+
+
+def lifecycle_classes(
+    table: str, demand: list[str], new_days: int, obsolete_days: int,
+    keys: tuple[str, ...] = ITEM,
+) -> str:
+    """A query giving each Item in `table` with a Lifecycle Class, and the class; or, with
+    other `keys` than the Item's, each thing they identify, such as a Stocking Point (an
+    Item at a Site), judged from its own Movements.
 
     An Item is New when its first Movement, of any Movement Type, is fewer than `new_days`
     days before the latest Movement date; this tells only when the data begin at least
     `new_days` days before it, since otherwise every Item's first Movement is recent. An
     Item is Obsolete when its first Movement is at least `obsolete_days` days before the
     latest Movement date and it has no pick (Movement that counts as demand) in those
-    days. New is assigned first."""
+    days. New is assigned first. The latest Movement date, and when the data begin, are
+    those of all of `table`."""
+    columns = ", ".join(keys)
+    known = " AND ".join(f"{key} IS NOT NULL" for key in keys)
     return (
         "WITH span AS (SELECT min(date) AS first_day, max(date) AS last_day "
         f"FROM {table}), "
-        "items AS (SELECT client, item_code, min(date) AS first_movement, "
+        f"items AS (SELECT {columns}, min(date) AS first_movement, "
         f"max(date) FILTER ({is_demand(demand)}) AS last_pick FROM {table} "
-        "WHERE client IS NOT NULL AND item_code IS NOT NULL AND date IS NOT NULL GROUP BY ALL) "
-        "SELECT client, item_code, CASE "
+        f"WHERE {known} AND date IS NOT NULL GROUP BY ALL) "
+        f"SELECT {columns}, CASE "
         f"WHEN last_day - first_day >= {new_days} AND last_day - first_movement < {new_days} "
         f"THEN '{NEW}' "
         f"WHEN last_day - first_movement >= {obsolete_days} AND (last_pick IS NULL "

@@ -9,15 +9,18 @@ from typing import Any
 
 import duckdb
 
-from inventory_lens import canonical, criticality, data_issues, feasibility, plans, treatments
+from inventory_lens import (
+    canonical, criticality, data_issues, feasibility, levels, plans, treatments,
+)
 from inventory_lens.canonical import ConfirmedMapping
 from inventory_lens.criticality import Criticality, VedClasses
 from inventory_lens.defaults import Defaults
 from inventory_lens.errors import EngineError
 from inventory_lens.measurements import Measurements, measure
+from inventory_lens.levels import Level
 from inventory_lens.methods import (
     REGISTRY, Classed, ItemClass, Method, class_counts, combined_column, combined_methods,
-    described_items, rounded,
+    described_items, number, rounded,
 )
 
 
@@ -137,16 +140,27 @@ def plan_verdicts(
     recorded: Criticality,
 ) -> dict[str, dict[str, Any]]:
     """Each method's Feasibility Verdict with the demand, Look-back Window and other
-    parameters (such as the ABC Basis) `plan` gives it, rather than the Defaults'."""
+    parameters (such as the ABC Basis) `plan` gives it, rather than the Defaults', and the
+    Method Requirements its Segmentation Level adds."""
+    level = _level(plan)
     parameters = {name: plans.parameters(plan, name) for name in REGISTRY}
     configured = {name: REGISTRY[name].configured(values) for name, values in parameters.items()}
     measured = _measured_by_method(confirmed, {
         name: _settings(method, parameters[name]) for name, method in configured.items()
     }, recorded, _plan_wide(plan))
     return {
-        name: feasibility.verdict(method, measured[name], defaults)
+        name: feasibility.verdict(levels.at_level(method, level), measured[name], defaults)
         for name, method in configured.items()
     }
+
+
+def _level(plan: dict[str, Any]) -> Level:
+    return levels.LEVELS[plan["choices"]["segmentation_level"]["value"]]
+
+
+def level_problem(confirmed: ConfirmedMapping, level: str) -> str | None:
+    """Why Segmentation Level `level` cannot be applied to the confirmed data, or None."""
+    return levels.unmapped(level, confirmed.columns("movements"))
 
 
 def run(
@@ -156,17 +170,26 @@ def run(
     """Apply the confirmed `plan`: class every Item with each included method, using the
     parameter values frozen in the plan, not the current Defaults, and the Criticality
     Rules and VED classes `recorded` in the Interview, then give each Item its joint class
-    in every Combined Segmentation the plan chooses. Each method's Method Requirements are
-    checked again first, against the data as it is now; an Infeasible method runs only
-    with the Analyst's override recorded in the plan."""
+    in every Combined Segmentation the plan chooses. Each method's Method Requirements,
+    with those of the plan's Segmentation Level, are checked again first, against the data
+    as it is now; an Infeasible method runs only with the Analyst's override recorded in
+    the plan.
+
+    The Segmentation Level says what is classed, Items or Stocking Points (an Item at one
+    Site), and across what scope: each method classes the Items of the whole warehouse
+    together, or those of each Client, or the Stocking Points of each Site, reading the
+    canonical views narrowed to that scope. A Stocking Point has its Item's VED class."""
     included = [name for name, entry in plan["methods"].items() if entry["included"]]
     if not included:
         raise EngineError(
             "The Segmentation Plan includes no Segmentation Method, so there is nothing to "
             "run. See the plan's reasoning for each method."
         )
-    level = plan["choices"]["segmentation_level"]["value"]
-    classed: dict[str, Classed] = {}
+    level = _level(plan)
+    problem = level_problem(confirmed, level.name)
+    if problem:
+        raise EngineError(f"The Segmentation Plan's segmentation_level cannot be used: {problem}")
+    classed: dict[str, dict[Key, ItemClass]] = {}
     methods: dict[str, Method] = {}
     summary: dict[str, Any] = {}
     overrides: dict[str, str] = {}
@@ -174,21 +197,22 @@ def run(
     with duckdb.connect() as con:
         canonical.load(con, confirmed)
         # Before any method runs: the plan's Data Treatments are applied and each Item's
-        # Lifecycle Class assigned, once for every method.
-        treatments.apply(con, plan_wide)
+        # (or Stocking Point's) Lifecycle Class assigned, once for every method.
+        treatments.apply(con, plan_wide, level.keys)
         lifecycle = treatments.lifecycle(con)
+        treatments.keep_out(con, plan_wide, None, level.keys)
+        scopes = levels.scopes(con, level, confirmed.has("item_master"))
         classes = _ved_classes(con, confirmed, recorded)
         for name in included:
             parameters = plans.parameters(plan, name)
             method = methods[name] = REGISTRY[name].configured(parameters)
             demand, weeks = _settings(method, parameters)
-            # The Method Requirements and the Look-back Window are measured on every Item;
-            # the Items the plan keeps out of the method are then left out of what it
-            # classes.
-            treatments.keep_out(con, plan_wide, None)
+            # The Method Requirements and the Look-back Window are measured on every Item,
+            # warehouse-wide; the method then classes each scope of the level in turn,
+            # without what the plan keeps out of it.
+            treatments.keep_out(con, plan_wide, None, level.keys)
             measured = _measure(con, confirmed, demand, weeks, classes)
-            treatments.keep_out(con, plan_wide, name)
-            verdict = feasibility.verdict(method, measured, defaults)
+            verdict = feasibility.verdict(levels.at_level(method, level), measured, defaults)
             # An override counts only while the method is Infeasible for the reason
             # overridden.
             override = plan["methods"][name].get("override")
@@ -197,21 +221,29 @@ def run(
                 raise EngineError(problem)
             if verdict["verdict"] != feasibility.INFEASIBLE:
                 override = None
-            if name in plan_wide["lifecycle.kept_out_of"]:
-                # The VED classes a method classes from leave out the Items kept out of it.
-                measured = replace(measured, ved_classes=_ved_classes(con, confirmed, recorded))
-            classed[name] = method.classify(con, parameters, measured)
+            scoped: dict[str | None, Classed] = {}
+            for scope in scopes:
+                within = (level.scope, scope) if level.scope and scope is not None else None
+                treatments.keep_out(con, plan_wide, name, level.keys, within)
+                # The VED classes a method classes from are those of the Items in the
+                # scope, without the ones kept out of it.
+                in_scope = replace(measured, ved_classes=_ved_classes(con, confirmed, recorded))
+                scoped[scope] = method.classify(con, parameters, in_scope)
+            classed[name] = {
+                level.key(item.client, item.item_code, scope): item
+                for scope, found in scoped.items() for item in found.items
+            }
             start = measured.look_back_start
             summary[name] = {
                 "verdict": verdict["verdict"],
                 **({"override": override} if override is not None else {}),
-                "segmentation_level": level,
+                "segmentation_level": level.name,
                 **({"look_back_window": {
                     "start": start.isoformat() if start else None,
                     "end": measured.latest.isoformat() if measured.latest else None,
                 }} if method.look_back else {}),
-                **classed[name].summary,
-                # The Items its Lifecycle Classes kept out of the method, by class.
+                **levels.named(_method_summary(level, method, scoped, classed[name]), level),
+                # What its Lifecycle Classes kept out of the method, by class.
                 "kept_out": {
                     class_: sum(1 for found in lifecycle.values() if found == class_)
                     if name in plan_wide["lifecycle.kept_out_of"] else 0
@@ -223,65 +255,146 @@ def run(
     combined = list(plan["choices"]["combined_segmentations"]["value"])
     joint = {name: _joint_classes(name, classed) for name in combined}
     for name in combined:
-        summary[name] = _grid(name, joint[name])
-    header, rows = _table(included, methods, classed, combined, joint, lifecycle)
+        summary[name] = levels.named(_combined_summary(level, name, joint[name]), level)
+    header, rows = _table(level, included, methods, classed, combined, joint, lifecycle)
     return RunResult(header, rows, summary, overrides)
 
 
-Item = tuple[str, str]
+# What identifies one thing classed: an Item's Client and item code, and for a Stocking
+# Point its Site (see Level.keys).
+Key = tuple[str, ...]
 
 
-def _joint_classes(name: str, classed: dict[str, Classed]) -> dict[Item, str]:
-    """Each Item's joint class in Combined Segmentation `name`: its classes in the methods
-    combined, in order, such as AX for ABC A and XYZ X. An Item kept out of one of those
-    methods by its Lifecycle Class has no joint class."""
+def _method_summary(
+    level: Level, method: Method, scoped: dict[str | None, Classed], classed: dict[Key, ItemClass]
+) -> dict[str, Any]:
+    """A method's part of the Class Summary at `level`: the method's own summary for a
+    level with one scope, else the counts over every scope and each scope's own summary;
+    warehouse-wide, with each class broken down by Client."""
+    if level.scope is None:
+        (only,) = scoped.values()
+        summary = dict(only.summary)
+    else:
+        items = list(classed.values())
+        summary = {
+            "items": len(items),
+            "classes": class_counts(items, method.classes),
+            str(level.scopes_key): {scope: found.summary for scope, found in scoped.items()},
+        }
+    if level.by_client:
+        summary["by_client"] = {
+            client: {"items": items, "classes": cells}
+            for client, (items, cells) in _by_client(
+                {key: item.class_ for key, item in classed.items()}, method.classes
+            ).items()
+        }
+    return summary
+
+
+def _by_client(
+    classes: dict[Key, str], names: tuple[str, ...]
+) -> dict[str, tuple[int, list[dict[str, Any]]]]:
+    """For each Client, in order, its Items in `classes` and, for each class in `names`,
+    its Items in the class, their share of the Client's own Items, and the Client's share
+    of all Items in the class."""
+    in_class = {name: sum(1 for found in classes.values() if found == name) for name in names}
+    breakdown = {}
+    for client in sorted({key[0] for key in classes}):
+        own = [found for key, found in classes.items() if key[0] == client]
+        cells = []
+        for name in names:
+            members = sum(1 for found in own if found == name)
+            cells.append({
+                "class": name,
+                "items": members,
+                "share_of_client_items": number(Decimal(members) / len(own)),
+                "client_share_of_class": (
+                    number(Decimal(members) / in_class[name]) if in_class[name] else 0
+                ),
+            })
+        breakdown[client] = (len(own), cells)
+    return breakdown
+
+
+def _joint_classes(name: str, classed: dict[str, dict[Key, ItemClass]]) -> dict[Key, str]:
+    """Each Item's (or Stocking Point's) joint class in Combined Segmentation `name`: its
+    classes in the methods combined, in order, such as AX for ABC A and XYZ X. One kept out
+    of one of those methods by its Lifecycle Class has no joint class."""
     by_method = [
-        {(item.client, item.item_code): item.class_ for item in classed[method].items}
+        {key: item.class_ for key, item in classed[method].items()}
         for method in combined_methods(name)
     ]
     return {
-        item: "".join(classes[item] for classes in by_method)
-        for item in by_method[0] if all(item in classes for classes in by_method)
+        key: "".join(classes[key] for classes in by_method)
+        for key in by_method[0] if all(key in classes for classes in by_method)
     }
 
 
-def _grid(name: str, joint: dict[Item, str]) -> dict[str, Any]:
-    """The Class Summary's grid for Combined Segmentation `name`: one level of nesting per
-    method combined, in order, down to each cell's joint class, Items and item share."""
-    methods = combined_methods(name)
-    items = [ItemClass(client, code, (), class_) for (client, code), class_ in joint.items()]
-    cells = class_counts(
-        items,
-        tuple("".join(cell) for cell in itertools.product(
-            *(REGISTRY[method].classes for method in methods)
-        )),
-    )
+def _cells(name: str) -> tuple[str, ...]:
+    """Every joint class of Combined Segmentation `name`, in grid order."""
+    return tuple("".join(cell) for cell in itertools.product(
+        *(REGISTRY[method].classes for method in combined_methods(name))
+    ))
+
+
+def _nested(cells: list[dict[str, Any]]) -> dict[str, Any]:
+    """`cells`, one per joint class, nested one level per method combined."""
     grid: dict[str, Any] = {}
     for cell in cells:
         level = grid
         for letter in cell["class"][:-1]:
             level = level.setdefault(letter, {})
         level[cell["class"][-1]] = cell
-    return {"methods": methods, "items": len(joint), "grid": grid}
+    return grid
+
+
+def _grid(name: str, joint: dict[Key, str]) -> dict[str, Any]:
+    """The grid of Combined Segmentation `name`: one level of nesting per method combined,
+    in order, down to each cell's joint class, Items and item share."""
+    items = [ItemClass("", "", (), class_) for class_ in joint.values()]
+    return {"items": len(joint), "grid": _nested(class_counts(items, _cells(name)))}
+
+
+def _combined_summary(level: Level, name: str, joint: dict[Key, str]) -> dict[str, Any]:
+    """The Class Summary's part for Combined Segmentation `name`: its grid over everything
+    classed and, at a level with scopes, each scope's own grid; warehouse-wide, each
+    cell broken down by Client."""
+    summary = {"methods": combined_methods(name), **_grid(name, joint)}
+    if level.scope is not None:
+        scopes = sorted({str(level.scope_of(key)) for key in joint})
+        summary[str(level.scopes_key)] = {
+            scope: _grid(name, {
+                key: class_ for key, class_ in joint.items() if level.scope_of(key) == scope
+            })
+            for scope in scopes
+        }
+    if level.by_client:
+        summary["by_client"] = {
+            client: {"items": items, "grid": _nested(cells)}
+            for client, (items, cells) in _by_client(joint, _cells(name)).items()
+        }
+    return summary
 
 
 def _table(
-    included: list[str], methods: dict[str, Method], classed: dict[str, Classed],
-    combined: list[str], joint: dict[str, dict[Item, str]], lifecycle: dict[Item, str],
+    level: Level, included: list[str], methods: dict[str, Method],
+    classed: dict[str, dict[Key, ItemClass]], combined: list[str],
+    joint: dict[str, dict[Key, str]], lifecycle: dict[Key, str],
 ) -> tuple[list[str], list[list[Any]]]:
-    """The classes file: one row per Item, with its Lifecycle Class, each method's columns
-    (as the plan configures it) and class, then each joint class. Items come in the order
-    of the first method run, then those it did not class, in each later method's order,
-    then the Items with a Lifecycle Class that no method classed, by Client and item code.
-    A method that an Item was kept out of leaves its cells empty."""
-    header = ["client", "item_code", "lifecycle_class"]
+    """The classes file: one row per Item (or Stocking Point, with its Site), with its
+    Lifecycle Class, each method's columns (as the plan configures it) and class, then
+    each joint class. Rows come in the order of the first method run, scope by scope,
+    then those it did not class, in each later method's order, then those with a
+    Lifecycle Class that no method classed, in order of what identifies them. A method
+    that one was kept out of leaves its cells empty."""
+    header = [*level.keys, "lifecycle_class"]
     for name in included:
         header += [*methods[name].columns, methods[name].class_column]
     header += [combined_column(name) for name in combined]
-    cells: dict[str, dict[Item, list[Any]]] = {
+    cells: dict[str, dict[Key, list[Any]]] = {
         name: {
-            (item.client, item.item_code): [*(_cell(value) for value in item.values), item.class_]
-            for item in classed[name].items
+            key: [*(_cell(value) for value in item.values), item.class_]
+            for key, item in classed[name].items()
         }
         for name in included
     }

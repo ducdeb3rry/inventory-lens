@@ -45,11 +45,11 @@ PARTS = {
     ),
     "movements": Part(
         required=("date", *ITEM_IDENTITY, "quantity", "movement_type"),
-        optional=("order_ref", "order_line", "location", "value"),
+        optional=("order_ref", "order_line", "site", "location", "value"),
     ),
     "stock_snapshots": Part(
         required=("date", *ITEM_IDENTITY, "quantity"),
-        optional=("location",),
+        optional=("site", "location"),
     ),
     "locations": Part(required=("location",), optional=("storage_zone",)),
 }
@@ -134,6 +134,16 @@ FIELDS = {
     "order_line": Field(INTEGER, (
         "order line", "line", "line no", "line number", "order line no",
         "dong", "so dong", "dong don hang",
+    )),
+    # The Site a Movement happened at: a warehouse, distribution center or store, never a
+    # bin or slot inside it (that is its location), so no synonym names a bin or location.
+    "site": Field(TEXT, (
+        "site", "site code", "site id", "site name", "warehouse", "warehouse code",
+        "warehouse id", "warehouse name", "wh", "whs", "whse", "dc", "dc code",
+        "distribution center", "distribution centre", "facility", "facility code", "store",
+        "store code", "store id", "store name", "branch", "branch code", "depot", "plant",
+        "kho", "ma kho", "ten kho", "kho hang", "chi nhanh", "ma chi nhanh", "cua hang",
+        "ma cua hang",
     )),
     "location": Field(TEXT, (
         "location", "loc", "bin", "bin location", "location code", "slot",

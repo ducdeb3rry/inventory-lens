@@ -1,11 +1,11 @@
 """The Canonical Model as DuckDB views, read through the confirmed Field Mapping.
 
 `load` turns the mapped Data Sources into the views `movements` (client, item_code,
-date, quantity, movement_code, movement_type, order_ref, order_line) and, when an Item
-Master is mapped, `item_master` (client, item_code, unit_price, unit_cost, length, width,
-height, unit_of_measure, description, category). Optional fields the Field Mapping does
-not map are NULL, and so are values that cannot be read as their field's type, so every
-later computation sees the same, measured data.
+date, quantity, movement_code, movement_type, order_ref, order_line, site) and, when an
+Item Master is mapped, `item_master` (client, item_code, unit_price, unit_cost, length,
+width, height, unit_of_measure, description, category). Optional fields the Field Mapping
+does not map are NULL, and so are values that cannot be read as their field's type, so
+every later computation sees the same, measured data.
 """
 
 from __future__ import annotations
@@ -78,7 +78,8 @@ def load(con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping) -> None:
         f"{_quantity(source, columns['quantity'])} AS quantity, "
         f"CAST({sql.quoted(columns['movement_type'])} AS VARCHAR) AS movement_code, "
         f"{_text(columns.get('order_ref'))} AS order_ref, "
-        f"{_text(columns.get('order_line'))} AS order_line "
+        f"{_text(columns.get('order_line'))} AS order_line, "
+        f"{_text(columns.get('site'))} AS site "
         f"FROM {source.view}) AS m "
         "LEFT JOIN movement_type_codes AS codes ON codes.code = m.movement_code"
     )

@@ -96,6 +96,14 @@ def test_the_instructions_keep_the_llms_narrative_apart_from_the_discovery_repor
     assert "never state a number it did not give" in skill
 
 
+def test_the_instructions_never_take_a_location_for_the_site() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    assert "a Location, such as a bin or slot, is never the Site" in skill
+    assert "Stocking Points are refused when no Site is mapped" in skill
+    assert "`share_of_client_items`" in skill and "`client_share_of_class`" in skill
+
+
 def test_the_instructions_report_class_policies_as_returned_and_label_advice() -> None:
     skill = SKILL.read_text(encoding="utf-8")
 

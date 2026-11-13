@@ -530,7 +530,14 @@ def create_server() -> MCPServer:
         Hits need order references (without them each pick Movement counts as one Hit, a
         caveat), cube moved needs the Items' length, width and height, and value their unit
         price or unit cost in the Item Master (a value mapped on Movements is not used).
-        Each value
+        The choice `segmentation_level` is items_warehouse_wide (every Item ranked against
+        all the others), items_within_each_client (each Client's Items ranked against each
+        other) or stocking_points (each Item at each Site, ranked against the other
+        Stocking Points of its Site); stocking_points is refused when the Field Mapping
+        maps no Site for the Movements, since a Location such as a bin is not a Site, and
+        no override can make up for it. Each method's Feasibility Verdict is checked at
+        the plan's level: picks that name no Site are a caveat at the Stocking Point
+        level. Each value
         needs the Analyst's `reasoning`, in English, and is recorded with source
         "Analyst". A method may also take `included` (true or false; leaving it out needs
         the Analyst's `reasoning`) and `override`: the Analyst's reason, in English, for
@@ -557,6 +564,7 @@ def create_server() -> MCPServer:
         updated = plans.update(
             plan, changes, now(),
             check=lambda changed: segmentation.plan_verdicts(confirmed, changed, loaded, recorded),
+            level_problem=lambda level: segmentation.level_problem(confirmed, level),
         )
         return opened.record_plan(updated)
 
@@ -568,7 +576,7 @@ def create_server() -> MCPServer:
         drafted."""
         opened = Workspace.existing(workspace)
         plans.validate(opened.plan())
-        _require_current(opened, opened.plan())
+        _require_level(_require_current(opened, opened.plan()), opened.plan())
         _completed_discovery(opened)
         return opened.confirm_plan(plans.digest(opened.plan()))
 
@@ -592,7 +600,17 @@ def create_server() -> MCPServer:
         Segmentation cell, with how a cell's policy is resolved. A class the Policy Library
         has no entry for has `policy: null` and says so in `no_policy`. They are frozen with
         the run, with the Defaults version they came from, and rendered to
-        class_policies.md in the run folder."""
+        class_policies.md in the run folder.
+
+        What is classed follows the plan's Segmentation Level. Warehouse-wide, the classes
+        file has one row per Item, and each method and Combined Segmentation in the Class
+        Summary has `by_client`: for each Client, its Items and, per class or cell, its
+        Items there, their `share_of_client_items` (of the Client's own Items) and the
+        Client's `client_share_of_class` (of all Items in the class). Within each Client,
+        the Class Summary gives the counts over every Item and `clients`, each Client's
+        own summary. At the Stocking Point level the classes file has one row per
+        Stocking Point, with its `site` and its own Lifecycle Class, and the Class Summary
+        counts `stocking_points`, with `sites`, each Site's own summary."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         plan = opened.plan()
@@ -618,6 +636,7 @@ def create_server() -> MCPServer:
                 "any Segmentation Run."
             )
         confirmed = _require_current(opened, plan)
+        _require_level(confirmed, plan)
         _completed_discovery(opened)
         loaded = defaults.load()
         result = segmentation.run(confirmed, plan, loaded, _interview(opened).criticality)
@@ -878,6 +897,19 @@ def _require_current(workspace: Workspace, plan: dict[str, Any]) -> ConfirmedMap
             "Draft a new Segmentation Plan from it and confirm that."
         )
     return confirmed
+
+
+def _require_level(confirmed: ConfirmedMapping, plan: dict[str, Any]) -> None:
+    """Refuse a plan, such as one edited by hand, whose Segmentation Level the confirmed
+    data cannot give."""
+    problem = segmentation.level_problem(
+        confirmed, plan["choices"]["segmentation_level"]["value"]
+    )
+    if problem:
+        raise plans.PlanError(
+            f"segmentation_plan.yaml cannot be used: segmentation_level: {problem} Fix the "
+            "file, or draft a new Segmentation Plan with draft_segmentation_plan."
+        )
 
 
 def _profiled(workspace: Workspace, name: str) -> dict[str, Any]:
