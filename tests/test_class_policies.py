@@ -206,8 +206,8 @@ async def test_items_with_a_lifecycle_class_get_that_classs_policy(
 
     new = run["class_policies"]["lifecycle_classes"]["New"]
     assert new["applies_to"] == (
-        "Items with the Lifecycle Class New, in place of the Class Policy of any other "
-        "class they have"
+        "Items (or Stocking Points) with the Lifecycle Class New, in place of the Class "
+        "Policy of any other class they have"
     )
     assert new["policy"]["storage_zone"]["value"] == "standard"
     obsolete = run["class_policies"]["lifecycle_classes"]["Obsolete"]["policy"]

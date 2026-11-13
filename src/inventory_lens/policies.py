@@ -61,8 +61,8 @@ def class_policies(
         "lifecycle_classes": {
             class_: {
                 "applies_to": (
-                    f"Items with the Lifecycle Class {class_}, in place of the Class Policy "
-                    "of any other class they have"
+                    f"Items (or Stocking Points) with the Lifecycle Class {class_}, in place "
+                    "of the Class Policy of any other class they have"
                 ),
                 **_policy(library, [(LIFECYCLE, class_,
                                      library.get("lifecycle_classes", {}).get(class_))]),

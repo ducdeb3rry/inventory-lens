@@ -655,3 +655,32 @@ async def test_an_items_ved_class_reaches_each_of_its_stocking_points(
         }
         assert summary["VED"]["items"] == 5
         assert summary["ABC-VED"]["items"] == 5
+
+
+# --- Class Policies at every level -----------------------------------------------------------------
+
+@pytest.mark.parametrize("level", [WITHIN_EACH_CLIENT, STOCKING_POINTS])
+async def test_class_policies_are_given_and_rendered_at_every_level(
+    engine: Engine, tmp_path: Path, level: str
+) -> None:
+    workspace = await _multi_site(engine, tmp_path)
+    await _at_level(engine, workspace, level)
+
+    run = await _run(engine, workspace)
+    rendered = await engine.call("render_class_policies", workspace=workspace, run=run["run"])
+
+    # A Class Policy for every class of each method and every ABC-XYZ cell, whatever the
+    # level, and one for each Lifecycle Class that reads right for a Stocking Point too.
+    policies = run["class_policies"]
+    assert {name: list(classes) for name, classes in policies["methods"].items()} == {
+        "ABC": ["A", "B", "C"], "XYZ": ["X", "Y", "Z"], "FSN": ["F", "S", "N"],
+    }
+    assert len(policies["combined_segmentations"]["ABC-XYZ"]) == 9
+    assert policies["lifecycle_classes"]["New"]["applies_to"].startswith(
+        "Items (or Stocking Points) with the Lifecycle Class New"
+    )
+    folder = Path(workspace) / "runs" / run["run"]
+    assert yaml.safe_load((folder / "class_policies.yaml").read_text("utf-8")) == policies
+    assert Path(rendered["path"]) == folder / "class_policies.md"
+    assert (folder / "class_policies.md").read_text("utf-8") == rendered["markdown"]
+    assert "ABC A" in rendered["markdown"] and "ABC-XYZ" in rendered["markdown"]
