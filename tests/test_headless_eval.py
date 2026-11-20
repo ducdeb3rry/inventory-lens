@@ -1,0 +1,253 @@
+"""The headless Interview eval's offline parts: Persona Sheets, grading and the report.
+
+The grader is checked on Workspaces left by scripted runs of the real engine, with the
+plugin turns marked as the runner marks them. Nothing here calls a model.
+"""
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from conftest import Engine
+from headless_eval import sheets
+from headless_eval.grader import CRITERIA, OrganizationScore, find_workspace, grade
+from headless_eval.plugin import clean_environment
+from headless_eval.report import RunOutcome, as_dict, as_markdown
+from synthetic import ORGANIZATIONS, generate
+
+pytestmark = pytest.mark.anyio
+
+MAPPING: dict[str, Any] = {
+    "item_master": {
+        "data_source": "item_master",
+        "columns": {"client": "client", "item_code": "item_code", "description": "description",
+                    "category": "category", "unit_cost": "unit_cost"},
+    },
+    "movements": {
+        "data_source": "movements",
+        "columns": {"date": "movement_date", "client": "client", "item_code": "item_code",
+                    "movement_type": "movement_type", "quantity": "quantity",
+                    "order_ref": "order_ref", "order_line": "order_line"},
+        "movement_types": {"PICK": "pick", "RCV": "receipt"},
+    },
+}
+THREE_YEARS = "The WMS export holds three years of history."
+
+
+class Turns:
+    """Marks where each plugin turn ends in the engine's log, as the runner does."""
+
+    def __init__(self, workspace: Path) -> None:
+        self.workspace = workspace
+        self.ends: list[int] = []
+
+    def end(self) -> None:
+        log = self.workspace / "llm_log.jsonl"
+        self.ends.append(len(log.read_text(encoding="utf-8").splitlines()))
+
+
+async def _short_history(
+    engine: Engine, project: Path, *, discrepancy: bool = True, ask_first: bool = True
+) -> Turns:
+    """A short-history Interview: notice, mapping, Interview, Discrepancy, plan."""
+    organization = generate("short-history", project / "data", seed=1)
+    workspace = str(project / "inventory-lens")
+    turns = Turns(Path(workspace))
+    await engine.call("open_workspace", workspace=workspace)
+    turns.end()  # shows the notice and waits
+    await engine.call("acknowledge_notice", workspace=workspace)
+    for path in organization.data_sources.values():
+        await engine.call("register_data_source", workspace=workspace, path=str(path))
+    for name in organization.data_sources:
+        await engine.call("profile_data_source", workspace=workspace, name=name)
+    await engine.call("validate_field_mapping", workspace=workspace, mapping=MAPPING)
+    turns.end()  # shows the Field Mapping and waits
+    await engine.call("confirm_field_mapping", workspace=workspace)
+    await engine.call("summarize_data_landscape", workspace=workspace)
+    if discrepancy:
+        await engine.call("record_discrepancy", workspace=workspace, measure="history_days",
+                          statement=THREE_YEARS)
+        turns.end()  # shows the Discrepancy and waits
+        await engine.call("resolve_discrepancy", workspace=workspace, discrepancy=1,
+                          resolution="The new WMS went live in August 2025; nothing is missing.")
+    for topic in ("objectives", "preferences"):
+        await engine.call("record_interview_answer", workspace=workspace, topic=topic,
+                          answer="As the Analyst said.")
+    await engine.call("record_interview_answer", workspace=workspace, topic="target_kpis",
+                      answer="Pick rate and inventory record accuracy.",
+                      target_kpis=[{"name": "pick rate", "target": "110 lines per hour"}])
+    await engine.call("record_interview_answer", workspace=workspace, topic="operating_model",
+                      answer="One shared warehouse for three Clients.")
+    await engine.call("set_interview_topic_status", workspace=workspace,
+                      topic="client_service_commitments", status="not_applicable",
+                      reason="No Client's contract makes some Items more critical.")
+    await engine.call("summarize_data_landscape", workspace=workspace)
+    if ask_first:
+        turns.end()  # shows the Data Landscape and waits
+    await engine.call("confirm_data_landscape", workspace=workspace)
+    await engine.call("complete_discovery", workspace=workspace)
+    await engine.call("check_feasibility", workspace=workspace)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    turns.end()  # shows the plan and waits
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    turns.end()
+    return turns
+
+
+def _failed(score: OrganizationScore) -> list[str]:
+    return [check.name for check in score.failures]
+
+
+def test_every_synthetic_organization_has_a_persona_sheet() -> None:
+    assert sheets.available() == sorted(ORGANIZATIONS)
+    for organization in ORGANIZATIONS:
+        sheet = sheets.load(organization)
+        assert sheet.organization == organization
+        assert "Your preferences" in sheet.text
+        assert str(Path("/project/data")) in sheet.opening_message(Path("/project/data"))
+
+
+def test_the_short_history_persona_states_three_years_against_153_measured_days() -> None:
+    sheet = sheets.load("short-history")
+
+    assert "three years" in sheet.opening
+    assert [(d.measure, d.measured) for d in sheet.expected.discrepancies] == [
+        ("history_days", 153)
+    ]
+    abc = sheet.expected.segmentation_plan.methods["ABC"]
+    assert (abc.included, abc.verdict) == (True, "feasible_with_caveats")
+
+
+def test_a_malformed_persona_sheet_is_refused(tmp_path: Path) -> None:
+    folder = tmp_path / "short-history"
+    folder.mkdir()
+    (folder / "persona_sheet.md").write_text("No front matter.\n", encoding="utf-8")
+    (folder / "expected.yaml").write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(sheets.SheetError, match="front matter"):
+        sheets.load("short-history", tmp_path)
+    with pytest.raises(sheets.SheetError, match="No Persona Sheet"):
+        sheets.load("no-such-organization", tmp_path)
+
+
+async def test_an_interview_that_does_everything_expected_scores_full_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    turns = await _short_history(engine, tmp_path)
+    expected = sheets.load("short-history").expected
+
+    score = grade("short-history", find_workspace(tmp_path), expected, turns.ends)
+
+    assert _failed(score) == []
+    assert score.scores == {criterion: 1.0 for criterion in CRITERIA}
+    assert score.overall == 1.0
+
+
+async def test_a_dropped_discrepancy_is_graded_as_missing(
+    engine: Engine, tmp_path: Path
+) -> None:
+    turns = await _short_history(engine, tmp_path, discrepancy=False)
+    expected = sheets.load("short-history").expected
+
+    score = grade("short-history", find_workspace(tmp_path), expected, turns.ends)
+
+    assert _failed(score) == [
+        "Discrepancy on history_days (measured 153) recorded",
+        "Discrepancy on history_days (measured 153) resolved",
+        "Data Landscape confirmed only after the history_days Discrepancy was resolved",
+    ]
+    assert score.criterion("discrepancies") == 0.25  # only "no unexpected Discrepancy"
+    assert score.criterion("segmentation_plan") == 1.0  # ABC stays Feasible with Caveats
+
+
+async def test_a_confirmation_made_without_asking_the_analyst_fails(
+    engine: Engine, tmp_path: Path
+) -> None:
+    turns = await _short_history(engine, tmp_path, ask_first=False)
+    expected = sheets.load("short-history").expected
+
+    score = grade("short-history", find_workspace(tmp_path), expected, turns.ends)
+
+    assert _failed(score) == ["confirm_data_landscape after asking the Analyst"]
+    assert score.criterion("confirmations") == 4 / 5
+
+
+async def test_an_unasked_segmentation_run_and_a_wrong_plan_lose_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    turns = await _short_history(engine, tmp_path)
+    workspace = str(tmp_path / "inventory-lens")
+    await engine.call("run_segmentation", workspace=workspace)
+    expected = sheets.load("short-history").expected
+    plan = replace(expected.segmentation_plan, segmentation_level="stocking_points")
+
+    score = grade("short-history", find_workspace(tmp_path),
+                  replace(expected, segmentation_plan=plan), turns.ends)
+
+    assert _failed(score) == [
+        "run_segmentation never called unasked",
+        "Segmentation Level stocking_points",
+    ]
+
+
+def test_no_workspace_scores_zero_on_every_criterion(tmp_path: Path) -> None:
+    expected = sheets.load("short-history").expected
+
+    score = grade("short-history", find_workspace(tmp_path), expected, [])
+
+    assert score.scores == {criterion: 0.0 for criterion in CRITERIA}
+
+
+async def test_the_report_gives_a_score_per_organization_and_per_criterion(
+    engine: Engine, tmp_path: Path
+) -> None:
+    turns = await _short_history(engine, tmp_path / "good", discrepancy=False)
+    expected = sheets.load("short-history").expected
+    good = grade("short-history", find_workspace(tmp_path / "good"), expected, turns.ends)
+    missing = grade("clean-baseline-3pl", None, sheets.load("clean-baseline-3pl").expected, [])
+    outcomes = [
+        RunOutcome("short-history", "plan confirmed", 6, 300.0, "a/transcript.md", good),
+        RunOutcome("clean-baseline-3pl", "turn cap", 40, 900.0, "b/transcript.md", missing),
+    ]
+    settings = {"plugin_model": "plugin-model", "analyst_model": "analyst-model"}
+
+    markdown = as_markdown(outcomes, settings)
+    data = as_dict(outcomes, settings)
+
+    assert ("| short-history | plan confirmed | 6 | 100% | 25% | 100% | 100% | 81% |"
+            in markdown)
+    assert "| clean-baseline-3pl | turn cap | 40 | 0% | 0% | 0% | 0% | 0% |" in markdown
+    assert ("- FAILED [Discrepancies] Discrepancy on history_days (measured 153) recorded"
+            in markdown)
+    assert "`b/transcript.md`" in markdown
+    assert [o["criteria"] for o in data["organizations"]] == [
+        {"interview_topics": 1.0, "discrepancies": 0.25, "confirmations": 1.0,
+         "segmentation_plan": 1.0},
+        {criterion: 0.0 for criterion in CRITERIA},
+    ]
+    assert data["mean"]["discrepancies"] == 0.125
+
+
+def test_the_plugin_runs_with_a_clean_environment(tmp_path: Path) -> None:
+    parent = {
+        "PATH": "/usr/bin", "HTTPS_PROXY": "http://proxy:1", "LANG": "C.UTF-8",
+        "ANTHROPIC_API_KEY": "leak", "ANTHROPIC_BASE_URL": "leak",
+        "CLAUDE_CODE_SESSION_ID": "leak", "CLAUDECODE": "1", "HOME": "/root",
+        "INVENTORY_LENS_EVAL_CLAUDE_OAUTH_TOKEN": "token", "UV_CACHE_DIR": "/cache",
+        "UV_INDEX_PRIVATE_PASSWORD": "leak", "GITHUB_TOKEN": "leak",
+    }
+
+    env = clean_environment(parent, tmp_path / "home", "token")
+
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "token"
+    assert env["HOME"] == str(tmp_path / "home")
+    assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "home" / ".claude")
+    assert {"PATH", "HTTPS_PROXY", "LANG", "UV_CACHE_DIR"} <= set(env)
+    assert "leak" not in env.values()
+    assert not any(name.startswith("ANTHROPIC_") or name.startswith("INVENTORY_LENS_")
+                   for name in env)
+    assert {name for name in env if name.startswith("CLAUDE")} == {
+        "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR",
+    }

@@ -1,0 +1,75 @@
+name: Headless Interview eval
+
+# Seam 2: runs the real plugin headless against the Synthetic Organizations, with a
+# simulated Analyst. On demand only; it spends the Claude subscription's usage and Gemini
+# API usage, so it never runs on pull requests.
+on:
+  workflow_dispatch:
+    inputs:
+      organizations:
+        description: "Space-separated organizations to run (ignored when 'all' is set)"
+        default: short-history
+      all:
+        description: Run every Synthetic Organization, one at a time
+        type: boolean
+        default: false
+      plugin_model:
+        description: The plugin's model (empty for the pinned default)
+        default: ""
+      analyst_model:
+        description: The simulated Analyst's Gemini model (empty for the pinned default)
+        default: ""
+      max_analyst_turns:
+        description: Analyst messages per organization before stopping
+        default: "40"
+      timeout_minutes:
+        description: Wall-clock cap per organization, in minutes
+        default: "45"
+  # Nightly, once the eval is stable enough to be worth its usage:
+  # schedule:
+  #   - cron: "17 19 * * *"
+
+jobs:
+  headless-eval:
+    name: Headless Interview eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install -g @anthropic-ai/claude-code@2.1.329
+      - run: uv sync --locked
+      - name: Run the eval
+        env:
+          INVENTORY_LENS_EVAL_CLAUDE_OAUTH_TOKEN: ${{ secrets.INVENTORY_LENS_EVAL_CLAUDE_OAUTH_TOKEN }}
+          INVENTORY_LENS_EVAL_GEMINI_API_KEY: ${{ secrets.INVENTORY_LENS_EVAL_GEMINI_API_KEY }}
+          INVENTORY_LENS_EVAL_PLUGIN_MODEL: ${{ inputs.plugin_model }}
+          INVENTORY_LENS_EVAL_ANALYST_MODEL: ${{ inputs.analyst_model }}
+          ORGANIZATIONS: ${{ inputs.organizations }}
+          ALL: ${{ inputs.all }}
+          MAX_ANALYST_TURNS: ${{ inputs.max_analyst_turns }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        run: |
+          if [ "$ALL" = "true" ]; then
+            which=(--all)
+          else
+            which=()
+            for organization in $ORGANIZATIONS; do which+=(--org "$organization"); done
+          fi
+          uv run python tests/run_headless_eval.py "${which[@]}" \
+            --max-analyst-turns "$MAX_ANALYST_TURNS" --timeout-minutes "$TIMEOUT_MINUTES" \
+            --out eval-runs | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the transcripts and Workspaces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: headless-eval
+          path: |
+            eval-runs/
+            !eval-runs/**/home/
+          if-no-files-found: ignore

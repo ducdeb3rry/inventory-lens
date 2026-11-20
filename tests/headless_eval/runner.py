@@ -1,0 +1,148 @@
+"""One organization's headless Interview, end to end: generate its Data Sources, hold the
+conversation between the plugin and the simulated Analyst within the caps, and grade it.
+
+Everything lands in the organization's run folder: the project the plugin worked in (with
+its Workspace), `transcript.md`, each plugin turn's raw stream, and `turn_ends.json`.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import yaml
+
+from headless_eval.analyst import END
+from headless_eval.grader import find_workspace, grade
+from headless_eval.plugin import SKILL, ClaudeCode, TurnResult, clean_environment
+from headless_eval.report import RunOutcome
+from headless_eval.sheets import PersonaSheet
+from synthetic import generate
+
+
+@dataclass(frozen=True)
+class Caps:
+    max_analyst_turns: int
+    max_agent_turns: int
+    timeout_seconds: float
+
+
+class Analyst(Protocol):
+    def answer(self, consultant: str) -> str: ...
+
+
+class Plugin(Protocol):
+    def send(self, message: str, timeout: float) -> TurnResult: ...
+
+
+def run_organization(
+    sheet: PersonaSheet, folder: Path, plugin: Plugin, analyst: Analyst, caps: Caps,
+    project_dir: Path,
+) -> RunOutcome:
+    started = time.monotonic()
+    transcript = folder / "transcript.md"
+    turn_ends: list[int] = []
+    message = f"{SKILL} {sheet.opening_message(project_dir / 'data')}"
+    ended = "turn cap"
+    analyst_turns = 0
+    _append(transcript, f"# {sheet.organization}\n")
+    try:
+        while True:
+            remaining = caps.timeout_seconds - (time.monotonic() - started)
+            if remaining <= 0:
+                ended = "time cap"
+                break
+            _append(transcript, f"\n## Analyst ({analyst_turns})\n\n{message}\n")
+            result = plugin.send(message, timeout=remaining)
+            turn = len(turn_ends)
+            _write_stream(folder / f"plugin_turn_{turn:02d}.jsonl", result)
+            turn_ends.append(_log_length(project_dir))
+            _append(transcript, f"\n## Plugin ({turn})\n\n"
+                    f"_tools: {', '.join(_tools(result)) or 'none'}_\n\n{result.reply}\n")
+            if result.is_error and not result.reply:
+                ended = "error: the plugin turn failed"
+                break
+            if _plan_confirmed(project_dir):
+                ended = "plan confirmed"
+                break
+            if analyst_turns >= caps.max_analyst_turns:
+                ended = "turn cap"
+                break
+            message = analyst.answer(result.reply)
+            analyst_turns += 1
+            if message.strip() == END:
+                ended = "Analyst ended"
+                _append(transcript, f"\n## Analyst ({analyst_turns})\n\n{END}\n")
+                break
+    except TimeoutError:
+        ended = "time cap"
+    except Exception as error:  # report it and grade what was done
+        ended = f"error: {type(error).__name__}: {error}"[:300]
+    (folder / "turn_ends.json").write_text(json.dumps(turn_ends))
+    workspace = find_workspace(project_dir)
+    score = grade(sheet.organization, workspace, sheet.expected, turn_ends)
+    return RunOutcome(sheet.organization, ended, analyst_turns,
+                      time.monotonic() - started, str(transcript), score)
+
+
+def prepare_project(sheet: PersonaSheet, folder: Path) -> Path:
+    """The project folder the plugin works in, holding the organization's Data Sources."""
+    project = folder / "project"
+    generate(sheet.organization, project / "data", seed=sheet.seed)
+    return project
+
+
+def _append(path: Path, text: str) -> None:
+    with path.open("a", encoding="utf-8") as file:
+        file.write(text)
+
+
+def _write_stream(path: Path, result: TurnResult) -> None:
+    path.write_text("".join(json.dumps(event, ensure_ascii=False) + "\n"
+                            for event in result.stream), encoding="utf-8")
+    if result.stderr.strip():
+        path.with_suffix(".stderr.txt").write_text(result.stderr, encoding="utf-8")
+
+
+def _tools(result: TurnResult) -> list[str]:
+    names = []
+    for event in result.stream:
+        if event.get("type") != "assistant":
+            continue
+        for block in event["message"]["content"]:
+            if block.get("type") == "tool_use":
+                names.append(str(block["name"]).rsplit("__", 1)[-1])
+    return names
+
+
+def _log_length(project_dir: Path) -> int:
+    workspace = find_workspace(project_dir)
+    log = workspace / "llm_log.jsonl" if workspace else None
+    if log is None or not log.is_file():
+        return 0
+    return sum(1 for line in log.read_text(encoding="utf-8").splitlines() if line.strip())
+
+
+def _plan_confirmed(project_dir: Path) -> bool:
+    workspace = find_workspace(project_dir)
+    plan = workspace / "segmentation_plan.yaml" if workspace else None
+    if plan is None or not plan.is_file():
+        return False
+    data: Any = yaml.safe_load(plan.read_text(encoding="utf-8"))
+    return isinstance(data, dict) and data.get("status") == "confirmed"
+
+
+def make_plugin(project_dir: Path, folder: Path, model: str, parent: Mapping[str, str],
+                token: str, uv_cache: str | None, caps: Caps) -> ClaudeCode:
+    """Claude Code for this organization, with its own isolated HOME."""
+    home = folder / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    env = clean_environment(parent, home, token)
+    if uv_cache:
+        env["UV_CACHE_DIR"] = uv_cache
+    return ClaudeCode(project_dir=project_dir, home=home, model=model, env=env,
+                      max_agent_turns=caps.max_agent_turns)

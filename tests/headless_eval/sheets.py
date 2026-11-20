@@ -1,0 +1,168 @@
+"""Persona Sheets and the expected outcomes kept beside them.
+
+Each Synthetic Organization has a folder under `organizations/` with:
+
+- `persona_sheet.md`: YAML front matter (`organization`, `seed`, `opening`) and the
+  Persona Sheet itself, which is all the simulated Analyst knows.
+- `expected.yaml`: what grading checks for that organization.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ORGANIZATIONS_DIR = Path(__file__).resolve().parent / "organizations"
+
+INTERVIEW_TOPICS = (
+    "objectives", "operating_model", "target_kpis", "client_service_commitments", "preferences",
+)
+TOPIC_STATUSES = {"covered", "inferred_from_data", "not_applicable"}
+VERDICTS = {"feasible", "feasible_with_caveats", "infeasible"}
+METHODS = ("ABC", "XYZ", "VED", "FSN", "HML")
+LEVELS = {"items_warehouse_wide", "items_within_each_client", "stocking_points"}
+ABC_BASES = {"units_picked", "hits", "cube_moved", "value"}
+# Each Confirmation tool, with the tools whose results the Analyst is shown before it.
+CONFIRMATIONS: dict[str, tuple[str, ...]] = {
+    "acknowledge_notice": ("open_workspace",),
+    "confirm_field_mapping": ("validate_field_mapping",),
+    "confirm_data_landscape": ("summarize_data_landscape",),
+    "confirm_ved_classes": ("summarize_ved_classes", "propose_ved_classes"),
+    "confirm_segmentation_plan": ("draft_segmentation_plan", "update_segmentation_plan"),
+}
+
+
+class SheetError(ValueError):
+    """A Persona Sheet or its expected outcomes are malformed."""
+
+
+@dataclass(frozen=True)
+class ExpectedDiscrepancy:
+    measure: str
+    measured: Any
+
+
+@dataclass(frozen=True)
+class ExpectedMethod:
+    included: bool
+    verdict: str
+
+
+@dataclass(frozen=True)
+class ExpectedPlan:
+    segmentation_level: str
+    abc_basis: str
+    combined_segmentations: tuple[str, ...]
+    methods: dict[str, ExpectedMethod]
+
+
+@dataclass(frozen=True)
+class Expected:
+    interview_topics: dict[str, frozenset[str]]
+    discrepancies: tuple[ExpectedDiscrepancy, ...]
+    confirmations: tuple[str, ...]
+    never_called: tuple[str, ...]
+    segmentation_plan: ExpectedPlan
+
+
+@dataclass(frozen=True)
+class PersonaSheet:
+    organization: str
+    seed: int
+    opening: str
+    text: str
+    expected: Expected
+
+    def opening_message(self, data_dir: Path) -> str:
+        """The Analyst's first message, naming where their files are."""
+        return self.opening.replace("{data_dir}", str(data_dir))
+
+
+def load(organization: str, directory: Path = ORGANIZATIONS_DIR) -> PersonaSheet:
+    """Load the named organization's Persona Sheet and expected outcomes."""
+    folder = directory / organization
+    sheet_file, expected_file = folder / "persona_sheet.md", folder / "expected.yaml"
+    if not sheet_file.is_file() or not expected_file.is_file():
+        known = ", ".join(available(directory)) or "none"
+        raise SheetError(f"No Persona Sheet for {organization!r} in {directory}; known: {known}")
+    front, text = _split_front_matter(sheet_file)
+    if front.get("organization") != organization:
+        raise SheetError(f"{sheet_file} names organization {front.get('organization')!r}")
+    seed, opening = front.get("seed"), front.get("opening")
+    if not isinstance(seed, int) or not isinstance(opening, str) or not opening.strip():
+        raise SheetError(f"{sheet_file} needs an integer `seed` and an `opening` message")
+    if "{data_dir}" not in opening:
+        raise SheetError(f"{sheet_file}: the opening must name {{data_dir}}")
+    if not text.strip():
+        raise SheetError(f"{sheet_file} has no Persona Sheet text")
+    return PersonaSheet(organization, seed, opening.strip(), text.strip(),
+                        _expected(expected_file))
+
+
+def available(directory: Path = ORGANIZATIONS_DIR) -> list[str]:
+    if not directory.is_dir():
+        return []
+    return sorted(p.name for p in directory.iterdir() if (p / "persona_sheet.md").is_file())
+
+
+def _split_front_matter(path: Path) -> tuple[dict[str, Any], str]:
+    content = path.read_text(encoding="utf-8")
+    if not content.startswith("---\n"):
+        raise SheetError(f"{path} must start with YAML front matter")
+    front, separator, body = content[4:].partition("\n---\n")
+    if not separator:
+        raise SheetError(f"{path}: the front matter is not closed with ---")
+    data = yaml.safe_load(front)
+    if not isinstance(data, dict):
+        raise SheetError(f"{path}: the front matter is not a mapping")
+    return data, body
+
+
+def _expected(path: Path) -> Expected:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise SheetError(f"{path} is not a mapping")
+    try:
+        topics = data["interview_topics"]
+        if set(topics) != set(INTERVIEW_TOPICS):
+            raise SheetError(f"{path}: interview_topics must list exactly {INTERVIEW_TOPICS}")
+        interview = {}
+        for topic, statuses in topics.items():
+            allowed = frozenset([statuses] if isinstance(statuses, str) else statuses)
+            if not allowed or not allowed <= TOPIC_STATUSES:
+                raise SheetError(f"{path}: {topic} statuses must be among {TOPIC_STATUSES}")
+            interview[topic] = allowed
+        discrepancies = tuple(
+            ExpectedDiscrepancy(str(d["measure"]), d["measured"])
+            for d in data.get("discrepancies") or []
+        )
+        confirmations = tuple(data["confirmations"])
+        unknown = set(confirmations) - set(CONFIRMATIONS)
+        if unknown:
+            raise SheetError(f"{path}: unknown confirmations {sorted(unknown)}")
+        plan = data["segmentation_plan"]
+        methods = {
+            name: ExpectedMethod(bool(m["included"]), str(m["verdict"]))
+            for name, m in plan["methods"].items()
+        }
+        if set(methods) != set(METHODS) or any(m.verdict not in VERDICTS for m in methods.values()):
+            raise SheetError(f"{path}: methods must give every one of {METHODS} a verdict")
+        if plan["segmentation_level"] not in LEVELS or plan["abc_basis"] not in ABC_BASES:
+            raise SheetError(f"{path}: unknown segmentation_level or abc_basis")
+        return Expected(
+            interview_topics=interview,
+            discrepancies=discrepancies,
+            confirmations=confirmations,
+            never_called=tuple(data.get("never_called") or []),
+            segmentation_plan=ExpectedPlan(
+                segmentation_level=plan["segmentation_level"],
+                abc_basis=plan["abc_basis"],
+                combined_segmentations=tuple(plan["combined_segmentations"]),
+                methods=methods,
+            ),
+        )
+    except (KeyError, TypeError) as error:
+        raise SheetError(f"{path}: missing or malformed {error}") from error
