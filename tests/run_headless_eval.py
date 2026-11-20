@@ -77,6 +77,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{organization}: {outcome.ended} after {outcome.analyst_turns} Analyst turns, "
               f"overall {outcome.score.overall:.0%}", file=sys.stderr, flush=True)
         _write_report(run_dir, outcomes, settings)
+        if outcome.ended.startswith("error: plugin:") and "limit" in outcome.ended:
+            print("Stopping: the plugin hit a usage limit. Re-run the rest with --org.",
+                  file=sys.stderr, flush=True)
+            break
 
     print((run_dir / "report.md").read_text(encoding="utf-8"))
     return 0

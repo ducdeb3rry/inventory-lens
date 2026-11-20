@@ -20,6 +20,7 @@ segmentation_plan:
   abc_basis: units_picked
   combined_segmentations:
   - ABC-XYZ
+  - ABC-VED
   methods:
     ABC:
       included: true

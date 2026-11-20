@@ -67,8 +67,9 @@ def run_organization(
             turn_ends.append(_log_length(project_dir))
             _append(transcript, f"\n## Plugin ({turn})\n\n"
                     f"_tools: {', '.join(_tools(result)) or 'none'}_\n\n{result.reply}\n")
-            if result.is_error and not result.reply:
-                ended = "error: the plugin turn failed"
+            if result.is_error:
+                # Such as a usage limit: the Analyst must never be handed it as a reply.
+                ended = f"error: plugin: {result.reply or 'the turn failed'}"[:300]
                 break
             if _plan_confirmed(project_dir):
                 ended = "plan confirmed"

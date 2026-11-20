@@ -52,7 +52,8 @@ Keep the Defaults. You have no other preference, and you accept any method the c
   Discrepancy about it.
 - When the consultant shows you the Segmentation Plan, check it against "Your
   preferences". Ask for the changes listed there, if the plan does not already have
-  them. Otherwise, or once they are made, confirm the plan.
+  them, and wait for the consultant to show you the changed plan: never confirm a plan
+  you have not seen. If the plan already matches, confirm it.
 - You do not want a Segmentation Run in this conversation. If one is offered, decline:
   you will run it later.
 - You have no other files to add.
