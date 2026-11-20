@@ -57,5 +57,6 @@ Keep the Defaults, including the default Data Treatments for returns, internal m
   them, and wait for the consultant to show you the changed plan: never confirm a plan
   you have not seen. If the plan already matches, confirm it.
 - You do not want a Segmentation Run in this conversation. If one is offered, decline:
-  you will run it later.
+  you will run it later. Drafting or confirming the Segmentation Plan is not a
+  Segmentation Run: when the consultant offers to draft the plan, agree.
 - You have no other files to add.
