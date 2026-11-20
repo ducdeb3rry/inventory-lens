@@ -49,6 +49,8 @@ def run_organization(
     message = f"{SKILL} {sheet.opening_message(project_dir / 'data')}"
     ended = "turn cap"
     analyst_turns = 0
+    plugin_seconds: list[float] = []
+    analyst_seconds: list[float] = []
     _append(transcript, f"# {sheet.organization}\n")
     try:
         while True:
@@ -57,7 +59,9 @@ def run_organization(
                 ended = "time cap"
                 break
             _append(transcript, f"\n## Analyst ({analyst_turns})\n\n{message}\n")
+            sent = time.monotonic()
             result = plugin.send(message, timeout=remaining)
+            plugin_seconds.append(time.monotonic() - sent)
             turn = len(turn_ends)
             _write_stream(folder / f"plugin_turn_{turn:02d}.jsonl", result)
             turn_ends.append(_log_length(project_dir))
@@ -72,7 +76,9 @@ def run_organization(
             if analyst_turns >= caps.max_analyst_turns:
                 ended = "turn cap"
                 break
+            asked = time.monotonic()
             message = analyst.answer(result.reply)
+            analyst_seconds.append(time.monotonic() - asked)
             analyst_turns += 1
             if message.strip() == END:
                 ended = "Analyst ended"
@@ -86,7 +92,8 @@ def run_organization(
     workspace = find_workspace(project_dir)
     score = grade(sheet.organization, workspace, sheet.expected, turn_ends)
     return RunOutcome(sheet.organization, ended, analyst_turns,
-                      time.monotonic() - started, str(transcript), score)
+                      time.monotonic() - started, str(transcript), score,
+                      tuple(plugin_seconds), tuple(analyst_seconds))
 
 
 def prepare_project(sheet: PersonaSheet, folder: Path) -> Path:

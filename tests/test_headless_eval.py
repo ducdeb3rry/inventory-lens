@@ -208,7 +208,8 @@ async def test_the_report_gives_a_score_per_organization_and_per_criterion(
     good = grade("short-history", find_workspace(tmp_path / "good"), expected, turns.ends)
     missing = grade("clean-baseline-3pl", None, sheets.load("clean-baseline-3pl").expected, [])
     outcomes = [
-        RunOutcome("short-history", "plan confirmed", 6, 300.0, "a/transcript.md", good),
+        RunOutcome("short-history", "plan confirmed", 6, 300.0, "a/transcript.md", good,
+                   (20.0, 40.0), (4.0, 6.0)),
         RunOutcome("clean-baseline-3pl", "turn cap", 40, 900.0, "b/transcript.md", missing),
     ]
     settings = {"plugin_model": "plugin-model", "analyst_model": "analyst-model"}
@@ -216,9 +217,10 @@ async def test_the_report_gives_a_score_per_organization_and_per_criterion(
     markdown = as_markdown(outcomes, settings)
     data = as_dict(outcomes, settings)
 
-    assert ("| short-history | plan confirmed | 6 | 100% | 25% | 100% | 100% | 81% |"
-            in markdown)
-    assert "| clean-baseline-3pl | turn cap | 40 | 0% | 0% | 0% | 0% | 0% |" in markdown
+    assert ("| short-history | plan confirmed | 6 | 5.0 | 30 (max 40) | 5 (max 6) "
+            "| 100% | 25% | 100% | 100% | 81% |" in markdown)
+    assert "| clean-baseline-3pl | turn cap | 40 | 15.0 | - | - | 0% | 0% | 0% | 0% | 0% |" in markdown
+    assert "| **Mean** | | | 20.0 total |" in markdown
     assert ("- FAILED [Discrepancies] Discrepancy on history_days (measured 153) recorded"
             in markdown)
     assert "`b/transcript.md`" in markdown
@@ -228,6 +230,9 @@ async def test_the_report_gives_a_score_per_organization_and_per_criterion(
         {criterion: 0.0 for criterion in CRITERIA},
     ]
     assert data["mean"]["discrepancies"] == 0.125
+    assert data["organizations"][0]["analyst_seconds_per_call"] == {
+        "count": 2, "mean": 5.0, "max": 6.0, "total": 10.0,
+    }
 
 
 def test_the_plugin_runs_with_a_clean_environment(tmp_path: Path) -> None:

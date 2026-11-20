@@ -26,7 +26,8 @@ from headless_eval.runner import Caps, make_plugin, prepare_project, run_organiz
 # Pinned models. Each supported host and model combination must pass this eval
 # (ADR-0002): run it again with --plugin-model for another one.
 PLUGIN_MODEL = "claude-sonnet-5-5"
-ANALYST_MODEL = "gemini-3.5-flash"
+# The Analyst only role-plays from its Persona Sheet; the lite model answers in seconds.
+ANALYST_MODEL = "gemini-3.5-flash-lite"
 
 
 def main(argv: list[str] | None = None) -> int:

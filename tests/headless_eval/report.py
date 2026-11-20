@@ -19,6 +19,8 @@ class RunOutcome:
     seconds: float
     transcript: str
     score: OrganizationScore
+    plugin_seconds: tuple[float, ...] = ()  # each plugin turn
+    analyst_seconds: tuple[float, ...] = ()  # each simulated Analyst call
 
 
 def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> dict[str, Any]:
@@ -30,6 +32,8 @@ def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> dict[st
                 "ended": o.ended,
                 "analyst_turns": o.analyst_turns,
                 "seconds": round(o.seconds, 1),
+                "plugin_seconds_per_turn": _stats(o.plugin_seconds),
+                "analyst_seconds_per_call": _stats(o.analyst_seconds),
                 "transcript": o.transcript,
                 "overall": round(o.score.overall, 3),
                 "criteria": {name: round(value, 3) for name, value in o.score.scores.items()},
@@ -49,7 +53,8 @@ def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> dict[st
 
 
 def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str:
-    header = ["Organization", "Ended", "Turns", *(_title(c) for c in CRITERIA), "Overall"]
+    header = ["Organization", "Ended", "Turns", "Minutes", "Plugin s/turn", "Analyst s/call",
+              *(_title(c) for c in CRITERIA), "Overall"]
     lines = [
         "# Headless Interview eval",
         "",
@@ -59,13 +64,15 @@ def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str
         "|" + "---|" * len(header),
     ]
     for o in outcomes:
-        cells = [o.organization, o.ended, str(o.analyst_turns),
+        cells = [o.organization, o.ended, str(o.analyst_turns), f"{o.seconds / 60:.1f}",
+                 _brief(o.plugin_seconds), _brief(o.analyst_seconds),
                  *(_percent(o.score.criterion(c)) for c in CRITERIA), _percent(o.score.overall)]
         lines.append("| " + " | ".join(cells) + " |")
     if len(outcomes) > 1:
         means = [sum(o.score.criterion(c) for o in outcomes) / len(outcomes) for c in CRITERIA]
         overall = sum(o.score.overall for o in outcomes) / len(outcomes)
-        lines.append("| **Mean** | | | " + " | ".join(_percent(m) for m in means)
+        minutes = sum(o.seconds for o in outcomes) / 60
+        lines.append(f"| **Mean** | | | {minutes:.1f} total | | | " + " | ".join(_percent(m) for m in means)
                      + f" | {_percent(overall)} |")
     for o in outcomes:
         lines += ["", f"## {o.organization}", "", f"Transcript: `{o.transcript}`", ""]
@@ -75,6 +82,20 @@ def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str
         for check in failures:
             lines.append(f"- FAILED [{_title(check.criterion)}] {check.name}: {check.detail}")
     return "\n".join(lines) + "\n"
+
+
+def _stats(values: tuple[float, ...]) -> dict[str, float]:
+    if not values:
+        return {}
+    return {"count": len(values), "mean": round(sum(values) / len(values), 1),
+            "max": round(max(values), 1), "total": round(sum(values), 1)}
+
+
+def _brief(values: tuple[float, ...]) -> str:
+    """Mean and max seconds, such as "12 (max 40)"."""
+    if not values:
+        return "-"
+    return f"{sum(values) / len(values):.0f} (max {max(values):.0f})"
 
 
 def _title(criterion: str) -> str:
