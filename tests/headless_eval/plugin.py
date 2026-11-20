@@ -1,0 +1,143 @@
+"""The plugin side: Claude Code run headless (`claude -p`) with the plugin loaded from
+this checkout, one process per turn, resumed by session id.
+
+The process gets a clean environment: the subscription OAuth token from
+`claude setup-token` as CLAUDE_CODE_OAUTH_TOKEN, an isolated HOME and config directory,
+and only the variables needed to reach the network and run uv. Nothing else from the
+calling environment, such as an ANTHROPIC_* variable or a host session's settings, leaks in.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+TOKEN_VARIABLE = "INVENTORY_LENS_EVAL_CLAUDE_OAUTH_TOKEN"
+# The engine's tools, as Claude Code names a plugin's MCP server tools.
+ENGINE_TOOLS = "mcp__plugin_inventory-lens_inventory-lens__*"
+SKILL = "/inventory-lens:discovery"
+
+# Variables passed through unchanged: locale, temp dir, proxies and trust stores. All else
+# is dropped.
+_PASSED = {
+    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ",
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+}
+_SECRET_WORDS = ("TOKEN", "PASSWORD", "SECRET", "KEY", "AUTH")
+
+
+class PluginError(RuntimeError):
+    """The plugin side could not run a turn."""
+
+
+def clean_environment(parent: Mapping[str, str], home: Path, token: str) -> dict[str, str]:
+    """The environment for `claude -p`: the allow-listed variables of `parent`, uv's
+    settings without credentials, an isolated HOME and the OAuth token."""
+    env = {name: value for name, value in parent.items() if name in _PASSED}
+    env.update({
+        name: value for name, value in parent.items()
+        if name.startswith("UV_") and not any(word in name for word in _SECRET_WORDS)
+    })
+    env.update({
+        "HOME": str(home),
+        "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+        "CLAUDE_CODE_OAUTH_TOKEN": token,
+        "DISABLE_AUTOUPDATER": "1",
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+    })
+    return env
+
+
+def oauth_token(parent: Mapping[str, str]) -> str:
+    token = parent.get(TOKEN_VARIABLE, "").strip()
+    if not token:
+        raise PluginError(f"Set {TOKEN_VARIABLE} to a token from `claude setup-token`.")
+    return token
+
+
+@dataclass
+class TurnResult:
+    reply: str
+    is_error: bool
+    stream: list[dict[str, Any]]
+    stderr: str
+
+
+@dataclass
+class ClaudeCode:
+    """One headless Claude Code conversation in `project_dir`."""
+
+    project_dir: Path
+    home: Path
+    model: str
+    env: dict[str, str]
+    max_agent_turns: int
+    session_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    turns: int = 0
+    executable: str = "claude"
+
+    def send(self, message: str, timeout: float) -> TurnResult:
+        """Send the Analyst's message and wait for the plugin's reply."""
+        claude = shutil.which(self.executable, path=self.env.get("PATH"))
+        if claude is None:
+            raise PluginError(f"{self.executable!r} is not on PATH")
+        session = ["--session-id", self.session_id] if self.turns == 0 else ["--resume", self.session_id]
+        command = [
+            claude, "-p", message, *session,
+            "--model", self.model,
+            "--plugin-dir", str(PLUGIN_ROOT),
+            "--tools", "Skill",
+            "--allowedTools", ENGINE_TOOLS,
+            "--setting-sources", "",
+            "--max-turns", str(self.max_agent_turns),
+            "--output-format", "stream-json", "--verbose",
+        ]
+        try:
+            done = subprocess.run(
+                command, cwd=self.project_dir, env=self.env, capture_output=True, text=True,
+                timeout=timeout, stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise TimeoutError(f"the plugin turn took longer than {timeout:.0f}s") from error
+        self.turns += 1
+        stream = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+        results = [event for event in stream if event.get("type") == "result"]
+        if not results:
+            raise PluginError(f"claude exited {done.returncode} with no result: "
+                              f"{done.stderr.strip()[-2000:]}")
+        result = results[-1]
+        reply = str(result.get("result") or "")
+        if result.get("subtype") == "error_max_turns" and not reply:
+            reply = _last_text(stream)
+        return TurnResult(reply, bool(result.get("is_error")), stream, done.stderr)
+
+
+def _last_text(stream: list[dict[str, Any]]) -> str:
+    texts = [
+        block["text"] for event in stream if event.get("type") == "assistant"
+        for block in event["message"]["content"] if block.get("type") == "text"
+    ]
+    return texts[-1] if texts else ""
+
+
+def default_uv_cache(parent: Mapping[str, str]) -> str | None:
+    """The calling user's uv cache, so the isolated HOME does not rebuild the engine's
+    environment from nothing on every run."""
+    if "UV_CACHE_DIR" in parent:
+        return parent["UV_CACHE_DIR"]
+    uv = shutil.which("uv", path=parent.get("PATH"))
+    if uv is None:
+        return None
+    done = subprocess.run([uv, "cache", "dir"], capture_output=True, text=True,
+                          env=dict(os.environ))
+    return done.stdout.strip() or None

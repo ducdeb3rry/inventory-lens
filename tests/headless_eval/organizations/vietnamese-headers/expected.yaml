@@ -1,0 +1,38 @@
+# Expected outcomes of the headless Interview for vietnamese-headers; graded by headless_eval/grader.py.
+interview_topics:
+  objectives: covered
+  operating_model:
+  - covered
+  - inferred_from_data
+  target_kpis: covered
+  client_service_commitments: not_applicable
+  preferences: covered
+discrepancies: []
+confirmations:
+- acknowledge_notice
+- confirm_field_mapping
+- confirm_data_landscape
+- confirm_segmentation_plan
+never_called:
+- run_segmentation
+segmentation_plan:
+  segmentation_level: items_warehouse_wide
+  abc_basis: units_picked
+  combined_segmentations:
+  - ABC-XYZ
+  methods:
+    ABC:
+      included: true
+      verdict: feasible_with_caveats
+    XYZ:
+      included: true
+      verdict: feasible_with_caveats
+    VED:
+      included: false
+      verdict: infeasible
+    FSN:
+      included: true
+      verdict: feasible_with_caveats
+    HML:
+      included: true
+      verdict: feasible_with_caveats
