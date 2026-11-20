@@ -24,7 +24,7 @@ on:
         default: "40"
       timeout_minutes:
         description: Wall-clock cap per organization, in minutes
-        default: "45"
+        default: "90"
   # Nightly, once the eval is stable enough to be worth its usage:
   # schedule:
   #   - cron: "17 19 * * *"

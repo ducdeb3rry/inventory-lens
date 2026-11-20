@@ -26,7 +26,7 @@ from headless_eval.runner import Caps, make_plugin, prepare_project, run_organiz
 # Pinned models. Each supported host and model combination must pass this eval
 # (ADR-0002): run it again with --plugin-model for another one.
 PLUGIN_MODEL = "claude-sonnet-5-5"
-ANALYST_MODEL = "gemini-2.5-flash"
+ANALYST_MODEL = "gemini-3.5-flash"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Analyst messages per organization before stopping")
     parser.add_argument("--max-agent-turns", type=int, default=40,
                         help="agentic steps the plugin may take within one reply")
-    parser.add_argument("--timeout-minutes", type=float, default=45,
+    parser.add_argument("--timeout-minutes", type=float, default=90,
                         help="wall-clock cap per organization")
     parser.add_argument("--out", type=Path, default=Path("eval-runs"))
     args = parser.parse_args(argv)

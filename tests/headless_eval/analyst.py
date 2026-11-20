@@ -81,7 +81,7 @@ class SimulatedAnalyst:
                 "text": INSTRUCTIONS.format(end=END, sheet=self.persona_sheet),
             }]},
             "contents": self.contents,
-            "generationConfig": {"temperature": 0.0},
+            "generationConfig": {"temperature": 0.0, "thinkingConfig": {"thinkingLevel": "low"}},
         }
         request = urllib.request.Request(
             f"{API}/{self.model}:generateContent", data=json.dumps(body).encode(),
@@ -90,15 +90,20 @@ class SimulatedAnalyst:
         )
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(request, timeout=120) as response:
+                with urllib.request.urlopen(request, timeout=300) as response:
                     data = json.load(response)
                 break
             except urllib.error.HTTPError as error:
                 detail = error.read().decode(errors="replace")[:500]
                 if error.code in (429, 500, 503) and attempt < 3:
-                    time.sleep(10 * (attempt + 1))
+                    time.sleep(30 * (attempt + 1))
                     continue
                 raise AnalystError(f"Gemini returned {error.code}: {detail}") from error
+            except (urllib.error.URLError, TimeoutError) as error:
+                if attempt < 3:
+                    time.sleep(30 * (attempt + 1))
+                    continue
+                raise AnalystError(f"Gemini could not be reached: {error}") from error
         candidates = data.get("candidates") or []
         parts = (candidates[0].get("content") or {}).get("parts") if candidates else None
         if not parts:
