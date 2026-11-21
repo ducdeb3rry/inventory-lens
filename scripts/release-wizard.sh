@@ -244,8 +244,12 @@ if [ "$FAILED" != 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------------------------
-bold "Step 5 of 5. Push the tag $TAG"
+bold "Step 5 of 5. Push the tag $TAG, right after merging the release commit"
 cat <<EOF
+
+  Do this straight after the version bump is merged: until the release publishes, the plugin on
+  the default branch pins $PACKAGE==$VERSION, which PyPI does not have yet. For every later
+  release: bump the version in a pull request, merge it, tag immediately.
 
   Pushing the tag starts the release: the workflow checks the version, runs the gate, builds
   the package, publishes it to PyPI and creates the GitHub Release. It cannot be undone: PyPI
