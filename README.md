@@ -137,6 +137,8 @@ The plugin launches the engine with `uvx --from inventory-lens==<version> invent
 2. Push the tag `v<version>` on that commit straight away: until the release publishes, the default branch's plugin pins a version PyPI does not have yet, and the engine cannot start from it.
 3. The **Release** workflow (`.github/workflows/release.yml`) runs on that tag only: it checks the tag against the version, runs the gate, builds, publishes to PyPI through Trusted Publishing (no stored token) and creates the GitHub Release.
 
+If a release fails *before* PyPI has the version (check https://pypi.org/project/inventory-lens/), fix `main`, delete the tag (`git push --delete origin v<version>` and `git tag -d v<version>`) and tag the fixed `main` commit again with the same version. If PyPI already has the version, it can never be uploaded again: bump the version and release that.
+
 The parts only a person can do (the PyPI account and its pending Trusted Publisher, the `pypi` GitHub environment, and pushing the tag) are in an interactive walkthrough that checks what it can and never asks for a secret:
 
 ```bash
