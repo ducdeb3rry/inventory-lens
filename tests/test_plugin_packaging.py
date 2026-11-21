@@ -1,8 +1,15 @@
-"""The plugin's MCP config launches the engine with no manual Python setup."""
+"""The plugin's MCP config launches the engine with no manual Python setup.
+
+The plugin pins the engine to its published version (`inventory-lens==<version>`), which
+does not exist on PyPI until the release is published. So these tests build the wheel
+the release would publish and launch the plugin's own config with the pin pointed at it.
+"""
 
 import json
 import os
 import shutil
+import subprocess
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -13,11 +20,34 @@ pytestmark = [pytest.mark.anyio, pytest.mark.packaging]
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 
 
-async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools() -> None:
+@pytest.fixture(scope="module")
+def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    out = tmp_path_factory.mktemp("dist")
+    subprocess.run(["uv", "build", "--wheel", "--out-dir", str(out), str(PLUGIN_ROOT)],
+                   check=True, capture_output=True)
+    (built,) = out.glob("inventory_lens-*.whl")
+    return built
+
+
+def test_the_wheel_carries_the_defaults_and_the_server_entry_point(wheel: Path) -> None:
+    manifest = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+        entry_points = next(
+            archive.read(n).decode() for n in names if n.endswith(".dist-info/entry_points.txt")
+        )
+    assert "inventory_lens/defaults/base.yaml" in names
+    assert "inventory-lens-mcp = inventory_lens.server:main" in entry_points
+    assert wheel.name.startswith(f"inventory_lens-{manifest['version']}-")
+
+
+async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools(wheel: Path) -> None:
     assert shutil.which("uvx"), "uvx is how the plugin launches the engine"
     manifest = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())
     config = manifest["mcpServers"]["inventory-lens"]
-    args = [arg.replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN_ROOT)) for arg in config["args"]]
+    pin = f"inventory-lens=={manifest['version']}"
+    assert pin in config["args"], "the plugin launches the engine at its own version"
+    args = [str(wheel) if arg == pin else arg for arg in config["args"]]
     server = StdioServerParameters(command=config["command"], args=args, env=dict(os.environ))
 
     async with Client(server) as client:

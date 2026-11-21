@@ -2,51 +2,97 @@
 
 Inventory Lens is an inventory-segmentation consultant for Analysts at third-party logistics (3PL) warehouses. Point it at your WMS exports and it profiles them with a deterministic engine, then guides you through Discovery towards a Segmentation Plan for slotting, Cycle Counts and Pick-Face Replenishment. Every number comes from the engine, never from the LLM (see [ADR-0001](docs/adr/0001-deterministic-computation-llm-interprets.md)).
 
-> **Status:** first segmentation end to end. You can create a Workspace, register CSV, Parquet and Excel Data Sources, profile them, confirm a Field Mapping onto the Canonical Model, get a Feasibility Verdict for ABC, XYZ, FSN and HML, confirm a drafted Segmentation Plan, change it (through Inventory Lens or by editing the file), and run ABC (by units picked, Hits, cube moved or value), XYZ, FSN and HML at the Segmentation Level you choose (Items warehouse-wide, Items within each Client, or Stocking Points: each Item at each Site), with Combined Segmentations such as ABC-XYZ. The Interview and the other Segmentation Methods are still to come.
+It runs inside [Claude Code](https://claude.com/claude-code) as a plugin: you talk to Claude, and Claude uses the Inventory Lens engine to measure your data.
+
+> **Status:** version 0.1.0. You can run Discovery end to end and run ABC (by units picked, Hits, cube moved or value), XYZ, VED, FSN and HML, with Combined Segmentations such as ABC-XYZ, at the Segmentation Level you choose. The other Segmentation Methods are still to come.
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/). It fetches the right Python and the engine's dependencies the first time the plugin starts, so there is no Python environment to set up yourself.
+Do this once. You need three things: Claude Code, uv, and your WMS exports.
 
-In Claude Code 2.1.275 or later:
+### 1. Install Claude Code
 
-```
-/plugin install inventory-lens --marketplace ducdeb3rry/inventory-lens
-```
+Claude Code needs a Claude subscription or Anthropic Console account. Follow the [Claude Code setup guide](https://code.claude.com/docs/en/setup), or in a terminal:
 
-On older versions, add the marketplace first:
+| System | Open | Run |
+| --- | --- | --- |
+| macOS | Terminal (press Cmd+Space, type "Terminal") | `curl -fsSL https://claude.ai/install.sh \| bash` |
+| Linux | Your terminal | `curl -fsSL https://claude.ai/install.sh \| bash` |
+| Windows | PowerShell (Start menu, type "PowerShell") | `irm https://claude.ai/install.ps1 \| iex` |
+
+Close the terminal and open it again, then check with `claude --version`.
+
+### 2. Install uv
+
+uv is a small tool that fetches the right version of Python and the engine the first time Inventory Lens starts. You never set up Python yourself.
+
+| System | Run in the terminal |
+| --- | --- |
+| macOS or Linux | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| Windows (PowerShell) | `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 \| iex"` |
+
+Close the terminal and open it again, then check with `uvx --version`. [More ways to install uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+### 3. Add the plugin
+
+Open a terminal in the folder where you keep your work for this organization (the Workspace will be created inside it), start Claude Code with `claude`, and type these two lines, one at a time:
 
 ```
 /plugin marketplace add ducdeb3rry/inventory-lens
 /plugin install inventory-lens@inventory-lens
 ```
 
-## Use
+Then quit Claude Code (type `/exit`) and start it again with `claude`. The first start takes a minute: uv downloads the engine and its parts. Type `/mcp` to check that `inventory-lens` is listed as connected.
 
-Ask Claude Code to start Inventory Lens Discovery. It will:
+To update later, run `claude plugin marketplace update inventory-lens` and then `claude plugin update inventory-lens@inventory-lens` in the terminal, and restart Claude Code.
 
-1. create a Workspace (by default `inventory-lens/` in your project),
-2. show you a one-time notice about what is sent to the LLM, which you must acknowledge before any Data Source is profiled,
-3. register your exports as Data Sources, each with a fingerprint: CSV and Parquet files, and Excel workbooks (.xlsx, .xlsm), where each sheet becomes its own Data Source,
-4. profile each one: row count, columns, inferred types, date ranges and missing-value rates,
-5. propose a Field Mapping of your columns onto the Canonical Model (Item Master, Movements, and optionally Stock Snapshots and Locations), including your WMS movement codes onto Movement Types, and, if your Movements name it, the Site (warehouse, distribution center or store) each happened at, which is never taken from a bin or slot column. Headers in English and Vietnamese are recognized. The engine checks the mapping and shows you the evidence: how many values fit each field, how many dates parse, how many Movements have a mapped Movement Type, how many Movements and Items are found in the Item Master, and which item codes more than one Client uses. You confirm it or correct it. Once it is confirmed, the profile of your Movements also counts the data issues detected: returns, negative quantities, outliers, internal moves, adjustments, and New and Obsolete Items,
-6. interview you, in your own language, only about what Profiling could not answer: your objectives, your operating model, the Target KPIs that matter to you, your Client service commitments, and your preferences. Each Interview Topic is covered, inferred from data (which you confirm), or not applicable when you say it does not apply. Answers are written to the Workspace in English, and Discovery cannot be completed while any topic is uncovered. If you stop midway, the Interview carries on from where you left off in a later session. Your Client service commitments become Criticality Rules (such as "all of MEDILINK's Medical Items are Vital"), which the engine applies to every Item they match; the LLM proposes a VED class for each Item no rule covers, from its description and category (never its Handling Attributes), and you confirm or correct every proposal. Every VED class records its source: a rule, your label, or a proposal you confirmed,
-7. show you every Discrepancy between what you said and what the data measures, for example three years of history stated against 153 days in the files. The measured value is the one used; you check it and say how it is resolved, and each Discrepancy is kept with its resolution,
-8. summarize the Data Landscape as measured (each Data Source, the Movements, picks, dates, history, Clients, Items and the data issues detected) for you to confirm. Discovery is complete once you confirm it and every Interview Topic is settled; no Segmentation Plan is drafted before then,
-9. give a Feasibility Verdict for ABC, XYZ, VED, FSN and HML (Feasible, Feasible with Caveats, or Infeasible with the reason), measured from the data only. Once Discovery is complete it writes the Discovery Report, in English Markdown: the Data Landscape you confirmed, data quality, every Discrepancy and how you resolved it, the Feasibility Verdict of every Segmentation Method, the recommended methods and the Defaults version. The engine renders these sections, so they come out the same every time from the same Workspace; anything the LLM writes to explain them sits in separate sections headed "Narrative",
-10. draft a Segmentation Plan in which every choice comes with its reasoning and source, including a Data Treatment for every kind of data issue (only picks count as demand by default) and the Cut-offs for the New and Obsolete Lifecycle Classes, the version of the Defaults it uses, and the fingerprints of the Data Sources; you confirm it,
-11. change the plan when you ask, such as the Segmentation Level, ABC's Basis (units picked, Hits, cube moved or value, each feasible only when the data holds what it needs), ABC's, XYZ's, FSN's or HML's Cut-offs, their Look-back Windows, XYZ's Demand Period (week or month), which Combined Segmentations to produce, or which Movement Types count as demand, each change with your reasoning. You can also edit `segmentation_plan.yaml` yourself. Every change is checked, and one that cannot be used (unknown parameters, Cut-offs that do not rise from A to B below 100%) is rejected with the reason; a plan edited by hand is checked before it is confirmed or run, and confirmed again if you edit it after confirming; when you resume, Inventory Lens tells you if the confirmed plan was edited since. Feasibility is checked again with the changed plan. A method that is Infeasible stays out unless you override the verdict, giving your reason; the override is kept in the plan and shown in the run's outputs,
-12. only when you ask for it, perform a Segmentation Run, warehouse-wide unless you changed the plan. The plan's Data Treatments are applied and New and Obsolete Items given their Lifecycle Class first, which keeps them out of ABC, XYZ and FSN. Then: ABC by units picked over the last 52 weeks of Movements, XYZ by the coefficient of variation of weekly units picked over the same 52 weeks, FSN by the share of the last 26 weeks with a pick, VED by the classes you confirmed (VED is Infeasible while any Item has none; under your override, an Item with no confirmed class is left without a VED class, never given one), HML by unit price (or unit cost) when the Item Master has one, and ABC-XYZ's joint classes (such as AX) with their grid in the Class Summary. Each run is kept in its own folder. The Segmentation Level sets what is ranked together:
-    - Items warehouse-wide (the default): every Item against all the others. The Class Summary breaks each class and grid cell down by Client, with the share of the Client's own Items in it and the Client's share of all Items in it.
-    - Items within each Client: each Client's Items against each other, with each Client's own Class Summary.
-    - Stocking Points: each Item at each Site against the other Stocking Points of the same Site, with each Site's own Class Summary; a Stocking Point has its Item's VED class. New and Obsolete are judged per Stocking Point, so an Item newly stocked at one Site is New there only. This level needs Movements that name their Site; picks that name none are left out, with a caveat in the Feasibility Verdict,
-13. give every class and Combined Segmentation cell in the run, and the New and Obsolete Lifecycle Classes, a Class Policy from the Policy Library in the Defaults: its Storage Zone, Cycle Count frequency, event-triggered Cycle Counts, Pick Face, Pick-Face Replenishment, and review of slow and non-moving stock, each value with its source. A cell's policy is put together by a rule in the Policy Library (for example, FSN N's reserve Storage Zone overrules the ABC class's). The Class Policies are frozen with the run, so a past run keeps the policy it was given after the Defaults change. The LLM may add Advice for your organization, which is stored apart and shown only in sections labelled as Advice; the engine refuses Advice that carries a number.
+## The one-time notice
 
-The starting values come from the versioned [Defaults](src/inventory_lens/defaults/base.yaml); each one cites a source or says it is a convention (see [the research](docs/research/3pl-defaults.md)). The plugin does not pre-approve the run tool, so unless you allow it yourself, Claude Code asks your permission before every Segmentation Run.
+Before it profiles anything, Inventory Lens shows you this notice, and it does not go on until you agree:
+
+> Inventory Lens runs its calculations locally, but every tool result it returns is sent to the LLM used by your MCP host (for example, Claude Code). That includes Data Source file names, column names, inferred types, row counts, date ranges and missing-value rates, and in later steps item codes, Client names, descriptions and class results. Raw files are never uploaded as a whole. Every tool result is also appended to llm_log.jsonl in this Workspace, so you can review exactly what was sent to the LLM. Acknowledge this notice before any Data Source is profiled.
+
+In plain words: your files stay on your computer and the engine reads them there. What the engine reports about them (names, counts, dates, and later item codes, Client names and results) is passed to the LLM so it can explain it to you, and a copy of everything passed is kept in `llm_log.jsonl` in your Workspace so you can read it. Check that your organization allows this before you agree, especially for Client names and item descriptions.
+
+To acknowledge it, read it when Claude shows it and answer that you agree. Claude records that once in `workspace.yaml`; you are not asked again for that Workspace. If you say no, Discovery stops and nothing is profiled.
+
+## Your first Discovery
+
+Have your WMS exports ready: an Item Master (one row per Item) and the Movements (receipts, picks, moves, adjustments, returns), as CSV, Parquet or Excel files (.xlsx, .xlsm). Stock Snapshots and Locations help but are optional. Headers in English and Vietnamese are recognized.
+
+Start Claude Code in your work folder and say, for example: "Start Inventory Lens Discovery." Claude follows these steps and stops to ask you at each decision. You can talk in your own language; everything written to the Workspace is in English.
+
+1. **Create the Workspace.** Claude asks where it should live; the default is an `inventory-lens/` folder in the folder you started in. Everything Discovery produces is saved there, so you can stop at any point and carry on in a later session: Claude picks up from the first step not yet done.
+2. **Acknowledge the notice** (above).
+3. **Register your Data Sources.** Give Claude the paths of your files. Each CSV or Parquet file is one Data Source; each sheet of an Excel workbook is its own Data Source, named `<workbook>.<sheet>`. Each is stored with a fingerprint, so Inventory Lens can tell later if a file changed.
+4. **Profiling.** Claude profiles each Data Source and tells you what it found: the number of rows, each column's inferred type, date ranges and missing-value rates, and which columns are mostly empty.
+5. **Field Mapping.** Claude proposes which column supplies each field of the Canonical Model (Item Master, Movements, and optionally Stock Snapshots and Locations), including which of your WMS movement codes mean receipt, pick, internal move, adjustment or return. The Site (warehouse, distribution center or store) of a Movement is never taken from a bin or slot column: a bin or slot is a Location. The engine checks the mapping and shows the evidence: how many values fit each field, how many dates parse (and when a date could be read two ways, Claude asks which), how many Movements have a mapped Movement Type, how many Movements and Items are found in the Item Master, and which item codes more than one Client uses (an Item is its Client together with its item code, so those stay separate Items). **Confirmation:** you confirm the mapping or correct it. Only picks count as demand by default, so check the movement codes carefully. Once it is confirmed, Claude also reports the data issues found in the Movements: returns, negative quantities, outliers, internal moves, adjustments, and New and Obsolete Items.
+6. **Interview.** Claude asks only what Profiling could not answer, one Interview Topic at a time: your objectives, your operating model, the Target KPIs that matter to you (captured, never computed), your Client service commitments and your preferences. Where the data already answers a topic, Claude tells you what it inferred and you confirm it. You can say a topic does not apply to you. Your Client service commitments become Criticality Rules (such as "all of MEDILINK's Medical Items are Vital"); Claude proposes a VED class for each Item no rule covers, from its description and category, and you confirm or correct every one. Discovery cannot be completed while any topic is uncovered.
+7. **Discrepancies.** If something you said conflicts with what the data measures (for example three years of history stated against 153 days in the files), Claude shows you the Discrepancy. The measured value is the one used. You check it (a file may be missing) and say how it is resolved; if data is missing you register it and profile again.
+8. **Confirm the Data Landscape.** Claude shows the Data Landscape Summary as measured: each Data Source and mapped part, the Movements, picks, dates, history, Clients, Items and the data issues, and each Discrepancy with its resolution. You confirm it, and Discovery is then complete. No Segmentation Plan is drafted before this.
+9. **Feasibility and the Discovery Report.** Claude gives a Feasibility Verdict for ABC, XYZ, VED, FSN and HML (Feasible, Feasible with Caveats, or Infeasible with the reason), measured from the data only, and writes the Discovery Report to `discovery_report.md`: the Data Landscape, data quality, every Discrepancy and its resolution, each Feasibility Verdict, the recommended methods and the Defaults version. The engine writes every number in it; anything the LLM adds to explain it sits in sections headed "Narrative".
+10. **Draft and confirm the Segmentation Plan.** Claude drafts a Segmentation Plan in which every choice has its reasoning and source: the methods, their Cut-offs and Look-back Windows, the Segmentation Level, the Combined Segmentations, a Data Treatment for each kind of data issue, and the New and Obsolete Lifecycle Classes. It also names the Defaults version used, the Data Sources' fingerprints, and any method left out and who left it out. Ask for changes in your own words (the Segmentation Level, ABC's Basis, Cut-offs, Look-back Windows, XYZ's Demand Period, which Combined Segmentations to produce, which Movement Types count as demand), or edit `segmentation_plan.yaml` yourself; every change is checked and one that cannot be used is rejected with the reason. You can Override an Infeasible method by giving your reason; it is recorded in the plan. Nothing is run until you confirm the plan, and a plan edited after you confirmed it must be confirmed again.
+11. **Run it, when you ask.** A Segmentation Run happens only when you explicitly ask for one ("run the segmentation"). Claude Code also asks your permission before every run unless you allowed the tool yourself. Claude reports the Class Summary: for each method the Items per class, for each Combined Segmentation its grid, and how many Items are New or Obsolete. If your Data Sources changed since the plan was drafted, the plan is a Stale Plan and the run is refused until you profile again and draft a new plan.
+12. **Class Policies.** Every run also gives every class and Combined Segmentation cell, and the New and Obsolete Lifecycle Classes, a Class Policy from the Policy Library in the Defaults: its Storage Zone, Cycle Count frequency, Pick Face, Pick-Face Replenishment and review of slow and non-moving stock, each value with its source. Claude may add Advice for your organization; it is always labelled as Advice and never contains a policy number.
+
+Each Segmentation Run is kept in its own folder under `runs/` in the Workspace, together with the plan it used, so you can ask Claude about past runs at any time.
+
+The Segmentation Level sets what is ranked together: Items warehouse-wide (the default, with the Class Summary broken down by Client), Items within each Client, or Stocking Points (each Item at each Site, which needs Movements that name their Site).
+
+The starting values come from the versioned [Defaults](src/inventory_lens/defaults/base.yaml); each one cites a source or says it is a convention (see [the research](docs/research/3pl-defaults.md)).
 
 Inventory Lens supports up to about 50,000 Items and 10,000,000 Movements. A Data Source with more rows than that is still profiled, and the profile reports its size and the limit. Items are identified by their Client together with their item code, so they are counted once the Field Mapping says which columns hold those; more Items than the limit are reported the same way.
 
 Every tool result the engine returns is appended to `llm_log.jsonl` in the Workspace, so you can check exactly what was sent to the LLM.
+
+## Where the files land
+
+Everything is in your Workspace folder (by default `inventory-lens/` in the folder you started Claude Code in):
+
+* `discovery_report.md`: the Discovery Report.
+* `segmentation_plan.yaml`: the Segmentation Plan, which you can edit.
+* `runs/<NNNN>/classes.xlsx` and `classes.csv`: each Item's class in every method, from a Segmentation Run. `class_summary.yaml` and `class_policies.md` sit beside them.
+* `llm_log.jsonl`: everything the engine sent to the LLM.
 
 ## Workspace layout
 
@@ -66,16 +112,39 @@ Every tool result the engine returns is appended to `llm_log.jsonl` in the Works
 | `runs/<NNNN>/` | One Segmentation Run: `classes.csv`, `classes.xlsx` (each Item's class in every method and joint class in every Combined Segmentation), `class_summary.yaml` (with each method's Feasibility Verdict at run time and any override, and a grid for each Combined Segmentation), a frozen `plan.yaml` and `run.yaml` (with the overrides it ran under and the Policy Library version), `class_policies.yaml` (every Class Policy with its sources, as the Policy Library gave it), `class_policies.md` (the Class Policies rendered, with any Advice in its own labelled sections) and `advice.yaml` (the LLM's Advice, kept apart) |
 | `llm_log.jsonl` | Every tool response sent to the LLM |
 
-## Develop
+## Maintaining
+
+### The gate
 
 ```bash
 uv sync
 uv run mypy
-uv run pytest -m "not packaging"   # Seam 1
-uv run pytest -m packaging         # the plugin launches the engine through uvx
+uv run pytest -m "not packaging"   # Seam 1: the engine's MCP tools, in process
+uv run pytest -m packaging         # builds the wheel and launches the plugin's config through uvx
 ```
 
-Tests drive the engine's MCP tools through an in-process MCP client and assert only on tool results and Workspace files (Seam 1). They run against Synthetic Organizations, generated deterministically from a seed in `tests/synthetic/`.
+Tests drive the engine's MCP tools through an in-process MCP client and assert only on tool results and Workspace files (Seam 1). They run against Synthetic Organizations, generated deterministically from a seed in `tests/synthetic/`. CI runs the gate on every pull request.
+
+### Headless eval
+
+Seam 2 runs the real plugin headless against the Synthetic Organizations with a simulated Analyst. It spends Claude and Gemini usage, so it runs only on demand: the **Headless Interview eval** workflow in GitHub Actions (`workflow_dispatch`), or `uv run python tests/run_headless_eval.py --help` locally. It needs the repository secrets `INVENTORY_LENS_EVAL_CLAUDE_OAUTH_TOKEN` and `INVENTORY_LENS_EVAL_GEMINI_API_KEY`.
+
+### Releasing
+
+The plugin launches the engine with `uvx --from inventory-lens==<version> inventory-lens-mcp`, so the PyPI package and the plugin share one version, kept the same in `pyproject.toml`, `uv.lock`, `.claude-plugin/plugin.json` and the pin in `plugin.json` (`python3 scripts/check_release_version.py` checks them). The packaging tests build the wheel and point the pin at it, so they pass before a version is published.
+
+1. Change the version in all four places in one commit (`uv lock` updates `uv.lock`), and merge it to `main`.
+2. Push the tag `v<version>` on that commit straight away: until the release publishes, the default branch's plugin pins a version PyPI does not have yet, and the engine cannot start from it.
+3. The **Release** workflow (`.github/workflows/release.yml`) runs on that tag only: it checks the tag against the version, runs the gate, builds, publishes to PyPI through Trusted Publishing (no stored token) and creates the GitHub Release.
+
+The parts only a person can do (the PyPI account and its pending Trusted Publisher, the `pypi` GitHub environment, and pushing the tag) are in an interactive walkthrough that checks what it can and never asks for a secret:
+
+```bash
+scripts/release-wizard.sh          # walk through every step
+scripts/release-wizard.sh --check  # only report the automatic checks
+```
+
+To try the plugin from a checkout before a version is published, build the wheel (`uv build --wheel`) and serve it with `UV_FIND_LINKS=dist claude --plugin-dir .`.
 
 Vocabulary is defined in [CONTEXT.md](CONTEXT.md) and decisions in [docs/adr/](docs/adr/).
 

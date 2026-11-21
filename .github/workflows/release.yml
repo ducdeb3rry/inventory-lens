@@ -1,0 +1,69 @@
+name: Release
+
+# Publishes a tagged version: pushing the tag v<version> builds the engine, publishes it to
+# PyPI through Trusted Publishing (no stored token) and creates the GitHub Release. It never
+# runs on pull requests. The one-time setup is a human job: scripts/release-wizard.sh.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Check, gate and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: The tag, pyproject.toml, uv.lock and the plugin carry one version
+        run: python3 scripts/check_release_version.py --tag "$GITHUB_REF_NAME"
+      - run: uv sync --locked
+      - run: uv run mypy
+      - name: Seam 1
+        run: uv run pytest -m "not packaging"
+      - name: Plugin launches the engine
+        run: uv run pytest -m packaging
+      - run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    # The environment is where PyPI's Trusted Publisher trusts this workflow; add required
+    # reviewers to it in the repository settings to hold a release for approval.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/inventory-lens/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@v1.12.4
+
+  github-release:
+    name: GitHub Release
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
