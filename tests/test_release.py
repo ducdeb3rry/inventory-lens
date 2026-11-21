@@ -109,3 +109,9 @@ def test_the_release_wizard_is_valid_bash() -> None:
     wizard = ROOT / "scripts" / "release-wizard.sh"
     assert subprocess.run(["bash", "-n", str(wizard)], check=False).returncode == 0
     assert wizard.stat().st_mode & 0o111, "release-wizard.sh must be executable"
+
+
+def test_the_build_job_checks_the_metadata_before_anything_is_published() -> None:
+    commands = [str(step.get("run", "")) for step in _workflow()["jobs"]["build"]["steps"]]
+    build = next(i for i, c in enumerate(commands) if c == "uv build")
+    assert any("twine check --strict dist/*" in c for c in commands[build + 1:])

@@ -28,6 +28,8 @@ jobs:
       - name: Plugin launches the engine
         run: uv run pytest -m packaging
       - run: uv build
+      - name: The metadata is one PyPI accepts (fails here, before the publish job)
+        run: uvx --from twine==7.0.0 twine check --strict dist/*
       - uses: actions/upload-artifact@v4
         with:
           name: dist
@@ -50,7 +52,7 @@ jobs:
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@v1.12.4
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
 
   github-release:
     name: GitHub Release

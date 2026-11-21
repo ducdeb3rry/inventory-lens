@@ -266,6 +266,9 @@ if confirm "Run these two commands now?"; then
   ok "Pushed $TAG."
   info "Watch it: https://github.com/$OWNER/$REPO/actions/workflows/$WORKFLOW"
   info "If the environment requires reviewers, approve the 'Publish to PyPI' job there."
+  info "If the run fails BEFORE PyPI has $VERSION: fix main, then delete the tag and tag again:"
+  info "  git push --delete origin $TAG && git tag -d $TAG"
+  info "If PyPI already has $VERSION, it cannot be uploaded again: bump the version instead."
 else
   info "Not run. Run the two commands yourself when you are ready."
   exit 0
