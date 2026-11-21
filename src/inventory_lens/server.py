@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import importlib.metadata
 from collections.abc import Callable
 from typing import Any
 
@@ -26,7 +27,7 @@ ToolFn = Callable[..., dict[str, Any]]
 
 
 def create_server() -> MCPServer:
-    server = MCPServer("inventory-lens")
+    server = MCPServer("inventory-lens", version=importlib.metadata.version("inventory-lens"))
 
     def tool(fn: ToolFn) -> ToolFn:
         """Register `fn` as an MCP tool. Engine errors reach the LLM as tool errors, and
