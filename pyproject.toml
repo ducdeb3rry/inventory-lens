@@ -1,6 +1,6 @@
 [project]
 name = "inventory-lens"
-version = "0.0.1"
+version = "0.1.0"
 description = "Deterministic inventory segmentation engine for 3PL Analysts, served as an MCP server."
 readme = "README.md"
 license = "MIT"
@@ -31,9 +31,8 @@ build-backend = "hatchling.build"
 packages = ["src/inventory_lens"]
 
 [tool.uv]
-# The plugin launches the engine with `uvx --from <plugin dir>`. Rebuild whenever the
-# engine source or the Defaults change, not only when pyproject.toml does, so it never
-# runs stale code or stale Defaults.
+# Rebuild whenever the engine source or the Defaults change, not only when pyproject.toml
+# does, so `uvx --from <checkout>` and `uv sync` never run stale code or stale Defaults.
 cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }, { file = "src/**/*.yaml" }]
 
 [tool.pytest.ini_options]
