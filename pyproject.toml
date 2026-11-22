@@ -1,6 +1,6 @@
 [project]
 name = "inventory-lens"
-version = "0.1.0"
+version = "0.1.1"
 description = "Deterministic inventory segmentation engine for 3PL Analysts, served as an MCP server."
 readme = "README.md"
 license = "MIT"
