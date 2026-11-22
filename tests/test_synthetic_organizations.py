@@ -29,7 +29,7 @@ async def test_the_clean_baseline_3pl_profiles_as_specified(
     # over calendar 2025, nothing missing.
     organization = generate("clean-baseline-3pl", tmp_path / "data", seed=1)
     workspace = str(tmp_path / "inventory-lens")
-    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("open_workspace", workspace=workspace, create=True)
     await engine.call("acknowledge_notice", workspace=workspace)
     for path in organization.data_sources.values():
         await engine.call("register_data_source", workspace=workspace, path=str(path))

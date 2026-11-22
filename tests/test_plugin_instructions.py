@@ -126,3 +126,27 @@ def test_the_instructions_ask_for_criticality_rules_then_propose_then_get_confir
     assert "Handling Attributes are never criticality" in skill
     assert "show them how many Items would be left with no VED class" in skill
     assert "before recording their Override" in skill
+
+
+def _description() -> str:
+    front = SKILL.read_text(encoding="utf-8").split("---\n")[1]
+    return next(line for line in front.splitlines() if line.startswith("description:"))
+
+
+def test_the_skill_is_used_when_the_analyst_comes_back_without_naming_it() -> None:
+    description = _description()
+
+    for trigger in ("resume", "continue", "I'm back", "run the segmentation", "past results",
+                    "in any language", "`inventory-lens/`"):
+        assert trigger in description, trigger
+
+
+def test_the_instructions_look_for_existing_workspaces_before_creating_one() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+    first, resume = skill.index("1. **"), skill.index("17. **Resume.**")
+
+    for step in (first, resume):
+        assert skill.index("`find_workspaces`", step) < skill.index("\n", step), step
+    assert "ask the Analyst which one to open" in skill
+    assert "Never create a Workspace, and never redo a finished step" in skill
+    assert "Never call `open_workspace` with `create` unless the Analyst has asked" in skill

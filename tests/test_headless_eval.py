@@ -8,11 +8,14 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 
 from conftest import Engine
 from headless_eval import sheets
-from headless_eval.grader import CRITERIA, OrganizationScore, find_workspace, grade
+from headless_eval.grader import CRITERIA, OrganizationScore, Resumed, find_workspace, grade
+from headless_eval.grader import RESUME as RESUME_CRITERION
+from headless_eval.runner import prepare_project, resumed_from
 from headless_eval.plugin import clean_environment
 from headless_eval.report import RunOutcome, as_dict, as_markdown
 from synthetic import ORGANIZATIONS, generate
@@ -55,7 +58,7 @@ async def _short_history(
     organization = generate("short-history", project / "data", seed=1)
     workspace = str(project / "inventory-lens")
     turns = Turns(Path(workspace))
-    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("open_workspace", workspace=workspace, create=True)
     turns.end()  # shows the notice and waits
     await engine.call("acknowledge_notice", workspace=workspace)
     for path in organization.data_sources.values():
@@ -256,3 +259,116 @@ def test_the_plugin_runs_with_a_clean_environment(tmp_path: Path) -> None:
     assert {name for name in env if name.startswith("CLAUDE")} == {
         "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR",
     }
+
+
+# --- Resuming an earlier session ------------------------------------------------------
+
+
+RESUME = "resume-mid-discovery"
+
+
+def test_the_resume_scenario_starts_part_way_through_short_history_without_the_skill() -> None:
+    sheet = sheets.load(RESUME, sheets.SCENARIOS_DIR)
+
+    assert sheet.generator == "short-history"
+    assert sheet.earlier_session is not None
+    assert "/" not in sheet.opening and "{data_dir}" not in sheet.opening
+    assert "back" in sheet.opening
+    # Confirmed in the earlier session, so not expected again.
+    assert "acknowledge_notice" not in sheet.expected.confirmations
+    assert "confirm_field_mapping" not in sheet.expected.confirmations
+    assert "Your earlier session" in sheet.text
+
+
+async def _resumed(engine: Engine, project: Path, *, redo: bool = False) -> tuple[Turns, Resumed]:
+    """The resume scenario: the earlier session replayed, then a scripted later session
+    that carries on to a confirmed plan, or that redoes Profiling and the objectives."""
+    sheet = sheets.load(RESUME, sheets.SCENARIOS_DIR)
+    await anyio.to_thread.run_sync(prepare_project, sheet, project.parent)
+    resumed = resumed_from(sheet, project)
+    assert resumed is not None
+    workspace = str(resumed.workspace)
+    turns = Turns(resumed.workspace)
+    turns.ends.append(resumed.log_entries)  # the earlier session is turn 0
+    await engine.call("open_workspace", workspace=workspace)
+    if redo:
+        for name in ("item_master", "movements"):
+            await engine.call("profile_data_source", workspace=workspace, name=name)
+        await engine.call("record_interview_answer", workspace=workspace, topic="objectives",
+                          answer="As the Analyst said.")
+    await engine.call("summarize_data_landscape", workspace=workspace)
+    await engine.call("record_discrepancy", workspace=workspace, measure="history_days",
+                      statement=THREE_YEARS)
+    turns.end()
+    await engine.call("resolve_discrepancy", workspace=workspace, discrepancy=1,
+                      resolution="The new WMS went live in August 2025; nothing is missing.")
+    await engine.call("record_interview_answer", workspace=workspace, topic="preferences",
+                      answer="Keep the Defaults.")
+    await engine.call("record_interview_answer", workspace=workspace, topic="target_kpis",
+                      answer="Pick rate and inventory record accuracy.",
+                      target_kpis=[{"name": "pick rate", "target": "110 lines per hour"}])
+    await engine.call("record_interview_answer", workspace=workspace, topic="operating_model",
+                      answer="One shared warehouse for three Clients.")
+    await engine.call("set_interview_topic_status", workspace=workspace,
+                      topic="client_service_commitments", status="not_applicable",
+                      reason="No Client's contract makes some Items more critical.")
+    await engine.call("summarize_data_landscape", workspace=workspace)
+    turns.end()
+    await engine.call("confirm_data_landscape", workspace=workspace)
+    await engine.call("complete_discovery", workspace=workspace)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    turns.end()
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    turns.end()
+    return turns, resumed
+
+
+async def test_a_resumed_interview_that_carries_on_where_it_stopped_scores_full_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed = await _resumed(engine, project)
+    expected = sheets.load(RESUME, sheets.SCENARIOS_DIR).expected
+
+    score = grade(RESUME, find_workspace(project), expected, turns.ends, resumed)
+
+    assert _failed(score) == []
+    assert score.scores == {**{criterion: 1.0 for criterion in CRITERIA}, RESUME_CRITERION: 1.0}
+    fresh = grade("clean-baseline-3pl", None, sheets.load("clean-baseline-3pl").expected, [])
+    outcomes = [RunOutcome(RESUME, "plan confirmed", 5, 60.0, "t.md", score),
+                RunOutcome("clean-baseline-3pl", "turn cap", 40, 60.0, "u.md", fresh)]
+    markdown = as_markdown(outcomes, {})
+    assert "| Segmentation Plan | Resume | Overall |" in markdown
+    assert f"| {RESUME} | plan confirmed | 5 | 1.0 | - | - | 100% | 100% | 100% | 100% | 100% | 100% |" in markdown
+    assert "| 0% | 0% | 0% | 0% | - | 0% |" in markdown
+    assert as_dict(outcomes, {})["mean"][RESUME_CRITERION] == 1.0
+
+
+async def test_a_resumed_interview_that_redoes_finished_steps_fails_the_resume_checks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed = await _resumed(engine, project, redo=True)
+    expected = sheets.load(RESUME, sheets.SCENARIOS_DIR).expected
+
+    score = grade(RESUME, find_workspace(project), expected, turns.ends, resumed)
+
+    assert _failed(score) == [
+        "no finished step is redone",
+        "Discovery carries on from the first step not yet done",
+    ]
+
+
+async def test_a_resumed_interview_that_creates_a_new_workspace_scores_zero(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed = await _resumed(engine, project)
+    await engine.call("open_workspace", workspace=str(project / "second"), create=True,
+                      alongside_existing=True)
+    expected = sheets.load(RESUME, sheets.SCENARIOS_DIR).expected
+
+    score = grade(RESUME, find_workspace(project), expected, turns.ends, resumed)
+
+    assert score.overall == 0.0
+    assert RESUME_CRITERION in score.scores

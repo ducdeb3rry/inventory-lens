@@ -20,7 +20,7 @@ async def _registered(engine: Engine, tmp_path: Path, content: str, *, acknowled
     workspace = str(tmp_path / "inventory-lens")
     csv_path = tmp_path / "movements.csv"
     csv_path.write_text(content)
-    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("open_workspace", workspace=workspace, create=True)
     if acknowledge:
         await engine.call("acknowledge_notice", workspace=workspace)
     await engine.call("register_data_source", workspace=workspace, path=str(csv_path))
@@ -69,7 +69,7 @@ async def test_a_csv_that_cannot_be_read_is_reported_and_logged_instead_of_faili
     workspace = str(tmp_path / "inventory-lens")
     csv_path = tmp_path / "legacy.csv"
     csv_path.write_bytes(b"item_code,description\nA1,\xe0\xb4 bad\n")  # not UTF-8
-    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("open_workspace", workspace=workspace, create=True)
     await engine.call("acknowledge_notice", workspace=workspace)
     await engine.call("register_data_source", workspace=workspace, path=str(csv_path))
 

@@ -39,6 +39,30 @@ class PluginError(RuntimeError):
     """The plugin side could not run a turn."""
 
 
+def plugin_from_checkout(folder: Path) -> Path:
+    """A copy of the plugin in `folder` whose engine is this checkout's, built as a wheel.
+
+    The plugin pins the engine to its published version on PyPI, so loading the checkout
+    as it is would evaluate the released engine, not the one being changed. As in the
+    packaging tests, the pin is pointed at a wheel built from the checkout."""
+    engine = folder / "engine"
+    subprocess.run(["uv", "build", "--wheel", "--out-dir", str(engine), str(PLUGIN_ROOT)],
+                   check=True, capture_output=True)
+    (wheel,) = engine.glob("inventory_lens-*.whl")
+    plugin = folder / "plugin"
+    shutil.copytree(PLUGIN_ROOT / ".claude-plugin", plugin / ".claude-plugin")
+    shutil.copytree(PLUGIN_ROOT / "skills", plugin / "skills")
+    manifest_file = plugin / ".claude-plugin" / "plugin.json"
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    pin = f"inventory-lens=={manifest['version']}"
+    server = manifest["mcpServers"]["inventory-lens"]
+    if pin not in server["args"]:
+        raise PluginError(f"plugin.json does not launch the engine with {pin}")
+    server["args"] = [str(wheel) if arg == pin else arg for arg in server["args"]]
+    manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return plugin
+
+
 def clean_environment(parent: Mapping[str, str], home: Path, token: str) -> dict[str, str]:
     """The environment for `claude -p`: the allow-listed variables of `parent`, uv's
     settings without credentials, an isolated HOME and the OAuth token."""
@@ -82,6 +106,7 @@ class ClaudeCode:
     model: str
     env: dict[str, str]
     max_agent_turns: int
+    plugin_dir: Path = PLUGIN_ROOT
     session_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     turns: int = 0
     executable: str = "claude"
@@ -95,7 +120,7 @@ class ClaudeCode:
         command = [
             claude, "-p", message, *session,
             "--model", self.model,
-            "--plugin-dir", str(PLUGIN_ROOT),
+            "--plugin-dir", str(self.plugin_dir),
             "--tools", "Skill",
             "--allowedTools", ENGINE_TOOLS,
             "--setting-sources", "",

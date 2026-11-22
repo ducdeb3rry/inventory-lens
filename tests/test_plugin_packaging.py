@@ -55,6 +55,7 @@ async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools(wheel: P
 
     tools = listed if isinstance(listed, list) else listed.tools
     assert {tool.name for tool in tools} == {
+        "find_workspaces",
         "open_workspace",
         "acknowledge_notice",
         "register_data_source",

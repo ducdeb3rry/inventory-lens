@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -19,14 +20,25 @@ from inventory_lens.canonical_model import ITEM_IDENTITY
 from inventory_lens.errors import EngineError
 from inventory_lens.methods import REGISTRY
 from inventory_lens.notice import NOTICE
+from inventory_lens import workspace as workspace_module
 from inventory_lens.workspace import Workspace, now
 
 
 ToolFn = Callable[..., dict[str, Any]]
 
+DEFAULT_LOCATION = "inventory-lens/ in the Analyst's project folder"
+INSTRUCTIONS = (
+    "Inventory Lens keeps an Analyst's work in a Workspace, by default the "
+    "`inventory-lens/` folder in their project folder. When the Analyst comes back to "
+    "continue, resume or look at past results, call find_workspaces with the project "
+    "folder first and open the Workspace it finds; if there are several, ask which one. "
+    "Never create a Workspace, and never redo a finished step, unless the Analyst asks. "
+    "Follow the Inventory Lens Discovery instructions for the steps."
+)
+
 
 def create_server() -> MCPServer:
-    server = MCPServer("inventory-lens")
+    server = MCPServer("inventory-lens", instructions=INSTRUCTIONS)
 
     def tool(fn: ToolFn) -> ToolFn:
         """Register `fn` as an MCP tool. Engine errors reach the LLM as tool errors, and
@@ -51,14 +63,46 @@ def create_server() -> MCPServer:
         return wrapper
 
     @tool
-    def open_workspace(workspace: str) -> dict[str, Any]:
-        """Open the Workspace at `workspace`, creating its folder layout if it is new.
+    def find_workspaces(folder: str) -> dict[str, Any]:
+        """Find the Analyst's existing Workspaces: call this first in every session,
+        before open_workspace, with the Analyst's project folder (the working
+        directory). A Workspace is usually the `inventory-lens/` folder in the project
+        folder; there may be several, one per organization.
 
-        Returns the one-time notice about what is sent to the LLM and whether the
-        Analyst has acknowledged it, the Interview's progress so far (each Interview
-        Topic with what it asks about, its status, answers and reason; the Target KPIs;
-        the Criticality Rules; the topics still uncovered), every Discrepancy with how it was resolved, whether
-        the Data Landscape is confirmed and whether Discovery is complete.
+        Looks in `folder` and up to three levels of folders below it, and lists each
+        Workspace with its `organization` (null when none was recorded), its
+        `last_activity` (when the engine last answered a tool call on it), its registered
+        `data_sources`, its `progress` and `step_reached`, such as "Discovery complete,
+        Segmentation Plan confirmed, 2 Segmentation Runs". Looking changes nothing."""
+        return {
+            "folder": str(Path(folder).expanduser().resolve()),
+            "default_location": DEFAULT_LOCATION,
+            "workspaces": [_found(found) for found in _search(folder)],
+        }
+
+    @tool
+    def open_workspace(
+        workspace: str, create: bool = False, organization: str | None = None,
+        alongside_existing: bool = False,
+    ) -> dict[str, Any]:
+        """Open the existing Workspace at `workspace`: usually the `inventory-lens/`
+        folder in the Analyst's project folder. Call find_workspaces first to see which
+        Workspaces exist. Opening never creates one: a folder with no Workspace is
+        refused, naming the Workspaces found near it.
+
+        Set `create` to true only when the Analyst has asked for a new Workspace, with
+        the `organization` it is for in their words. Creating is refused inside an
+        existing Workspace, around one (in a folder that holds one, such as the project
+        folder when `inventory-lens/` holds one) or next to one, naming where it is. Ask
+        the Analyst whether to open it instead; set `alongside_existing` to true only if
+        they still want a new Workspace next to it, for another organization.
+
+        Returns `created`, the `organization`, the one-time notice about what is sent to
+        the LLM and whether the Analyst has acknowledged it, the Interview's progress so
+        far (each Interview Topic with what it asks about, its status, answers and
+        reason; the Target KPIs; the Criticality Rules; the topics still uncovered),
+        every Discrepancy with how it was resolved, whether the Data Landscape is
+        confirmed and whether Discovery is complete.
 
         `segmentation_plan` is null before a plan is drafted, and otherwise reports the
         plan file by the same checks run_segmentation makes:
@@ -77,10 +121,18 @@ def create_server() -> MCPServer:
           checks, such as an unknown status or Cut-offs that do not add up), with the
           `problem`, which names what to fix.
         """
-        opened, created = Workspace.open(workspace)
+        if create:
+            opened = Workspace.find(workspace)
+            created = opened is None
+            if opened is None:
+                opened = Workspace.create(workspace, organization, alongside_existing)
+        else:
+            opened = _existing_or_nearby(workspace)
+            created = False
         return {
             "workspace": str(opened.root),
             "created": created,
+            "organization": opened.organization,
             "notice": NOTICE,
             "notice_acknowledged": opened.notice_acknowledged,
             "interview": interview.progress(_interview(opened)),
@@ -945,11 +997,108 @@ def _item_identity(workspace: Workspace, name: str) -> tuple[str, str] | None:
     return None
 
 
+def _search(folder: str) -> list[Workspace]:
+    root = Path(folder).expanduser().resolve()
+    if not root.is_dir():
+        raise EngineError(f"There is no folder at {root} to look for Workspaces in.")
+    return workspace_module.find_all(root)
+
+
+def _existing_or_nearby(path: str) -> Workspace:
+    """The Workspace at `path`; refused when there is none, naming the Workspaces found
+    in the folder, or in its parent folder when it does not exist."""
+    found = Workspace.find(path)
+    if found is not None:
+        return found
+    root = Path(path).expanduser().resolve()
+    base = root if root.is_dir() else root.parent
+    nearby = workspace_module.find_all(base) if base.is_dir() else []
+    if nearby:
+        listed = "; ".join(
+            f"{entry['workspace']} (organization: {entry['organization'] or 'not recorded'}; "
+            f"{entry['step_reached']}; last activity {entry['last_activity'] or 'unknown'})"
+            for entry in map(_found, nearby)
+        )
+        raise EngineError(
+            f"No Workspace at {root}. Existing Workspaces found in {base}: {listed}. Open "
+            "the Analyst's Workspace with its path; if there are several, ask the Analyst "
+            "which one. Never create a new Workspace unless the Analyst asks for one."
+        )
+    raise EngineError(
+        f"No Workspace at {root}, and none found in {base}. Call find_workspaces with the "
+        f"Analyst's project folder; the default Workspace is {DEFAULT_LOCATION}. Create a "
+        "Workspace with create: true only when the Analyst asks for a new one."
+    )
+
+
+def _found(workspace: Workspace) -> dict[str, Any]:
+    """A found Workspace as the Analyst picks one: whose it is, when it was last used,
+    and how far it has got."""
+    try:
+        sources = [source["name"] for source in workspace.data_sources()]
+        runs = len(workspace.runs())
+        plan = _plan_state(workspace)
+        progress = {
+            "notice_acknowledged": workspace.notice_acknowledged,
+            "data_sources_registered": len(sources),
+            "field_mapping_confirmed": "field_mapping" in workspace.data_landscape(),
+            "data_landscape_confirmed": _confirmation_holds(workspace),
+            "discovery_complete": workspace.discovery_complete and _confirmation_holds(workspace),
+            "segmentation_plan": plan["status"] if plan is not None else None,
+            "segmentation_runs": runs,
+        }
+        organization = workspace.organization
+    except Exception as error:  # a damaged Workspace is still listed, with the problem
+        return {
+            "workspace": str(workspace.root), "organization": None,
+            "last_activity": workspace.last_activity, "data_sources": [],
+            "progress": None, "step_reached": f"Unreadable: {error}",
+        }
+    return {
+        "workspace": str(workspace.root),
+        "organization": organization,
+        "last_activity": workspace.last_activity,
+        "data_sources": sources,
+        "progress": progress,
+        "step_reached": _step_reached(progress, stale=bool(plan and plan.get("stale"))),
+    }
+
+
+def _step_reached(progress: dict[str, Any], *, stale: bool) -> str:
+    if not progress["notice_acknowledged"]:
+        parts = ["Workspace created, notice not yet acknowledged"]
+    elif not progress["data_sources_registered"]:
+        parts = ["Notice acknowledged, no Data Source registered yet"]
+    elif not progress["field_mapping_confirmed"]:
+        count = progress["data_sources_registered"]
+        parts = [f"{count} Data Source{'s' if count != 1 else ''} registered, Field Mapping "
+                 "not yet confirmed"]
+    elif not progress["data_landscape_confirmed"]:
+        parts = ["Field Mapping confirmed, Data Landscape not yet confirmed"]
+    elif not progress["discovery_complete"]:
+        parts = ["Data Landscape confirmed, Discovery not yet complete"]
+    else:
+        parts = ["Discovery complete"]
+        plan = progress["segmentation_plan"]
+        if plan is not None:
+            parts.append({"draft": "Segmentation Plan drafted",
+                          "confirmed": "Segmentation Plan confirmed"}.get(
+                              plan, f"Segmentation Plan {plan}"))
+            if stale:
+                parts.append("a Stale Plan")
+    runs = progress["segmentation_runs"]
+    if runs:
+        parts.append(f"{runs} Segmentation Run{'s' if runs != 1 else ''}")
+    return ", ".join(parts)
+
+
 def _log(
     tool: str, arguments: dict[str, Any], response: dict[str, Any] | str, *, is_error: bool
 ) -> None:
     # A response about a Workspace that does not exist yet has nowhere to be logged; it
-    # carries only the path the LLM itself sent.
+    # carries only the path the LLM itself sent. Finding Workspaces is about none of them.
+    if "workspace" not in arguments:
+        return
     workspace = Workspace.find(str(arguments["workspace"]))
     if workspace is not None:
         workspace.log_response(tool, arguments, response, is_error)
