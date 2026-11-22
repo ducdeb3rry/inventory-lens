@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import importlib.metadata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,10 @@ INSTRUCTIONS = (
 
 
 def create_server() -> MCPServer:
-    server = MCPServer("inventory-lens", instructions=INSTRUCTIONS)
+    server = MCPServer(
+        "inventory-lens", instructions=INSTRUCTIONS,
+        version=importlib.metadata.version("inventory-lens"),
+    )
 
     def tool(fn: ToolFn) -> ToolFn:
         """Register `fn` as an MCP tool. Engine errors reach the LLM as tool errors, and

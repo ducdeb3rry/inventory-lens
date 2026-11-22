@@ -1,6 +1,7 @@
 """Seam 1 harness: drive the engine's MCP tools in-process.
 
-Tests use only `engine.call` / `engine.call_error` and read Workspace files from disk.
+Tests use only `engine.call` / `engine.call_error` (and `engine.server_info`, what the engine
+reported on `initialize`) and read Workspace files from disk.
 They never import engine internals other than the server factory.
 """
 
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 from mcp import Client
+from mcp.types import Implementation
 
 from inventory_lens.server import create_server
 
@@ -31,6 +33,13 @@ class Described:
 class Engine:
     def __init__(self, client: Client) -> None:
         self._client = client
+
+    @property
+    def server_info(self) -> Implementation:
+        """The `serverInfo` the engine reported on `initialize`."""
+        info = self._client.server_info
+        assert info is not None, "the engine reported no serverInfo on initialize"
+        return info
 
     async def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
         result = await self._client.call_tool(tool, arguments)
