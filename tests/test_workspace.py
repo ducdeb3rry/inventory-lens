@@ -96,7 +96,7 @@ async def test_opening_the_project_folder_is_refused_and_names_the_workspace_ins
     assert not (project / "workspace.yaml").exists()
 
 
-async def test_creating_a_workspace_around_inside_or_next_to_an_existing_one_is_refused(
+async def test_creating_a_workspace_around_or_inside_an_existing_one_is_refused(
     engine: Engine, tmp_path: Path
 ) -> None:
     project = tmp_path / "project"
@@ -108,34 +108,29 @@ async def test_creating_a_workspace_around_inside_or_next_to_an_existing_one_is_
     inside = await engine.call_error(
         "open_workspace", workspace=str(existing / "acme"), create=True
     )
-    next_to = await engine.call_error(
-        "open_workspace", workspace=str(project / "boreal"), create=True
-    )
 
-    for refusal in (around, inside, next_to):
+    for refusal in (around, inside):
         assert str(existing.resolve()) in refusal
-    # Only a Workspace next to the existing one may be created, and only if the Analyst insists.
-    assert "alongside_existing" in next_to
-    assert "alongside_existing" not in around and "alongside_existing" not in inside
+        assert "another folder" in refusal
     assert _files_under(tmp_path) == before
 
 
-async def test_a_workspace_next_to_an_existing_one_is_created_when_the_analyst_insists(
+async def test_a_workspace_next_to_existing_ones_is_created_and_names_them(
     engine: Engine, tmp_path: Path
 ) -> None:
-    project = tmp_path / "project"
-    await engine.call("open_workspace", workspace=str(project / "acme"), create=True)
+    folder = tmp_path / "project" / "inventory-lens"
+    await engine.call("open_workspace", workspace=str(folder / "acme"), create=True,
+                      organization="Acme")
 
-    created = await engine.call(
-        "open_workspace", workspace=str(project / "boreal"), create=True,
-        alongside_existing=True,
-    )
-    still_refused = await engine.call_error(
-        "open_workspace", workspace=str(project), create=True, alongside_existing=True,
-    )
+    created = await engine.call("open_workspace", workspace=str(folder / "beta"), create=True,
+                                organization="Beta")
+    reopened = await engine.call("open_workspace", workspace=str(folder / "acme"))
 
     assert created["created"] is True
-    assert str((project / "acme").resolve()) in still_refused
+    assert [(w["workspace"], w["organization"]) for w in created["other_workspaces"]] == [
+        (str((folder / "acme").resolve()), "Acme"),
+    ]
+    assert [w["organization"] for w in reopened["other_workspaces"]] == ["Beta"]
 
 
 async def test_no_workspaces_are_found_in_a_project_without_one(
@@ -190,10 +185,7 @@ async def test_several_workspaces_are_found_each_with_how_far_it_has_got(
     await engine.call("run_segmentation", workspace=advanced)
     await engine.call("run_segmentation", workspace=advanced)
     fresh = project / "boreal"
-    await engine.call(
-        "open_workspace", workspace=str(fresh), create=True, organization="Boreal",
-        alongside_existing=True,
-    )
+    await engine.call("open_workspace", workspace=str(fresh), create=True, organization="Boreal")
 
     found = (await engine.call("find_workspaces", folder=str(project)))["workspaces"]
 

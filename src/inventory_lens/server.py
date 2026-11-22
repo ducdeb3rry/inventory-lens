@@ -83,7 +83,6 @@ def create_server() -> MCPServer:
     @tool
     def open_workspace(
         workspace: str, create: bool = False, organization: str | None = None,
-        alongside_existing: bool = False,
     ) -> dict[str, Any]:
         """Open the existing Workspace at `workspace`: usually the `inventory-lens/`
         folder in the Analyst's project folder. Call find_workspaces first to see which
@@ -92,12 +91,13 @@ def create_server() -> MCPServer:
 
         Set `create` to true only when the Analyst has asked for a new Workspace, with
         the `organization` it is for in their words. Creating is refused inside an
-        existing Workspace, around one (in a folder that holds one, such as the project
-        folder when `inventory-lens/` holds one) or next to one, naming where it is. Ask
-        the Analyst whether to open it instead; set `alongside_existing` to true only if
-        they still want a new Workspace next to it, for another organization.
+        existing Workspace or around one (in a folder that holds one, such as the project
+        folder when `inventory-lens/` holds one), naming where it is: open that one, or
+        ask the Analyst for another folder. Workspaces side by side, one per
+        organization, are fine.
 
-        Returns `created`, the `organization`, the one-time notice about what is sent to
+        Returns `created`, the `organization`, `other_workspaces` (the Workspaces next to
+        this one, in the same folder, each as find_workspaces lists it), the one-time notice about what is sent to
         the LLM and whether the Analyst has acknowledged it, the Interview's progress so
         far (each Interview Topic with what it asks about, its status, answers and
         reason; the Target KPIs; the Criticality Rules; the topics still uncovered),
@@ -125,7 +125,7 @@ def create_server() -> MCPServer:
             opened = Workspace.find(workspace)
             created = opened is None
             if opened is None:
-                opened = Workspace.create(workspace, organization, alongside_existing)
+                opened = Workspace.create(workspace, organization)
         else:
             opened = _existing_or_nearby(workspace)
             created = False
@@ -133,6 +133,7 @@ def create_server() -> MCPServer:
             "workspace": str(opened.root),
             "created": created,
             "organization": opened.organization,
+            "other_workspaces": [_found(other) for other in opened.neighbours()],
             "notice": NOTICE,
             "notice_acknowledged": opened.notice_acknowledged,
             "interview": interview.progress(_interview(opened)),

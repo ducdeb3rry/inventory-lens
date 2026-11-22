@@ -50,16 +50,13 @@ class Workspace:
         return workspace
 
     @classmethod
-    def create(
-        cls, path: str, organization: str | None = None, alongside_existing: bool = False
-    ) -> Workspace:
+    def create(cls, path: str, organization: str | None = None) -> Workspace:
         """Create a new Workspace at `path`, for `organization` when the Analyst named it.
 
-        Refused inside an existing Workspace, or around one (in a folder that holds one
-        within the search depth), so that one organization's work is never split or
-        hidden. Refused next to one (in the same parent folder) unless
-        `alongside_existing`: the Analyst may keep one Workspace per organization side by
-        side, but only once they know about the existing ones."""
+        Refused when nested with an existing Workspace either way: inside one, or around
+        one (in a folder that holds one within the search depth, such as the project
+        folder when `inventory-lens/` holds one), so that one organization's work is never
+        split or hidden. Workspaces side by side, one per organization, are fine."""
         workspace = cls._at(path)
         root = workspace.root
         around = [ancestor for ancestor in root.parents if (ancestor / STATE_FILE).is_file()]
@@ -67,24 +64,14 @@ class Workspace:
             raise WorkspaceError(
                 f"{root} is inside the existing Workspace {around[0]}, and a Workspace is "
                 f"never created inside another. Open {around[0]} instead, or ask the Analyst "
-                "for a folder outside it."
+                "for another folder outside it."
             )
         inside = find_all(root) if root.is_dir() else []
         if inside:
             raise WorkspaceError(
                 f"{root} already holds the Workspace {_listed(inside)} in it, and a Workspace "
                 "is never created around another. Open the existing one instead, or ask the "
-                "Analyst for another folder."
-            )
-        beside = [
-            found for found in find_all(root.parent, depth=1) if found.root != root.parent
-        ] if root.parent.is_dir() else []
-        if beside and not alongside_existing:
-            raise WorkspaceError(
-                f"A Workspace already exists next to {root}: {_listed(beside)}. Ask the "
-                "Analyst whether to open it instead. Only if they still want a new Workspace "
-                "here, for another organization, call open_workspace again with create and "
-                "alongside_existing set to true."
+                "Analyst for another folder, such as one next to it."
             )
         root.mkdir(parents=True, exist_ok=True)
         state: dict[str, Any] = {"format_version": FORMAT_VERSION}
@@ -110,6 +97,11 @@ class Workspace:
                 f"No Workspace at {cls._at(path).root}. Call open_workspace first."
             )
         return workspace
+
+    def neighbours(self) -> list[Workspace]:
+        """The other Workspaces next to this one, in the same parent folder."""
+        return [found for found in find_all(self.root.parent, depth=1)
+                if found.root not in (self.root, self.root.parent)]
 
     @property
     def organization(self) -> str | None:

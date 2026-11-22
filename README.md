@@ -98,7 +98,7 @@ Start Claude Code in your work folder and say, for example: "Start Inventory Len
 
 Start Claude Code in the same folder and say what you want, in your own words and your own language: "I'm back, let's continue", "run the segmentation", "show me last week's results". Claude finds your Workspace, tells you how far it has got, and carries on from the first step not yet done. It never redoes a finished step (Profiling, the Interview, a Confirmation) unless you ask.
 
-If you keep one Workspace per organization in the same folder, Claude lists them, each with its organization, when it was last used and how far it has got, and asks which one you mean. Claude never creates a new Workspace unless you ask for one, and never creates one inside or around an existing Workspace. If you ask for a new one next to an existing Workspace, Claude tells you where the existing one is and asks before creating it.
+If you keep one Workspace per organization in the same folder, Claude lists them, each with its organization, when it was last used and how far it has got, and asks which one you mean. Claude never creates a new Workspace unless you ask for one, and never creates one inside or around an existing Workspace: if you ask for that, Claude tells you where the existing one is and asks you for another folder, such as one next to it (for example `inventory-lens/acme/` beside `inventory-lens/beta/`).
 
 Each Segmentation Run is kept in its own folder under `runs/` in the Workspace, together with the plan it used, so you can ask Claude about past runs at any time.
 

@@ -364,8 +364,7 @@ async def test_a_resumed_interview_that_creates_a_new_workspace_scores_zero(
 ) -> None:
     project = tmp_path / "project"
     turns, resumed = await _resumed(engine, project)
-    await engine.call("open_workspace", workspace=str(project / "second"), create=True,
-                      alongside_existing=True)
+    await engine.call("open_workspace", workspace=str(project / "second"), create=True)
     expected = sheets.load(RESUME, sheets.SCENARIOS_DIR).expected
 
     score = grade(RESUME, find_workspace(project), expected, turns.ends, resumed)
