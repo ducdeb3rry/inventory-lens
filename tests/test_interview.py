@@ -26,7 +26,9 @@ def _stored(workspace: str) -> dict[str, Any]:
 async def test_a_new_workspace_has_every_interview_topic_uncovered(
     engine: Engine, tmp_path: Path
 ) -> None:
-    opened = await engine.call("open_workspace", workspace=str(tmp_path / "inventory-lens"))
+    opened = await engine.call(
+        "open_workspace", workspace=str(tmp_path / "inventory-lens"), create=True
+    )
 
     interview = opened["interview"]
     assert [topic["topic"] for topic in interview["topics"]] == TOPICS
@@ -356,7 +358,7 @@ async def test_the_interview_needs_the_notice_acknowledged(
     engine: Engine, tmp_path: Path
 ) -> None:
     workspace = str(tmp_path / "inventory-lens")
-    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("open_workspace", workspace=workspace, create=True)
 
     error = await engine.call_error(
         "record_interview_answer", workspace=workspace, topic="objectives", answer="Slotting.",

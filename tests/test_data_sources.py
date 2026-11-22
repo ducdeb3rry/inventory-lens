@@ -18,7 +18,7 @@ async def test_registering_a_csv_records_it_in_the_workspace_with_a_fingerprint(
     csv_path = tmp_path / "exports" / "movements.csv"
     csv_path.parent.mkdir()
     csv_path.write_bytes(SMALL_CSV)
-    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("open_workspace", workspace=workspace, create=True)
 
     result = await engine.call(
         "register_data_source", workspace=workspace, path=str(csv_path)
@@ -44,7 +44,7 @@ async def test_a_second_file_cannot_take_the_name_of_a_registered_data_source(
     for file in (first, second):
         file.parent.mkdir()
         file.write_bytes(SMALL_CSV)
-    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("open_workspace", workspace=workspace, create=True)
     await engine.call("register_data_source", workspace=workspace, path=str(first))
 
     error = await engine.call_error("register_data_source", workspace=workspace, path=str(second))
@@ -60,7 +60,7 @@ async def test_a_file_of_an_unsupported_format_is_refused_with_the_supported_for
     workspace = str(tmp_path / "inventory-lens")
     notes = tmp_path / "notes.txt"
     notes.write_text("not data")
-    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("open_workspace", workspace=workspace, create=True)
 
     error = await engine.call_error("register_data_source", workspace=workspace, path=str(notes))
 
@@ -76,7 +76,7 @@ async def test_a_data_source_name_cannot_point_outside_the_workspace(
     workspace = str(tmp_path / "inventory-lens")
     csv_path = tmp_path / "movements.csv"
     csv_path.write_bytes(SMALL_CSV)
-    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("open_workspace", workspace=workspace, create=True)
 
     error = await engine.call_error(
         "register_data_source", workspace=workspace, path=str(csv_path), name=name

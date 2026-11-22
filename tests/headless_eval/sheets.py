@@ -5,6 +5,10 @@ Each Synthetic Organization has a folder under `organizations/` with:
 - `persona_sheet.md`: YAML front matter (`organization`, `seed`, `opening`) and the
   Persona Sheet itself, which is all the simulated Analyst knows.
 - `expected.yaml`: what grading checks for that organization.
+
+A scenario under `scenarios/` has the same two files for an organization's data
+(`data` in the front matter names it), plus `earlier_session.yaml`: what an earlier
+session already did in the Workspace, so the conversation starts part-way through.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from typing import Any
 import yaml
 
 ORGANIZATIONS_DIR = Path(__file__).resolve().parent / "organizations"
+SCENARIOS_DIR = Path(__file__).resolve().parent / "scenarios"
 
 INTERVIEW_TOPICS = (
     "objectives", "operating_model", "target_kpis", "client_service_commitments", "preferences",
@@ -75,6 +80,14 @@ class PersonaSheet:
     opening: str
     text: str
     expected: Expected
+    # The Synthetic Organization whose Data Sources it uses: its own unless a scenario says.
+    data: str = ""
+    # What an earlier session did, for a scenario that resumes; None starts afresh.
+    earlier_session: dict[str, Any] | None = None
+
+    @property
+    def generator(self) -> str:
+        return self.data or self.organization
 
     def opening_message(self, data_dir: Path) -> str:
         """The Analyst's first message, naming where their files are."""
@@ -94,12 +107,20 @@ def load(organization: str, directory: Path = ORGANIZATIONS_DIR) -> PersonaSheet
     seed, opening = front.get("seed"), front.get("opening")
     if not isinstance(seed, int) or not isinstance(opening, str) or not opening.strip():
         raise SheetError(f"{sheet_file} needs an integer `seed` and an `opening` message")
-    if "{data_dir}" not in opening:
+    earlier_file = folder / "earlier_session.yaml"
+    earlier = yaml.safe_load(earlier_file.read_text(encoding="utf-8")) if earlier_file.is_file() else None
+    if earlier is not None and not isinstance(earlier, dict):
+        raise SheetError(f"{earlier_file} is not a mapping")
+    # A fresh start names where the files are; a resumed one already has them registered.
+    if earlier is None and "{data_dir}" not in opening:
         raise SheetError(f"{sheet_file}: the opening must name {{data_dir}}")
     if not text.strip():
         raise SheetError(f"{sheet_file} has no Persona Sheet text")
+    data = front.get("data", "")
+    if not isinstance(data, str):
+        raise SheetError(f"{sheet_file}: `data` must name a Synthetic Organization")
     return PersonaSheet(organization, seed, opening.strip(), text.strip(),
-                        _expected(expected_file))
+                        _expected(expected_file), data, earlier)
 
 
 def available(directory: Path = ORGANIZATIONS_DIR) -> list[str]:

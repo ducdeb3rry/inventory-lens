@@ -44,6 +44,25 @@ Open a terminal in the folder where you keep your work for this organization (th
 
 Then quit Claude Code (type `/exit`) and start it again with `claude`. The first start takes a minute: uv downloads the engine and its parts. Type `/mcp` to check that `inventory-lens` is listed as connected.
 
+### 4. Allow the engine's tools once (optional)
+
+Claude Code asks your permission the first time Claude uses each tool, and the Inventory Lens engine has many tools, so a first Discovery stops to ask you up to about 17 times. Claude Code works this way for every plugin, and a plugin cannot approve its own tools.
+
+The engine's tools only read the Data Sources you give them and write inside your Workspace. If you are happy with that, you can allow them all at once. Open the file `.claude/settings.json` in your home folder (`~/.claude/settings.json` on macOS and Linux, `%USERPROFILE%\.claude\settings.json` on Windows; create it if it is missing) and add the `permissions` part below. If the file already has other settings, add it alongside them, inside the outer braces:
+
+```json
+{
+  "permissions": {
+    "allow": ["mcp__plugin_inventory-lens_inventory-lens__*"],
+    "ask": ["mcp__plugin_inventory-lens_inventory-lens__run_segmentation"]
+  }
+}
+```
+
+The `allow` line allows every engine tool. The `ask` line keeps one exception: Claude Code still asks you before every Segmentation Run, as well as Claude asking you first. Leave it out if you do not want that extra check.
+
+You can do the same inside Claude Code instead: type `/permissions`, choose **Allow**, add the rule `mcp__plugin_inventory-lens_inventory-lens__*`, and save it to your user settings. To go back to being asked, remove the rule the same way.
+
 To update later, run `claude plugin marketplace update inventory-lens` and then `claude plugin update inventory-lens@inventory-lens` in the terminal, and restart Claude Code.
 
 ## The one-time notice
@@ -62,7 +81,7 @@ Have your WMS exports ready: an Item Master (one row per Item) and the Movements
 
 Start Claude Code in your work folder and say, for example: "Start Inventory Lens Discovery." Claude follows these steps and stops to ask you at each decision. You can talk in your own language; everything written to the Workspace is in English.
 
-1. **Create the Workspace.** Claude asks where it should live; the default is an `inventory-lens/` folder in the folder you started in. Everything Discovery produces is saved there, so you can stop at any point and carry on in a later session: Claude picks up from the first step not yet done.
+1. **Create the Workspace.** Claude first looks for an existing Workspace in the folder you started in (and up to three folders down). If there is none, it asks where the new one should live and which organization it is for; the default is an `inventory-lens/` folder in the folder you started in. Everything Discovery produces is saved there, so you can stop at any point and carry on in a later session (see [Coming back later](#coming-back-later)).
 2. **Acknowledge the notice** (above).
 3. **Register your Data Sources.** Give Claude the paths of your files. Each CSV or Parquet file is one Data Source; each sheet of an Excel workbook is its own Data Source, named `<workbook>.<sheet>`. Each is stored with a fingerprint, so Inventory Lens can tell later if a file changed.
 4. **Profiling.** Claude profiles each Data Source and tells you what it found: the number of rows, each column's inferred type, date ranges and missing-value rates, and which columns are mostly empty.
@@ -74,6 +93,12 @@ Start Claude Code in your work folder and say, for example: "Start Inventory Len
 10. **Draft and confirm the Segmentation Plan.** Claude drafts a Segmentation Plan in which every choice has its reasoning and source: the methods, their Cut-offs and Look-back Windows, the Segmentation Level, the Combined Segmentations, a Data Treatment for each kind of data issue, and the New and Obsolete Lifecycle Classes. It also names the Defaults version used, the Data Sources' fingerprints, and any method left out and who left it out. Ask for changes in your own words (the Segmentation Level, ABC's Basis, Cut-offs, Look-back Windows, XYZ's Demand Period, which Combined Segmentations to produce, which Movement Types count as demand), or edit `segmentation_plan.yaml` yourself; every change is checked and one that cannot be used is rejected with the reason. You can Override an Infeasible method by giving your reason; it is recorded in the plan. Nothing is run until you confirm the plan, and a plan edited after you confirmed it must be confirmed again.
 11. **Run it, when you ask.** A Segmentation Run happens only when you explicitly ask for one ("run the segmentation"). Claude Code also asks your permission before every run unless you allowed the tool yourself. Claude reports the Class Summary: for each method the Items per class, for each Combined Segmentation its grid, and how many Items are New or Obsolete. If your Data Sources changed since the plan was drafted, the plan is a Stale Plan and the run is refused until you profile again and draft a new plan.
 12. **Class Policies.** Every run also gives every class and Combined Segmentation cell, and the New and Obsolete Lifecycle Classes, a Class Policy from the Policy Library in the Defaults: its Storage Zone, Cycle Count frequency, Pick Face, Pick-Face Replenishment and review of slow and non-moving stock, each value with its source. Claude may add Advice for your organization; it is always labelled as Advice and never contains a policy number.
+
+### Coming back later
+
+Start Claude Code in the same folder and say what you want, in your own words and your own language: "I'm back, let's continue", "run the segmentation", "show me last week's results". Claude finds your Workspace, tells you how far it has got, and carries on from the first step not yet done. It never redoes a finished step (Profiling, the Interview, a Confirmation) unless you ask.
+
+If you keep one Workspace per organization in the same folder, Claude lists them, each with its organization, when it was last used and how far it has got, and asks which one you mean. Claude never creates a new Workspace unless you ask for one, and never creates one inside or around an existing Workspace: if you ask for that, Claude tells you where the existing one is and asks you for another folder, such as one next to it (for example `inventory-lens/acme/` beside `inventory-lens/beta/`).
 
 Each Segmentation Run is kept in its own folder under `runs/` in the Workspace, together with the plan it used, so you can ask Claude about past runs at any time.
 
@@ -98,7 +123,7 @@ Everything is in your Workspace folder (by default `inventory-lens/` in the fold
 
 | File | Holds |
 | --- | --- |
-| `workspace.yaml` | Format version, whether the notice was acknowledged, and whether Discovery is complete |
+| `workspace.yaml` | Format version, the organization it is for (when you named it), whether the notice was acknowledged, and whether Discovery is complete |
 | `data_sources.yaml` | Registered Data Sources with their fingerprints |
 | `profiles/<name>.yaml` | The latest Profiling result for each Data Source |
 | `proposals/field_mapping.yaml` | The last validated Field Mapping, waiting for your Confirmation |
@@ -127,7 +152,7 @@ Tests drive the engine's MCP tools through an in-process MCP client and assert o
 
 ### Headless eval
 
-Seam 2 runs the real plugin headless against the Synthetic Organizations with a simulated Analyst. It spends Claude and Gemini usage, so it runs only on demand: the **Headless Interview eval** workflow in GitHub Actions (`workflow_dispatch`), or `uv run python tests/run_headless_eval.py --help` locally. It needs the repository secrets `INVENTORY_LENS_EVAL_CLAUDE_OAUTH_TOKEN` and `INVENTORY_LENS_EVAL_GEMINI_API_KEY`.
+Seam 2 runs the real plugin headless against the Synthetic Organizations with a simulated Analyst. It spends Claude and Gemini usage, so it runs only on demand: the **Headless Interview eval** workflow in GitHub Actions (`workflow_dispatch`), or `uv run python tests/run_headless_eval.py --help` locally. It needs the repository secrets `INVENTORY_LENS_EVAL_CLAUDE_OAUTH_TOKEN` and `INVENTORY_LENS_EVAL_GEMINI_API_KEY`. Scenarios in `tests/headless_eval/scenarios/` start part-way: `resume-mid-discovery` replays an earlier session into a Workspace, then an Analyst comes back without the slash command, and the run is also graded on resuming (the existing Workspace opened, none created, no finished step redone). The eval always runs this checkout's engine, built as a wheel, not the version on PyPI.
 
 ### Releasing
 

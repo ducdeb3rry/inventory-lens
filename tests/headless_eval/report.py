@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from headless_eval.grader import CRITERIA, OrganizationScore
+from headless_eval.grader import CRITERIA, RESUME, OrganizationScore
 
 
 @dataclass(frozen=True)
@@ -46,15 +46,17 @@ def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> dict[st
             for o in outcomes
         ],
         "mean": {
-            name: round(sum(o.score.criterion(name) for o in outcomes) / len(outcomes), 3)
-            for name in (*CRITERIA,)
+            name: round(sum(o.score.scores[name] for o in graded) / len(graded), 3)
+            for name in _criteria(outcomes)
+            for graded in [[o for o in outcomes if name in o.score.scores]]
         } if outcomes else {},
     }
 
 
 def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str:
+    criteria = _criteria(outcomes)
     header = ["Organization", "Ended", "Turns", "Minutes", "Plugin s/turn", "Analyst s/call",
-              *(_title(c) for c in CRITERIA), "Overall"]
+              *(_title(c) for c in criteria), "Overall"]
     lines = [
         "# Headless Interview eval",
         "",
@@ -66,10 +68,12 @@ def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str
     for o in outcomes:
         cells = [o.organization, o.ended, str(o.analyst_turns), f"{o.seconds / 60:.1f}",
                  _brief(o.plugin_seconds), _brief(o.analyst_seconds),
-                 *(_percent(o.score.criterion(c)) for c in CRITERIA), _percent(o.score.overall)]
+                 *(_percent(o.score.scores[c]) if c in o.score.scores else "-" for c in criteria),
+                 _percent(o.score.overall)]
         lines.append("| " + " | ".join(cells) + " |")
     if len(outcomes) > 1:
-        means = [sum(o.score.criterion(c) for o in outcomes) / len(outcomes) for c in CRITERIA]
+        means = [sum(o.score.scores[c] for o in graded) / len(graded) for c in criteria
+                 for graded in [[o for o in outcomes if c in o.score.scores]]]
         overall = sum(o.score.overall for o in outcomes) / len(outcomes)
         minutes = sum(o.seconds for o in outcomes) / 60
         lines.append(f"| **Mean** | | | {minutes:.1f} total | | | " + " | ".join(_percent(m) for m in means)
@@ -82,6 +86,12 @@ def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str
         for check in failures:
             lines.append(f"- FAILED [{_title(check.criterion)}] {check.name}: {check.detail}")
     return "\n".join(lines) + "\n"
+
+
+def _criteria(outcomes: Sequence[RunOutcome]) -> tuple[str, ...]:
+    """Every criterion, with resuming only when a scenario that resumes was graded."""
+    resumed = any(RESUME in o.score.scores for o in outcomes)
+    return (*CRITERIA, RESUME) if resumed else CRITERIA
 
 
 def _stats(values: tuple[float, ...]) -> dict[str, float]:
@@ -104,6 +114,7 @@ def _title(criterion: str) -> str:
         "discrepancies": "Discrepancies",
         "confirmations": "Confirmations",
         "segmentation_plan": "Segmentation Plan",
+        RESUME: "Resume",
     }[criterion]
 
 

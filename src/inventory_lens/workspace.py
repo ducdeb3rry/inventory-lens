@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +16,9 @@ from inventory_lens import excel
 from inventory_lens.errors import EngineError
 
 FORMAT_VERSION = 1
+STATE_FILE = "workspace.yaml"
+# How far below a folder Workspaces are looked for: the folder itself and three levels.
+SEARCH_DEPTH = 3
 
 
 class WorkspaceError(EngineError):
@@ -38,18 +42,45 @@ class Workspace:
         return self._state_file.exists()
 
     @classmethod
-    def open(cls, path: str) -> tuple[Workspace, bool]:
-        """Open the Workspace at `path`, creating its layout if it does not exist yet."""
+    def open(cls, path: str) -> Workspace:
+        """The existing Workspace at `path`. Opening never creates one."""
+        workspace = cls.find(path)
+        if workspace is None:
+            raise WorkspaceError(f"No Workspace at {cls._at(path).root}.")
+        return workspace
+
+    @classmethod
+    def create(cls, path: str, organization: str | None = None) -> Workspace:
+        """Create a new Workspace at `path`, for `organization` when the Analyst named it.
+
+        Refused when nested with an existing Workspace either way: inside one, or around
+        one (in a folder that holds one within the search depth, such as the project
+        folder when `inventory-lens/` holds one), so that one organization's work is never
+        split or hidden. Workspaces side by side, one per organization, are fine."""
         workspace = cls._at(path)
-        created = not workspace._is_open
-        if created:
-            workspace.root.mkdir(parents=True, exist_ok=True)
-            workspace._write_yaml(
-                workspace._state_file,
-                {"format_version": FORMAT_VERSION, "notice": {"acknowledged": False}},
+        root = workspace.root
+        around = [ancestor for ancestor in root.parents if (ancestor / STATE_FILE).is_file()]
+        if around:
+            raise WorkspaceError(
+                f"{root} is inside the existing Workspace {around[0]}, and a Workspace is "
+                f"never created inside another. Open {around[0]} instead, or ask the Analyst "
+                "for another folder outside it."
             )
-            workspace._write_yaml(workspace._data_sources_file, {"data_sources": []})
-        return workspace, created
+        inside = find_all(root) if root.is_dir() else []
+        if inside:
+            raise WorkspaceError(
+                f"{root} already holds the Workspace {_listed(inside)} in it, and a Workspace "
+                "is never created around another. Open the existing one instead, or ask the "
+                "Analyst for another folder, such as one next to it."
+            )
+        root.mkdir(parents=True, exist_ok=True)
+        state: dict[str, Any] = {"format_version": FORMAT_VERSION}
+        if organization:
+            state["organization"] = organization
+        state["notice"] = {"acknowledged": False}
+        workspace._write_yaml(workspace._state_file, state)
+        workspace._write_yaml(workspace._data_sources_file, {"data_sources": []})
+        return workspace
 
     @classmethod
     def find(cls, path: str) -> Workspace | None:
@@ -66,6 +97,29 @@ class Workspace:
                 f"No Workspace at {cls._at(path).root}. Call open_workspace first."
             )
         return workspace
+
+    def neighbours(self) -> list[Workspace]:
+        """The other Workspaces next to this one, in the same parent folder."""
+        return [found for found in find_all(self.root.parent, depth=1)
+                if found.root not in (self.root, self.root.parent)]
+
+    @property
+    def organization(self) -> str | None:
+        """The organization the Analyst named when the Workspace was created, if any."""
+        organization = self._read_yaml(self._state_file).get("organization")
+        return str(organization) if organization else None
+
+    @property
+    def last_activity(self) -> str | None:
+        """When the engine last answered a tool call on this Workspace: the time of the
+        last entry in its LLM log."""
+        last = _last_line(self.root / "llm_log.jsonl")
+        if last is None:
+            return None
+        try:
+            return str(json.loads(last)["at"])
+        except (ValueError, KeyError, TypeError):
+            return None
 
     def acknowledge_notice(self) -> None:
         state = self._read_yaml(self._state_file)
@@ -393,7 +447,7 @@ class Workspace:
 
     @property
     def _state_file(self) -> Path:
-        return self.root / "workspace.yaml"
+        return self.root / STATE_FILE
 
     @property
     def _data_sources_file(self) -> Path:
@@ -431,6 +485,56 @@ class Workspace:
         path.write_text(
             yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8"
         )
+
+
+def find_all(folder: Path, depth: int = SEARCH_DEPTH) -> list[Workspace]:
+    """The Workspaces in `folder` and up to `depth` levels of folders below it, by path.
+    Hidden folders and links are not searched, nor the folders inside a Workspace."""
+    found: list[Workspace] = []
+
+    def visit(path: Path, level: int) -> None:
+        if (path / STATE_FILE).is_file():
+            found.append(Workspace(path))
+            return
+        if level >= depth:
+            return
+        try:
+            children = sorted(os.scandir(path), key=lambda entry: entry.name)
+        except OSError:
+            return
+        for child in children:
+            if child.name.startswith(".") or child.is_symlink():
+                continue
+            if child.is_dir():
+                visit(Path(child.path), level + 1)
+
+    visit(folder.expanduser().resolve(), 0)
+    return sorted(found, key=lambda workspace: str(workspace.root))
+
+
+def _listed(workspaces: list[Workspace]) -> str:
+    return ", ".join(str(workspace.root) for workspace in workspaces)
+
+
+def _last_line(path: Path) -> str | None:
+    """The last non-empty line of a text file, read from its end: the LLM log can be
+    large."""
+    if not path.is_file():
+        return None
+    with path.open("rb") as stream:
+        stream.seek(0, os.SEEK_END)
+        end = stream.tell()
+        chunk, tail = 65536, b""
+        while end > 0:
+            start = max(0, end - chunk)
+            stream.seek(start)
+            tail = stream.read(end - start) + tail
+            end = start
+            lines = tail.rstrip(b"\n").split(b"\n")
+            if len(lines) > 1 or end == 0:
+                last = lines[-1].strip()
+                return last.decode("utf-8") if last else None
+    return None
 
 
 def _cell(value: Any) -> Any:

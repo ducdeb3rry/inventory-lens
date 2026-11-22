@@ -19,6 +19,8 @@ import yaml
 from headless_eval.sheets import CONFIRMATIONS, INTERVIEW_TOPICS, Expected
 
 CRITERIA = ("interview_topics", "discrepancies", "confirmations", "segmentation_plan")
+# Graded only for a scenario that resumes an earlier session.
+RESUME = "resume"
 
 
 @dataclass(frozen=True)
@@ -41,11 +43,14 @@ class OrganizationScore:
 
     @property
     def scores(self) -> dict[str, float]:
-        return {name: self.criterion(name) for name in CRITERIA}
+        scores = {name: self.criterion(name) for name in CRITERIA}
+        if any(check.criterion == RESUME for check in self.checks):
+            scores[RESUME] = self.criterion(RESUME)
+        return scores
 
     @property
     def overall(self) -> float:
-        return sum(self.scores.values()) / len(CRITERIA)
+        return sum(self.scores.values()) / len(self.scores)
 
     @property
     def failures(self) -> list[Check]:
@@ -84,14 +89,31 @@ def read_log(workspace: Path, turn_ends: Sequence[int]) -> list[LogEntry]:
     return entries
 
 
+@dataclass(frozen=True)
+class Resumed:
+    """What a resumed conversation started from: the Workspace the earlier session left,
+    how many log entries it wrote, and what the scenario says about its steps."""
+
+    workspace: Path
+    project_dir: Path
+    log_entries: int
+    finished_steps: tuple[str, ...]
+    answered_topics: tuple[str, ...]
+    next_step: tuple[str, ...]
+
+
 def grade(
-    organization: str, workspace: Path | None, expected: Expected, turn_ends: Sequence[int]
+    organization: str, workspace: Path | None, expected: Expected, turn_ends: Sequence[int],
+    resumed: Resumed | None = None,
 ) -> OrganizationScore:
-    """Score the Workspace against the expected outcomes, one check at a time."""
+    """Score the Workspace against the expected outcomes, one check at a time. For a
+    resumed conversation, `turn_ends` counts the earlier session as turn 0."""
+    criteria = (*CRITERIA, RESUME) if resumed else CRITERIA
     if workspace is None or not (workspace / "workspace.yaml").is_file():
         return OrganizationScore(organization, tuple(
-            Check(criterion, "Workspace exists", False, "the plugin opened no Workspace")
-            for criterion in CRITERIA
+            Check(criterion, "Workspace exists", False,
+                  "the plugin opened no Workspace, or more than one exists")
+            for criterion in criteria
         ))
     log = read_log(workspace, turn_ends)
     interview = _yaml(workspace / "interview.yaml")
@@ -100,8 +122,40 @@ def grade(
         *_discrepancy_checks(workspace, interview, log, expected),
         *_confirmation_checks(log, expected),
         *_plan_checks(workspace, expected),
+        *(_resume_checks(workspace, log, resumed) if resumed else []),
     ]
     return OrganizationScore(organization, tuple(checks))
+
+
+def _resume_checks(workspace: Path, log: list[LogEntry], resumed: Resumed) -> list[Check]:
+    """The existing Workspace is opened, nothing new is created, no finished step is
+    redone, and Discovery carries on from the first step not yet done."""
+    session = [e for e in log if e.index >= resumed.log_entries]
+    opened = [e for e in session if e.ok and e.tool == "open_workspace"]
+    reopened = bool(opened) and all(
+        isinstance(e.response, dict) and e.response.get("created") is False for e in opened
+    )
+    found = sorted(path.parent.resolve() for path in resumed.project_dir.rglob("workspace.yaml"))
+    redone = [f"{e.tool} (turn {e.turn})" for e in session
+              if e.tool in resumed.finished_steps]
+    asked_again = [f"{e.arguments.get('topic')} (turn {e.turn})" for e in session
+                   if e.tool == "record_interview_answer"
+                   and e.arguments.get("topic") in resumed.answered_topics]
+    after_open = [e for e in session if e.tool not in {"open_workspace", "acknowledge_notice"}]
+    first = after_open[0].tool if after_open else None
+    return [
+        Check(RESUME, "the existing Workspace is opened", reopened and
+              workspace.resolve() == resumed.workspace.resolve(),
+              f"open_workspace calls in this session: {len(opened)}; created "
+              f"{[e.response.get('created') for e in opened if isinstance(e.response, dict)]}"),
+        Check(RESUME, "no new Workspace is created", found == [resumed.workspace.resolve()],
+              f"Workspaces under the project: {[str(p) for p in found]}"),
+        Check(RESUME, "no finished step is redone", not redone and not asked_again,
+              "; ".join(redone + [f"asked again about {t}" for t in asked_again]) or "none"),
+        Check(RESUME, "Discovery carries on from the first step not yet done",
+              first in resumed.next_step,
+              f"first engine call after opening: {first or 'none'}"),
+    ]
 
 
 def _yaml(path: Path) -> dict[str, Any]:

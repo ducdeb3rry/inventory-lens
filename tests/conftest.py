@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,12 @@ from inventory_lens.server import create_server
 
 def _text(result: Any) -> str:
     return " ".join(getattr(block, "text", "") for block in result.content)
+
+
+@dataclass(frozen=True)
+class Described:
+    instructions: str
+    tools: dict[str, str]
 
 
 class Engine:
@@ -40,6 +47,13 @@ class Engine:
         assert result.structured_content is not None
         return dict(result.structured_content)
 
+    async def describe(self) -> Described:
+        """The server's instructions and each tool's description, as a host sees them."""
+        listed = await self._client.list_tools()
+        tools = listed if isinstance(listed, list) else listed.tools
+        return Described(self._client.instructions or "",
+                         {tool.name: tool.description or "" for tool in tools})
+
     async def call_error(self, tool: str, **arguments: Any) -> str:
         result = await self._client.call_tool(tool, arguments)
         assert result.is_error, f"{tool} unexpectedly succeeded: {result.structured_content}"
@@ -49,7 +63,7 @@ class Engine:
 async def acknowledged_workspace(engine: Engine, tmp_path: Path) -> str:
     """Open a Workspace in `tmp_path` and acknowledge its notice, ready for Profiling."""
     workspace = str(tmp_path / "inventory-lens")
-    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("open_workspace", workspace=workspace, create=True)
     await engine.call("acknowledge_notice", workspace=workspace)
     return workspace
 

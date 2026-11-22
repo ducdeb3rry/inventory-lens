@@ -17,9 +17,10 @@ from typing import Any, Protocol
 import yaml
 
 from headless_eval.analyst import END
-from headless_eval.grader import find_workspace, grade
-from headless_eval.plugin import SKILL, ClaudeCode, TurnResult, clean_environment
+from headless_eval.grader import Resumed, find_workspace, grade
+from headless_eval.plugin import PLUGIN_ROOT, SKILL, ClaudeCode, TurnResult, clean_environment
 from headless_eval.report import RunOutcome
+from headless_eval.resume import log_length, replay_earlier_session
 from headless_eval.sheets import PersonaSheet
 from synthetic import generate
 
@@ -46,7 +47,11 @@ def run_organization(
     started = time.monotonic()
     transcript = folder / "transcript.md"
     turn_ends: list[int] = []
-    message = f"{SKILL} {sheet.opening_message(project_dir / 'data')}"
+    resumed = resumed_from(sheet, project_dir)
+    # A fresh start names the skill, as the README tells a new Analyst to; an Analyst
+    # coming back just says what they want, with no slash command.
+    opening = sheet.opening_message(project_dir / "data")
+    message = opening if resumed else f"{SKILL} {opening}"
     ended = "turn cap"
     analyst_turns = 0
     plugin_seconds: list[float] = []
@@ -91,17 +96,40 @@ def run_organization(
         ended = f"error: {type(error).__name__}: {error}"[:300]
     (folder / "turn_ends.json").write_text(json.dumps(turn_ends))
     workspace = find_workspace(project_dir)
-    score = grade(sheet.organization, workspace, sheet.expected, turn_ends)
+    # The earlier session's log entries count as turn 0, before the conversation.
+    graded_ends = [resumed.log_entries, *turn_ends] if resumed else turn_ends
+    score = grade(sheet.organization, workspace, sheet.expected, graded_ends, resumed)
     return RunOutcome(sheet.organization, ended, analyst_turns,
                       time.monotonic() - started, str(transcript), score,
                       tuple(plugin_seconds), tuple(analyst_seconds))
 
 
 def prepare_project(sheet: PersonaSheet, folder: Path) -> Path:
-    """The project folder the plugin works in, holding the organization's Data Sources."""
+    """The project folder the plugin works in, holding the organization's Data Sources,
+    and for a scenario that resumes, the Workspace its earlier session left."""
     project = folder / "project"
-    generate(sheet.organization, project / "data", seed=sheet.seed)
+    if sheet.earlier_session is not None:
+        replay_earlier_session(sheet.earlier_session, project, sheet.seed, sheet.generator)
+    else:
+        generate(sheet.generator, project / "data", seed=sheet.seed)
     return project
+
+
+def resumed_from(sheet: PersonaSheet, project_dir: Path) -> Resumed | None:
+    """Where a resumed conversation starts, read from the Workspace the earlier session
+    left before any plugin turn; None for a fresh start."""
+    earlier = sheet.earlier_session
+    if earlier is None:
+        return None
+    workspace = (project_dir / str(earlier["workspace"])).resolve()
+    return Resumed(
+        workspace=workspace,
+        project_dir=project_dir,
+        log_entries=log_length(workspace),
+        finished_steps=tuple(earlier.get("finished_steps") or ()),
+        answered_topics=tuple(earlier.get("answered_topics") or ()),
+        next_step=tuple(earlier.get("next_step") or ()),
+    )
 
 
 def _append(path: Path, text: str) -> None:
@@ -145,7 +173,8 @@ def _plan_confirmed(project_dir: Path) -> bool:
 
 
 def make_plugin(project_dir: Path, folder: Path, model: str, parent: Mapping[str, str],
-                token: str, uv_cache: str | None, caps: Caps) -> ClaudeCode:
+                token: str, uv_cache: str | None, caps: Caps,
+                plugin_dir: Path | None = None) -> ClaudeCode:
     """Claude Code for this organization, with its own isolated HOME."""
     home = folder / "home"
     home.mkdir(parents=True, exist_ok=True)
@@ -153,4 +182,4 @@ def make_plugin(project_dir: Path, folder: Path, model: str, parent: Mapping[str
     if uv_cache:
         env["UV_CACHE_DIR"] = uv_cache
     return ClaudeCode(project_dir=project_dir, home=home, model=model, env=env,
-                      max_agent_turns=caps.max_agent_turns)
+                      max_agent_turns=caps.max_agent_turns, plugin_dir=plugin_dir or PLUGIN_ROOT)

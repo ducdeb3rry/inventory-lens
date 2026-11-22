@@ -16,7 +16,7 @@ async def test_every_tool_response_is_appended_to_the_log_of_data_sent_to_the_ll
     csv_path.write_text("item_code,quantity\nA1,5\n")
 
     responses = [
-        await engine.call("open_workspace", workspace=workspace),
+        await engine.call("open_workspace", workspace=workspace, create=True),
         await engine.call("register_data_source", workspace=workspace, path=str(csv_path)),
     ]
     refusal = await engine.call_error("profile_data_source", workspace=workspace, name="movements")

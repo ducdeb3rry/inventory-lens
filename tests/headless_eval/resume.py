@@ -1,0 +1,57 @@
+"""Resuming: replay an earlier session through the engine, so that a conversation starts
+with a Workspace part-way through Discovery, as an Analyst coming back would find it.
+
+The earlier session runs in-process against this checkout's engine, with no model: it
+does exactly what the scenario's `earlier_session.yaml` says, through the MCP tools.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import anyio
+from mcp import Client
+
+from inventory_lens.server import create_server
+from synthetic import generate
+
+
+def replay_earlier_session(earlier: dict[str, Any], project: Path, seed: int,
+                           data: str) -> Path:
+    """Generate `data`'s Data Sources under `project/data` and replay `earlier` into a
+    Workspace in `project`. Returns the Workspace."""
+    organization = generate(data, project / "data", seed=seed)
+    workspace = project / str(earlier["workspace"])
+    anyio.run(_replay, earlier, workspace, organization.data_sources)
+    return workspace
+
+
+async def _replay(earlier: dict[str, Any], workspace: Path, sources: dict[str, Path]) -> None:
+    path = str(workspace)
+    async with Client(create_server()) as client:
+        async def call(tool: str, **arguments: Any) -> None:
+            result = await client.call_tool(tool, arguments)
+            if result.is_error:
+                text = " ".join(getattr(block, "text", "") for block in result.content)
+                raise RuntimeError(f"the earlier session's {tool} failed: {text}")
+
+        await call("open_workspace", workspace=path, create=True,
+                   organization=earlier.get("organization"))
+        await call("acknowledge_notice", workspace=path)
+        for source in sources.values():
+            await call("register_data_source", workspace=path, path=str(source))
+        for name in sources:
+            await call("profile_data_source", workspace=path, name=name)
+        await call("validate_field_mapping", workspace=path, mapping=earlier["field_mapping"])
+        await call("confirm_field_mapping", workspace=path)
+        for answer in earlier.get("interview_answers") or []:
+            await call("record_interview_answer", workspace=path, topic=answer["topic"],
+                       answer=answer["answer"])
+
+
+def log_length(workspace: Path) -> int:
+    log = workspace / "llm_log.jsonl"
+    if not log.is_file():
+        return 0
+    return sum(1 for line in log.read_text(encoding="utf-8").splitlines() if line.strip())

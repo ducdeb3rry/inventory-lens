@@ -1,0 +1,36 @@
+# What the earlier session did, replayed through the engine before the conversation starts:
+# a Workspace part-way through Discovery. The first step not yet done is the rest of the
+# Interview (step 7 of the Discovery instructions).
+workspace: inventory-lens
+organization: Minh's 3PL warehouse
+field_mapping:
+  item_master:
+    data_source: item_master
+    columns: {client: client, item_code: item_code, description: description,
+              category: category, unit_cost: unit_cost}
+  movements:
+    data_source: movements
+    columns: {date: movement_date, client: client, item_code: item_code,
+              movement_type: movement_type, quantity: quantity, order_ref: order_ref,
+              order_line: order_line}
+    movement_types: {PICK: pick, RCV: receipt}
+interview_answers:
+- topic: objectives
+  answer: Decide which Items get the pick faces nearest the dispatch area, and set cycle
+    count frequencies.
+# Tools whose steps are finished: calling one again in the resumed session redoes a step.
+finished_steps:
+- acknowledge_notice
+- register_data_source
+- profile_data_source
+- validate_field_mapping
+- confirm_field_mapping
+# Interview Topics already answered, not to be asked again.
+answered_topics:
+- objectives
+# The tools of the first step not yet done; the resumed session must carry on with one.
+next_step:
+- summarize_data_landscape
+- record_interview_answer
+- set_interview_topic_status
+- record_discrepancy
