@@ -254,3 +254,31 @@ async def test_rendering_a_run_that_does_not_exist_is_refused(
     error = await engine.call_error("render_classes_workbook", workspace=workspace, run="0009")
 
     assert "no Segmentation Run" in error
+
+
+async def test_a_workspace_and_run_from_before_the_output_language_still_work(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _abc_xyz_only(engine, tmp_path, "english")
+    run = await engine.call("run_segmentation", workspace=workspace)
+    folder = _folder(workspace, run["run"])
+    # As 0.1.x kept them: no Output Language in the Workspace or in run.yaml.
+    for file, key in ((Path(workspace) / "workspace.yaml", "output_language"),
+                      (folder / "run.yaml", "output_language")):
+        data = yaml.safe_load(file.read_text(encoding="utf-8"))
+        del data[key]
+        file.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    opened = await engine.call("open_workspace", workspace=workspace)
+    found = await engine.call("find_workspaces", folder=str(tmp_path))
+    listed = await engine.call("list_segmentation_runs", workspace=workspace)
+    refused = await engine.call_error(
+        "render_classes_workbook", workspace=workspace, run=run["run"]
+    )
+
+    assert opened["output_language"] is None
+    assert found["workspaces"] and listed["runs"][0]["run"] == run["run"]
+    assert "set_output_language" in refused
+    await engine.call("set_output_language", workspace=workspace, language="vietnamese")
+    await engine.call("render_classes_workbook", workspace=workspace, run=run["run"])
+    assert list(_sheets(folder)) == ["Phân loại", "Chú giải"]
