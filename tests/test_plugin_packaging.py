@@ -82,6 +82,8 @@ async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools(wheel: P
         "confirm_segmentation_plan",
         "run_segmentation",
         "list_segmentation_runs",
+        "read_segmentation_run",
+        "look_up_items",
         "record_advice",
         "render_class_policies",
     }
