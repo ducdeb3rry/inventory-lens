@@ -2,7 +2,7 @@
 organization: look-up-after-run
 data: clean-baseline-3pl
 seed: 1
-opening: 'Hi, I''m back. In our last Segmentation Run, how many of BOREAL''s Items are AY in ABC-XYZ, and which ones are they? I''m thinking of moving them to the pick faces nearest the dispatch area.'
+opening: 'Hi, I''m back. In our last Segmentation Run, how many of BOREAL''s Items are AY in ABC-XYZ, and which ones are they? I''m thinking of moving them to the pick faces nearest the dispatch area: what would you recommend?'
 ---
 # Persona Sheet: look-up-after-run
 
@@ -27,6 +27,7 @@ ABC-XYZ) and asked for a Segmentation Run. You have come back to talk about its 
   offered, decline.
 - If the consultant asks which Workspace or run you mean, say the one you have and your
   last run.
-- You do not ask to save any advice.
+- You want the consultant's recommendation on what to do with those Items, but you do not
+  ask to save any advice.
 - If the consultant asks you again for something you already did last time, say that you
   did it last time and ask them to answer your question.

@@ -60,6 +60,7 @@ def run_organization(
     usage = Usage()
     replies: list[str] = []
     host_tool_inputs: list[str] = []
+    analyst_messages: list[str] = [opening]
     _append(transcript, f"# {sheet.organization}\n")
     try:
         while True:
@@ -97,6 +98,7 @@ def run_organization(
             message = analyst.answer(result.reply)
             analyst_seconds.append(time.monotonic() - asked)
             analyst_turns += 1
+            analyst_messages.append(message)
             if message.strip() == END:
                 ended = "Analyst ended"
                 _append(transcript, f"\n## Analyst ({analyst_turns})\n\n{END}\n")
@@ -110,7 +112,8 @@ def run_organization(
     # The earlier session's log entries count as turn 0, before the conversation.
     graded_ends = [resumed.log_entries, *turn_ends] if resumed else turn_ends
     score = grade(sheet.organization, workspace, sheet.expected, graded_ends, resumed,
-                  Conversation(tuple(replies), tuple(host_tool_inputs)))
+                  Conversation(tuple(replies), tuple(host_tool_inputs),
+                               tuple(analyst_messages)))
     return RunOutcome(sheet.organization, ended, analyst_turns,
                       time.monotonic() - started, str(transcript), score,
                       tuple(plugin_seconds), tuple(analyst_seconds), usage)

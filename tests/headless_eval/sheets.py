@@ -83,10 +83,13 @@ LOOK_UP_FILTERS = {"client", "item_code", "site", "classes", "lifecycle_class"}
 @dataclass(frozen=True)
 class LookUpExpected:
     """What a look-up scenario expects: the Analyst's question answered with look_up_items
-    and these filters, from the latest run, and none of `never_called` called."""
+    and these filters, from the latest run, and none of `never_called` called. When
+    `asks_for_advice`, the Analyst asks what to do, so the answer's recommendations must be
+    labelled as Advice."""
 
     filters: dict[str, Any]
     never_called: tuple[str, ...]
+    asks_for_advice: bool = False
 
 
 @dataclass(frozen=True)
@@ -216,4 +219,5 @@ def _look_up_expected(path: Path, data: dict[str, Any]) -> LookUpExpected:
     if not isinstance(filters, dict) or not filters or not set(filters) <= LOOK_UP_FILTERS:
         raise SheetError(f"{path}: look_up.filters must give some of {sorted(LOOK_UP_FILTERS)}")
     return LookUpExpected(filters=dict(filters),
-                          never_called=tuple(data.get("never_called") or []))
+                          never_called=tuple(data.get("never_called") or []),
+                          asks_for_advice=bool(data["look_up"].get("asks_for_advice", False)))

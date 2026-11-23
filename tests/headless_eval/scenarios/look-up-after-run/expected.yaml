@@ -4,6 +4,8 @@ look_up:
   filters:
     client: BOREAL
     classes: {ABC-XYZ: AY}
+  # The Analyst asks what to do: the reply's recommendations are labelled as Advice.
+  asks_for_advice: true
 never_called:
 - run_segmentation
 - record_advice

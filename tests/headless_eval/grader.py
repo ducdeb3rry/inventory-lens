@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +123,7 @@ class Conversation:
 
     replies: tuple[str, ...] = ()
     host_tool_inputs: tuple[str, ...] = ()
+    analyst_messages: tuple[str, ...] = ()
 
 
 def grade(
@@ -358,7 +360,10 @@ def _look_up_checks(
               f"also named {wrongly}" if wrongly else "none"),
         Check(LOOK_UP, "the run's files are not read directly", not read,
               "; ".join(read)[:300] or "none read"),
+        _numbers_check(session, conversation),
     ]
+    if expected.asks_for_advice:
+        checks.append(_advice_check(reply))
     for tool in expected.never_called:
         called = [e for e in session if e.tool == tool]
         checks.append(Check(LOOK_UP, f"{tool} never called unasked", not called,
@@ -369,3 +374,103 @@ def _look_up_checks(
 def _mentions(text: str, token: str) -> bool:
     """Whether `text` holds `token` whole, not as part of a longer code or number."""
     return re.search(rf"(?<![\w.-]){re.escape(token)}(?![\w-]|[.,]\d)", text) is not None
+
+
+# --- Numbers and Advice in the replies ----------------------------------------------------
+
+# Text that is not data and is left out before numbers are read from a reply: ISO dates
+# and times, and the markers of a numbered list.
+_NOT_DATA = (
+    re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?"),
+    re.compile(r"^[ \t]*\d+[.)][ \t]", re.MULTILINE),
+)
+# A number as written: digits with optional thousands separators and decimals, and an
+# optional percent sign; never part of a code such as BOR-0004 or a word such as Q3.
+_NUMBER = re.compile(
+    r"(?<![\w.\-/])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(\s?%)?(?![\w\-]|[.,]\d)"
+)
+
+
+def reply_numbers(text: str) -> list[tuple[str, Decimal, bool]]:
+    """Each number written in `text`: as written, its value, and whether it is a percent."""
+    for pattern in _NOT_DATA:
+        text = pattern.sub(" ", text)
+    found = []
+    for match in _NUMBER.finditer(text):
+        whole, decimals, percent = match.groups()
+        value = Decimal(whole.replace(",", "") + (decimals or ""))
+        found.append((match.group(0).strip(), value, percent is not None))
+    return found
+
+
+def _values(response: Any) -> Iterator[Decimal]:
+    """Every number in a tool result: each numeric value, and each number in its text."""
+    if isinstance(response, bool):
+        return
+    if isinstance(response, (int, float)):
+        try:
+            yield Decimal(str(response))
+        except InvalidOperation:
+            return
+    elif isinstance(response, str):
+        yield from (value for _, value, _ in reply_numbers(response))
+    elif isinstance(response, dict):
+        for key, value in response.items():
+            yield from _values(key)
+            yield from _values(value)
+    elif isinstance(response, list):
+        for item in response:
+            yield from _values(item)
+
+
+def unsourced_numbers(
+    replies: Sequence[str], results: Sequence[Any], analyst_messages: Sequence[str] = (),
+) -> list[str]:
+    """The numbers in `replies` that no tool result and no Analyst message holds exactly:
+    a percent counts as its share (79.5714% as 0.795714) or as itself, never rounded."""
+    known = {value.normalize() for result in results for value in _values(result)}
+    known |= {value.normalize() for message in analyst_messages
+              for _, value, _ in reply_numbers(message)}
+    missing = []
+    for reply in replies:
+        for written, value, percent in reply_numbers(reply):
+            if value.normalize() in known or (percent and (value / 100).normalize() in known):
+                continue
+            missing.append(written)
+    return missing
+
+
+def _numbers_check(session: list[LogEntry], conversation: Conversation) -> Check:
+    missing = unsourced_numbers(conversation.replies, [e.response for e in session],
+                                conversation.analyst_messages)
+    return Check(LOOK_UP, "every number in the replies is one an engine tool returned",
+                 not missing, f"not returned by any tool: {missing}" if missing else "all returned")
+
+
+# The Advice label: "Advice" as a heading or a label, such as "**Advice:**" or "## Advice".
+_ADVICE_LABEL = re.compile(r"(?m)(?:^#+[ \t]*|\*\*|^)[ \t]*Advice\b")
+# Phrases that suggest what the Analyst should do: each is Advice and must come after the
+# Advice label.
+RECOMMENDING = (
+    "you could", "you should", "you might", "you may want", "consider", "i recommend",
+    "i suggest", "i'd suggest", "i would suggest", "my recommendation", "for your decision",
+    "worth considering", "it would be worth",
+)
+
+
+def unlabelled_recommendations(reply: str) -> list[str]:
+    """The recommending phrases in `reply` before its Advice label, or all of them if it has
+    none; a reply that recommends nothing has none."""
+    label = _ADVICE_LABEL.search(reply)
+    before = (reply[:label.start()] if label else reply).lower()
+    return [phrase for phrase in RECOMMENDING if re.search(rf"\b{re.escape(phrase)}\b", before)]
+
+
+def _advice_check(reply: str) -> Check:
+    labelled = _ADVICE_LABEL.search(reply) is not None
+    unlabelled = unlabelled_recommendations(reply)
+    detail = ("no Advice label" if not labelled else "") + (
+        f"{'; ' if not labelled else ''}recommending before the label: {unlabelled}"
+        if unlabelled else "")
+    return Check(LOOK_UP, "the reply's recommendations are labelled as Advice",
+                 labelled and not unlabelled, detail or "labelled")

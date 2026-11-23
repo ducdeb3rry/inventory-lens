@@ -181,3 +181,13 @@ def test_the_skill_is_used_for_questions_about_past_results() -> None:
     for trigger in ("results of a past run", "what to do with them", "which Items are in a class",
                     "what class an Item is in"):
         assert trigger in description, trigger
+
+
+def test_numbers_are_given_exactly_and_suggestions_are_labelled_as_advice() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    assert "Give every number exactly as a tool returned it." in skill
+    assert 'turn values into a range or an "about"' in skill
+    assert "If the Analyst wants a figure no tool returned, say so" in skill
+    assert "Anything that suggests what the Analyst should do" in skill
+    assert "put it under an Advice label" in skill
