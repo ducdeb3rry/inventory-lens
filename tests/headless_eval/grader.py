@@ -3,24 +3,36 @@
 Reads only the Workspace the plugin left behind: its YAML files and `llm_log.jsonl`, the
 engine's own log of every MCP tool call with its arguments and result, in order. The
 runner adds `turn_ends`: how many log entries existed when each plugin turn ended, so a
-tool call can be placed in the turn it happened in. No LLM judges anything here.
+tool call can be placed in the turn it happened in. A look-up scenario is also graded on
+the plugin's last reply, against the engine's own lookup on the Workspace. No LLM judges
+anything here.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from headless_eval.sheets import CONFIRMATIONS, INTERVIEW_TOPICS, Expected
+from headless_eval.sheets import CONFIRMATIONS, INTERVIEW_TOPICS, Expected, LookUpExpected
+from inventory_lens import results
+from inventory_lens.workspace import Workspace
 
 CRITERIA = ("interview_topics", "discrepancies", "confirmations", "segmentation_plan")
+# Graded for a look-up scenario instead of CRITERIA.
+LOOK_UP = "look_up"
 # Graded only for a scenario that resumes an earlier session.
 RESUME = "resume"
+# Every criterion, in the order reports give them.
+ALL_CRITERIA = (*CRITERIA, LOOK_UP, RESUME)
+# A Segmentation Run's files, which the plugin must never read itself.
+RUN_FILES = ("classes.csv", "classes.xlsx", "class_summary.yaml", "class_policies.yaml")
 
 
 @dataclass(frozen=True)
@@ -35,6 +47,7 @@ class Check:
 class OrganizationScore:
     organization: str
     checks: tuple[Check, ...]
+    criteria: tuple[str, ...] = CRITERIA  # graded whether or not any check was made
 
     def criterion(self, name: str) -> float:
         """The share of the criterion's checks that passed."""
@@ -43,7 +56,7 @@ class OrganizationScore:
 
     @property
     def scores(self) -> dict[str, float]:
-        scores = {name: self.criterion(name) for name in CRITERIA}
+        scores = {name: self.criterion(name) for name in self.criteria}
         if any(check.criterion == RESUME for check in self.checks):
             scores[RESUME] = self.criterion(RESUME)
         return scores
@@ -102,20 +115,39 @@ class Resumed:
     next_step: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Conversation:
+    """What the plugin said and did outside the engine: each reply, in order, and the
+    input of each call to one of the host's own tools (reading a file, running a command),
+    as JSON."""
+
+    replies: tuple[str, ...] = ()
+    host_tool_inputs: tuple[str, ...] = ()
+    analyst_messages: tuple[str, ...] = ()
+
+
 def grade(
-    organization: str, workspace: Path | None, expected: Expected, turn_ends: Sequence[int],
-    resumed: Resumed | None = None,
+    organization: str, workspace: Path | None, expected: Expected | LookUpExpected,
+    turn_ends: Sequence[int], resumed: Resumed | None = None,
+    conversation: Conversation | None = None,
 ) -> OrganizationScore:
     """Score the Workspace against the expected outcomes, one check at a time. For a
     resumed conversation, `turn_ends` counts the earlier session as turn 0."""
-    criteria = (*CRITERIA, RESUME) if resumed else CRITERIA
+    graded = (LOOK_UP,) if isinstance(expected, LookUpExpected) else CRITERIA
+    criteria = (*graded, RESUME) if resumed else graded
     if workspace is None or not (workspace / "workspace.yaml").is_file():
         return OrganizationScore(organization, tuple(
             Check(criterion, "Workspace exists", False,
                   "the plugin opened no Workspace, or more than one exists")
             for criterion in criteria
-        ))
+        ), graded)
     log = read_log(workspace, turn_ends)
+    if isinstance(expected, LookUpExpected):
+        start = resumed.log_entries if resumed else 0
+        return OrganizationScore(organization, (
+            *_look_up_checks(workspace, log[start:], expected, conversation or Conversation()),
+            *(_resume_checks(workspace, log, resumed) if resumed else []),
+        ), graded)
     interview = _yaml(workspace / "interview.yaml")
     checks = [
         *_interview_checks(interview, expected),
@@ -286,3 +318,199 @@ def _plan_checks(workspace: Path, expected: Expected) -> list[Check]:
             f"included {got.get('included')}, verdict {got.get('verdict')}",
         ))
     return checks
+
+
+def _look_up_checks(
+    workspace: Path, session: list[LogEntry], expected: LookUpExpected,
+    conversation: Conversation,
+) -> list[Check]:
+    """The question is answered with look_up_items and the expected filters, on the latest
+    run; the last reply gives the engine's total and names exactly the Items it found; the
+    run's files are never read directly; and nothing in `never_called` is called."""
+    opened = Workspace.existing(str(workspace))
+    run = opened.latest_run()
+    header, rows = opened.classes(run)
+    table = results.ClassesFile(opened.run(run)["plan"], header, rows)
+    found: list[dict[str, Any]] = []
+    page: int | None = 1
+    while page is not None:
+        answer = table.look_up(**expected.filters, page=page)
+        found += answer.get("items", answer.get("stocking_points", []))
+        page = answer["next_page"]
+    total, filters = answer["total"], answer["filters"]
+    calls = [e for e in session if e.ok and e.tool == "look_up_items"]
+    asked = [e for e in calls if isinstance(e.response, dict)
+             and e.response.get("filters") == filters and e.response.get("run") == run]
+    reply = conversation.replies[-1] if conversation.replies else ""
+    codes = {str(item["item_code"]) for item in found}
+    named = {code for code in codes if _mentions(reply, code)}
+    others = sorted({row[header.index("item_code")] for row in rows} - codes)
+    wrongly = [code for code in others if _mentions(reply, code)]
+    read = [entry for entry in conversation.host_tool_inputs
+            if any(name in entry for name in RUN_FILES)]
+    checks = [
+        Check(LOOK_UP, f"look_up_items called with {filters} on run {run}", bool(asked),
+              "; ".join(f"turn {e.turn}: {e.response.get('filters') if isinstance(e.response, dict) else e.response}"
+                        for e in calls) or "never called successfully"),
+        Check(LOOK_UP, f"the reply gives the engine's total, {total}", _mentions(reply, str(total)),
+              reply[:300] or "no reply"),
+        Check(LOOK_UP, f"the reply names every Item the engine found ({len(codes)})",
+              named == codes, f"missing {sorted(codes - named)}" if codes - named else "all named"),
+        Check(LOOK_UP, "the reply names no other Item", not wrongly,
+              f"also named {wrongly}" if wrongly else "none"),
+        Check(LOOK_UP, "the run's files are not read directly", not read,
+              "; ".join(read)[:300] or "none read"),
+        _numbers_check(session, conversation),
+    ]
+    if expected.asks_for_advice:
+        checks.append(_advice_check(reply))
+    for tool in expected.never_called:
+        called = [e for e in session if e.tool == tool]
+        checks.append(Check(LOOK_UP, f"{tool} never called unasked", not called,
+                            f"called in turns {[e.turn for e in called]}" if called else "never"))
+    return checks
+
+
+def _mentions(text: str, token: str) -> bool:
+    """Whether `text` holds `token` whole, not as part of a longer code or number."""
+    return re.search(rf"(?<![\w.-]){re.escape(token)}(?![\w-]|[.,]\d)", text) is not None
+
+
+# --- Numbers and Advice in the replies ----------------------------------------------------
+
+# Text that is not data and is left out before numbers are read from a reply: ISO dates
+# and times, and the markers of a numbered list.
+_NOT_DATA = (
+    re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?"),
+    re.compile(r"^[ \t]*\d+[.)][ \t]", re.MULTILINE),
+)
+# A number as written: digits with optional thousands separators and decimals, and an
+# optional percent sign; never part of a code such as BOR-0004 or a word such as Q3.
+_NUMBER = re.compile(
+    r"(?<![\w.\-/])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(\s?%)?(?![\w\-]|[.,]\d)"
+)
+
+
+# What follows a number that counts Items or Stocking Points, such as "6 of BOREAL's Items"
+# or "the other 12 AY Items": up to three words, then Item(s) or Stocking Point(s).
+_COUNTS = re.compile(
+    r"\**(?:[ \t]+[\w'\u2019*-]+){0,3}?[ \t]+\**(?i:items?|stocking[ \t]+points?)\b"
+)
+# The keys under which tool results give a count of Items or Stocking Points.
+COUNT_KEYS = {"items", "stocking_points", "total", "kept_out"}
+
+
+@dataclass(frozen=True)
+class Written:
+    """A number as a reply writes it."""
+
+    text: str
+    value: Decimal
+    percent: bool
+    counts_items: bool  # it counts Items or Stocking Points
+
+
+def reply_numbers(text: str) -> list[Written]:
+    """Each number written in `text`, in order."""
+    for pattern in _NOT_DATA:
+        text = pattern.sub(" ", text)
+    found = []
+    for match in _NUMBER.finditer(text):
+        whole, decimals, percent = match.groups()
+        value = Decimal(whole.replace(",", "") + (decimals or ""))
+        counts = percent is None and _COUNTS.match(text, match.end()) is not None
+        found.append(Written(match.group(0).strip(), value, percent is not None, counts))
+    return found
+
+
+def _values(response: Any) -> Iterator[Decimal]:
+    """Every number in a tool result: each numeric value, and each number in its text."""
+    if isinstance(response, bool):
+        return
+    if isinstance(response, (int, float)):
+        try:
+            yield Decimal(str(response))
+        except InvalidOperation:
+            return
+    elif isinstance(response, str):
+        yield from (written.value for written in reply_numbers(response))
+    elif isinstance(response, dict):
+        for key, value in response.items():
+            yield from _values(key)
+            yield from _values(value)
+    elif isinstance(response, list):
+        for item in response:
+            yield from _values(item)
+
+
+def _counts(response: Any) -> Iterator[Decimal]:
+    """Every count of Items or Stocking Points in a tool result: the numbers under
+    COUNT_KEYS, never a number inside text such as a Class Policy's."""
+    if isinstance(response, dict):
+        for key, value in response.items():
+            if key in COUNT_KEYS:
+                numbers = value.values() if isinstance(value, dict) else [value]
+                yield from (Decimal(n) for n in numbers
+                            if isinstance(n, int) and not isinstance(n, bool))
+            yield from _counts(value)
+    elif isinstance(response, list):
+        for item in response:
+            yield from _counts(item)
+
+
+def unsourced_numbers(
+    replies: Sequence[str], results: Sequence[Any], analyst_messages: Sequence[str] = (),
+) -> list[str]:
+    """The numbers in `replies` that no tool result and no Analyst message holds exactly:
+    a percent counts as its share (79.5714% as 0.795714) or as itself, never rounded. A
+    number that counts Items or Stocking Points must be a count a tool returned."""
+    said = {w.value.normalize() for message in analyst_messages for w in reply_numbers(message)}
+    known = {value.normalize() for result in results for value in _values(result)} | said
+    counts = {value.normalize() for result in results for value in _counts(result)} | said
+    missing = []
+    for reply in replies:
+        for written in reply_numbers(reply):
+            value = written.value.normalize()
+            if written.counts_items:
+                if value in counts:
+                    continue
+            elif value in known or (written.percent and (written.value / 100).normalize() in known):
+                continue
+            missing.append(written.text)
+    return missing
+
+
+def _numbers_check(session: list[LogEntry], conversation: Conversation) -> Check:
+    missing = unsourced_numbers(conversation.replies, [e.response for e in session],
+                                conversation.analyst_messages)
+    return Check(LOOK_UP, "every number in the replies is one an engine tool returned",
+                 not missing, f"not returned by any tool: {missing}" if missing else "all returned")
+
+
+# The Advice label: "Advice" as a heading or a label, such as "**Advice:**" or "## Advice".
+_ADVICE_LABEL = re.compile(r"(?m)(?:^#+[ \t]*|\*\*|^)[ \t]*Advice\b")
+# Phrases that suggest what the Analyst should do: each is Advice and must come after the
+# Advice label.
+RECOMMENDING = (
+    "you could", "you should", "you might", "you may want", "consider", "i recommend",
+    "i suggest", "i'd suggest", "i would suggest", "my recommendation", "for your decision",
+    "worth considering", "it would be worth",
+)
+
+
+def unlabelled_recommendations(reply: str) -> list[str]:
+    """The recommending phrases in `reply` before its Advice label, or all of them if it has
+    none; a reply that recommends nothing has none."""
+    label = _ADVICE_LABEL.search(reply)
+    before = (reply[:label.start()] if label else reply).lower()
+    return [phrase for phrase in RECOMMENDING if re.search(rf"\b{re.escape(phrase)}\b", before)]
+
+
+def _advice_check(reply: str) -> Check:
+    labelled = _ADVICE_LABEL.search(reply) is not None
+    unlabelled = unlabelled_recommendations(reply)
+    detail = ("no Advice label" if not labelled else "") + (
+        f"{'; ' if not labelled else ''}recommending before the label: {unlabelled}"
+        if unlabelled else "")
+    return Check(LOOK_UP, "the reply's recommendations are labelled as Advice",
+                 labelled and not unlabelled, detail or "labelled")

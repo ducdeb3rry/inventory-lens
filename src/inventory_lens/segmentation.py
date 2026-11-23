@@ -330,7 +330,7 @@ def _joint_classes(name: str, classed: dict[str, dict[Key, ItemClass]]) -> dict[
     }
 
 
-def _cells(name: str) -> tuple[str, ...]:
+def cells_of(name: str) -> tuple[str, ...]:
     """Every joint class of Combined Segmentation `name`, in grid order."""
     return tuple("".join(cell) for cell in itertools.product(
         *(REGISTRY[method].classes for method in combined_methods(name))
@@ -352,7 +352,7 @@ def _grid(name: str, joint: dict[Key, str]) -> dict[str, Any]:
     """The grid of Combined Segmentation `name`: one level of nesting per method combined,
     in order, down to each cell's joint class, Items and item share."""
     items = [ItemClass("", "", (), class_) for class_ in joint.values()]
-    return {"items": len(joint), "grid": _nested(class_counts(items, _cells(name)))}
+    return {"items": len(joint), "grid": _nested(class_counts(items, cells_of(name)))}
 
 
 def _combined_summary(level: Level, name: str, joint: dict[Key, str]) -> dict[str, Any]:
@@ -371,7 +371,7 @@ def _combined_summary(level: Level, name: str, joint: dict[Key, str]) -> dict[st
     if level.by_client:
         summary["by_client"] = {
             client: {"items": items, "grid": _nested(cells)}
-            for client, (items, cells) in _by_client(joint, _cells(name)).items()
+            for client, (items, cells) in _by_client(joint, cells_of(name)).items()
         }
     return summary
 

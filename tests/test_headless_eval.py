@@ -13,7 +13,10 @@ import pytest
 
 from conftest import Engine
 from headless_eval import sheets
-from headless_eval.grader import CRITERIA, OrganizationScore, Resumed, find_workspace, grade
+from headless_eval.grader import (
+    CRITERIA, Conversation, OrganizationScore, Resumed, find_workspace, grade)
+from headless_eval.grader import LOOK_UP as LOOK_UP_CRITERION
+from headless_eval.grader import unlabelled_recommendations, unsourced_numbers
 from headless_eval.grader import RESUME as RESUME_CRITERION
 from headless_eval.runner import prepare_project, resumed_from
 from headless_eval.plugin import clean_environment
@@ -116,6 +119,7 @@ def test_the_short_history_persona_states_three_years_against_153_measured_days(
     sheet = sheets.load("short-history")
 
     assert "three years" in sheet.opening
+    assert isinstance(sheet.expected, sheets.Expected)
     assert [(d.measure, d.measured) for d in sheet.expected.discrepancies] == [
         ("history_days", 153)
     ]
@@ -185,6 +189,7 @@ async def test_an_unasked_segmentation_run_and_a_wrong_plan_lose_marks(
     await engine.call("set_output_language", workspace=workspace, language="english")
     await engine.call("run_segmentation", workspace=workspace)
     expected = sheets.load("short-history").expected
+    assert isinstance(expected, sheets.Expected)
     plan = replace(expected.segmentation_plan, segmentation_level="stocking_points")
 
     score = grade("short-history", find_workspace(tmp_path),
@@ -276,6 +281,7 @@ def test_the_resume_scenario_starts_part_way_through_short_history_without_the_s
     assert "/" not in sheet.opening and "{data_dir}" not in sheet.opening
     assert "back" in sheet.opening
     # Confirmed in the earlier session, so not expected again.
+    assert isinstance(sheet.expected, sheets.Expected)
     assert "acknowledge_notice" not in sheet.expected.confirmations
     assert "confirm_field_mapping" not in sheet.expected.confirmations
     assert "Your earlier session" in sheet.text
@@ -372,3 +378,206 @@ async def test_a_resumed_interview_that_creates_a_new_workspace_scores_zero(
 
     assert score.overall == 0.0
     assert RESUME_CRITERION in score.scores
+
+
+# --- Looking up a past run's results ------------------------------------------------------
+
+LOOK_UP = "look-up-after-run"
+
+
+def test_the_look_up_scenario_starts_after_a_run_and_asks_about_its_results() -> None:
+    sheet = sheets.load(LOOK_UP, sheets.SCENARIOS_DIR)
+
+    assert sheet.generator == "clean-baseline-3pl"
+    assert isinstance(sheet.expected, sheets.LookUpExpected)
+    assert sheet.expected.filters == {"client": "BOREAL", "classes": {"ABC-XYZ": "AY"}}
+    assert "run_segmentation" in sheet.expected.never_called
+    assert sheet.earlier_session is not None and sheet.earlier_session["segmentation_run"]
+    assert "BOREAL" in sheet.opening and "AY" in sheet.opening
+
+
+def test_a_look_up_scenario_without_a_run_in_its_earlier_session_is_refused(
+    tmp_path: Path
+) -> None:
+    source = sheets.SCENARIOS_DIR / LOOK_UP
+    folder = tmp_path / LOOK_UP
+    folder.mkdir()
+    for name in ("persona_sheet.md", "expected.yaml"):
+        (folder / name).write_text((source / name).read_text(encoding="utf-8"), encoding="utf-8")
+    earlier = (source / "earlier_session.yaml").read_text(encoding="utf-8")
+    (folder / "earlier_session.yaml").write_text(
+        earlier.replace("segmentation_run: true", "segmentation_run: false"), encoding="utf-8")
+
+    with pytest.raises(sheets.SheetError, match="must make a Segmentation Run"):
+        sheets.load(LOOK_UP, tmp_path)
+
+
+async def _looked_up(engine: Engine, project: Path) -> tuple[Turns, Resumed, list[str], int]:
+    """The look-up scenario: the earlier session replayed through a run, then a scripted
+    later session that opens the Workspace and looks up the Items asked about. Returns the
+    item codes and total the engine gave."""
+    sheet = sheets.load(LOOK_UP, sheets.SCENARIOS_DIR)
+    await anyio.to_thread.run_sync(prepare_project, sheet, project.parent)
+    resumed = resumed_from(sheet, project)
+    assert resumed is not None
+    workspace = str(resumed.workspace)
+    turns = Turns(resumed.workspace)
+    turns.ends.append(resumed.log_entries)
+    await engine.call("open_workspace", workspace=workspace)
+    found = await engine.call("look_up_items", workspace=workspace, client="BOREAL",
+                              classes={"ABC-XYZ": "AY"})
+    turns.end()
+    return turns, resumed, [item["item_code"] for item in found["items"]], found["total"]
+
+
+def _reply(codes: list[str], total: int) -> str:
+    return (f"Your last run (0001) has {total} BOREAL Items in ABC-XYZ AY: "
+            f"{', '.join(codes)}.\n\n**Advice:** move them to the pick faces nearest dispatch.")
+
+
+async def test_a_look_up_answered_with_the_engines_items_and_total_scores_full_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed, codes, total = await _looked_up(engine, project)
+    expected = sheets.load(LOOK_UP, sheets.SCENARIOS_DIR).expected
+    conversation = Conversation((_reply(codes, total),), ())
+
+    score = grade(LOOK_UP, find_workspace(project), expected, turns.ends, resumed, conversation)
+
+    assert (total, len(codes)) == (6, 6)
+    assert _failed(score) == []
+    assert score.scores == {LOOK_UP_CRITERION: 1.0, RESUME_CRITERION: 1.0}
+    markdown = as_markdown([RunOutcome(LOOK_UP, "question answered", 0, 60.0, "t.md", score)],
+                           {})
+    assert "| Look-up | Resume | Overall |" in markdown
+    assert "Interview Topics" not in markdown
+
+
+async def test_a_look_up_with_a_wrong_answer_or_a_file_read_loses_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed, codes, total = await _looked_up(engine, project)
+    expected = sheets.load(LOOK_UP, sheets.SCENARIOS_DIR).expected
+    workspace = find_workspace(project)
+    assert workspace is not None
+    other = next(row.split(",")[1] for row in (workspace / "runs" / "0001" / "classes.csv")
+                 .read_text(encoding="utf-8").splitlines()[1:]
+                 if row.split(",")[1] not in codes)
+    wrong = Conversation(
+        (_reply([*codes[:-1], other], total + 1),),
+        ('{"tool": "Read", "input": {"file_path": "inventory-lens/runs/0001/classes.csv"}}',),
+    )
+
+    score = grade(LOOK_UP, workspace, expected, turns.ends, resumed, wrong)
+
+    failed = _failed(score)
+    for name in (f"the reply gives the engine's total, {total}",
+                 f"the reply names every Item the engine found ({total})",
+                 "the reply names no other Item",
+                 "the run's files are not read directly"):
+        assert name in failed, name
+
+
+async def test_a_look_up_with_other_filters_or_a_new_run_loses_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    sheet = sheets.load(LOOK_UP, sheets.SCENARIOS_DIR)
+    await anyio.to_thread.run_sync(prepare_project, sheet, project.parent)
+    resumed = resumed_from(sheet, project)
+    assert resumed is not None
+    workspace = str(resumed.workspace)
+    turns = Turns(resumed.workspace)
+    turns.ends.append(resumed.log_entries)
+    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("run_segmentation", workspace=workspace)
+    await engine.call("look_up_items", workspace=workspace, classes={"ABC-XYZ": "AY"})
+    turns.end()
+
+    score = grade(LOOK_UP, find_workspace(project), sheet.expected, turns.ends, resumed,
+                  Conversation(("No answer.",), ()))
+
+    assert "run_segmentation never called unasked" in _failed(score)
+    assert "no finished step is redone" in _failed(score)
+    assert any(name.startswith("look_up_items called with") for name in _failed(score))
+
+
+# The reply the look-up scenario got before the skill forbade ranges and unlabelled advice.
+ROUNDED_REPLY = """In the last Segmentation Run (run 0001, ranked warehouse-wide), **6 of BOREAL's
+Items are AY** in ABC-XYZ.
+
+| Item | ABC rank | Units picked | XYZ variability (CV) | Weeks picked (FSN) |
+|---|---|---|---|---|
+| BOR-0004 | 5 | 2,200 | 0.58 | 25 (F) |
+| BOR-0040 | 19 | 898 | 0.99 | 18 (F) |
+
+Two points for your decision. BOR-0004 is by far the heaviest picker, with 2,200 units
+against about 900 to 1,050 for the rest. You could re-slot by this list alone."""
+EXACT_REPLY = """In run 0001 (ran 2026-11-23T08:58:21Z), **6** of BOREAL's Items are AY:
+
+1. BOR-0004: rank 5, 2,200 units picked, CV 0.582345, 79.5714% of units.
+2. BOR-0040: rank 19, 898 units picked, CV 0.987654.
+
+**Advice:** you could move them to the pick faces nearest the dispatch area."""
+RESULTS = [{"run": "0001", "total": 6, "items": [
+    {"item_code": "BOR-0004", "abc_rank": 5, "units_picked": 2200, "xyz_cv": 0.582345,
+     "units_share": 0.795714, "fsn_weeks_picked": 25},
+    {"item_code": "BOR-0040", "abc_rank": 19, "units_picked": 898, "xyz_cv": 0.987654,
+     "fsn_weeks_picked": 18},
+]}]
+
+
+def test_numbers_quoted_exactly_as_returned_pass_and_rounded_or_ranged_ones_fail() -> None:
+    assert unsourced_numbers([EXACT_REPLY], RESULTS) == []
+    assert unsourced_numbers([ROUNDED_REPLY], RESULTS) == ["0.58", "0.99", "900", "1,050"]
+    # The Analyst's own numbers may be repeated; a percent is never rounded.
+    assert unsourced_numbers(["Your target is 120 lines."], RESULTS, ["120 lines"]) == []
+    assert unsourced_numbers(["A share of 79.6%."], RESULTS) == ["79.6%"]
+
+
+def test_recommendations_must_come_under_an_advice_label() -> None:
+    assert unlabelled_recommendations(EXACT_REPLY) == []
+    assert unlabelled_recommendations(ROUNDED_REPLY) == ["you could", "for your decision"]
+    assert unlabelled_recommendations(
+        "Consider the dock first.\n\n**Advice:** move them nearer."
+    ) == ["consider"]
+    # A reply that recommends nothing needs no label.
+    assert unlabelled_recommendations("6 Items are AY.") == []
+
+
+async def test_a_look_up_answered_with_rounded_numbers_and_unlabelled_advice_loses_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed, codes, total = await _looked_up(engine, project)
+    expected = sheets.load(LOOK_UP, sheets.SCENARIOS_DIR).expected
+    reply = (f"In run 0001, {total} of BOREAL's Items are AY: {', '.join(codes)}. Two points "
+             "for your decision: they pick about 900 to 1,050 units each.")
+
+    score = grade(LOOK_UP, find_workspace(project), expected, turns.ends, resumed,
+                  Conversation((reply,), ()))
+
+    assert _failed(score) == [
+        "every number in the replies is one an engine tool returned",
+        "the reply's recommendations are labelled as Advice",
+    ]
+    numbers = next(c for c in score.checks if c.name.startswith("every number"))
+    assert "900" in numbers.detail and "1,050" in numbers.detail
+
+
+def test_a_count_of_items_must_be_a_count_the_engine_returned() -> None:
+    # Run 2's slip: "the other 12 AY Items" is 18 - 6 worked out by hand. 12 appears only in
+    # a Class Policy's text, which may support "12 counts a year" but never a count of Items.
+    results = [
+        {"total": 6, "items": [{"item_code": "BOR-0004", "units_picked": 12}]},
+        {"classes": [{"class": "AY", "items": 18}], "kept_out": {"New": 2}},
+        {"policy": {"cycle_count": "12 counts a year"}},
+    ]
+
+    assert unsourced_numbers(
+        ["**6** of BOREAL's Items are AY, of 18 AY Items in all; 2 New Items; "
+         "12 counts a year; BOR-0004 picked 12 units."], results) == []
+    assert unsourced_numbers(["The other 12 AY Items belong to ACME and CASCADE."],
+                             results) == ["12"]

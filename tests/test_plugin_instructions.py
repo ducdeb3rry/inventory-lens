@@ -150,3 +150,51 @@ def test_the_instructions_look_for_existing_workspaces_before_creating_one() -> 
     assert "ask the Analyst which one to open" in skill
     assert "Never create a Workspace, and never redo a finished step" in skill
     assert "Never call `open_workspace` with `create` unless the Analyst has asked" in skill
+
+
+def test_the_instructions_answer_questions_about_past_results_from_the_engine_alone() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+    past = skill[skill.index("16. **Past results"):skill.index("17. **Resume.**")]
+
+    for tool in ("read_segmentation_run", "look_up_items", "list_segmentation_runs"):
+        assert f"`{tool}`" in past, tool
+    assert "Never read a Segmentation Run's files yourself" in skill
+    assert "Every number and every list of Items or Stocking Points" in skill
+    assert "Never call `run_segmentation` to answer a question about results." in past
+    assert "never present one page as the whole list" in past
+    assert "Never count, add up or work out a share" in past
+    assert "never work out the differences yourself" in past
+
+
+def test_advice_is_labelled_and_saved_only_when_the_analyst_asks() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    assert "label them as Advice, apart from the Class Policies" in skill
+    assert "Save Advice with `record_advice` only when the Analyst asks you to save it" in skill
+    assert "You may add Advice for this organization on a Class Policy with `record_advice`" \
+        not in skill
+
+
+def test_the_skill_is_used_for_questions_about_past_results() -> None:
+    description = _description()
+
+    for trigger in ("results of a past run", "what to do with them", "which Items are in a class",
+                    "what class an Item is in"):
+        assert trigger in description, trigger
+
+
+def test_numbers_are_given_exactly_and_suggestions_are_labelled_as_advice() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    assert "Give every number exactly as a tool returned it." in skill
+    assert 'turn values into a range or an "about"' in skill
+    assert "If the Analyst wants a figure no tool returned, say so" in skill
+    assert "Anything that suggests what the Analyst should do" in skill
+    assert "put it under an Advice label" in skill
+
+
+def test_lookups_pass_every_filter_the_question_names() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    assert "Pass every filter the question names, such as the Client" in skill
+    assert "never derive a count by subtracting or adding others" in skill

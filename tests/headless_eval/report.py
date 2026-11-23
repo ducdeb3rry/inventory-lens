@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from headless_eval.grader import CRITERIA, RESUME, OrganizationScore
+from headless_eval.grader import ALL_CRITERIA, LOOK_UP, RESUME, OrganizationScore
 from headless_eval.plugin import Usage
 
 
@@ -15,7 +15,8 @@ class RunOutcome:
     """How one organization's conversation ended, beside its score."""
 
     organization: str
-    ended: str  # "plan confirmed", "Analyst ended", "turn cap", "time cap" or "error: ..."
+    ended: str  # "plan confirmed", "question answered", "Analyst ended", "turn cap",
+    # "time cap" or "error: ..."
     analyst_turns: int
     seconds: float
     transcript: str
@@ -118,9 +119,9 @@ def _usage_cells(usage: Usage) -> list[str]:
 
 
 def _criteria(outcomes: Sequence[RunOutcome]) -> tuple[str, ...]:
-    """Every criterion, with resuming only when a scenario that resumes was graded."""
-    resumed = any(RESUME in o.score.scores for o in outcomes)
-    return (*CRITERIA, RESUME) if resumed else CRITERIA
+    """Every criterion graded for some outcome, in report order."""
+    graded = {name for o in outcomes for name in o.score.scores}
+    return tuple(name for name in ALL_CRITERIA if name in graded)
 
 
 def _stats(values: tuple[float, ...]) -> dict[str, float]:
@@ -143,6 +144,7 @@ def _title(criterion: str) -> str:
         "discrepancies": "Discrepancies",
         "confirmations": "Confirmations",
         "segmentation_plan": "Segmentation Plan",
+        LOOK_UP: "Look-up",
         RESUME: "Resume",
     }[criterion]
 
