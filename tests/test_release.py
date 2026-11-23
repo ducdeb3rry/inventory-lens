@@ -101,6 +101,8 @@ def test_every_action_in_the_workflows_is_pinned_to_a_version() -> None:
         for line in workflow.read_text().splitlines():
             if line.strip().startswith(("- uses:", "uses:")):
                 reference = line.split("uses:", 1)[1].strip()
+                if reference.startswith("./"):  # a workflow in this repository, same commit
+                    continue
                 assert "@v" in reference, f"{workflow.name}: {reference}"
                 assert not reference.split("@", 1)[1].startswith(("main", "master")), reference
 
