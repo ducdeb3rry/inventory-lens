@@ -11,6 +11,9 @@ Keys, shared by every workbook that uses the Output Language and its Glossary Sh
 - `class.<Method>.<class>` and `.meaning`: a class value's term and its meaning.
 - `basis.*`, `combined.*` and `value.*`: the ABC Basis, Combined Segmentations (a cell is
   explained from its parts) and cell values that are words.
+- `column.change`, `value.change.*` and `changes.*`: class_changes.xlsx, the Item list of a
+  Run Comparison: its Change column, the words for what changed, and the headers (and
+  meanings) of each method's class in the earlier and the later run.
 """
 
 from __future__ import annotations

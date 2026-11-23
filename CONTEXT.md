@@ -206,6 +206,14 @@ _Avoid_: Excluded method, disabled method, dropped method
 Applying a Segmentation Plan to the data to give each item its class. It happens only when the Analyst explicitly asks for it. Every Segmentation Run is kept, together with the plan it used and a fingerprint of the Data Sources.
 _Avoid_: Analysis, execution, job
 
+**Run Comparison**:
+Comparing two Segmentation Runs, by default the latest against the one before it, or any two the Analyst names. For each method and Combined Segmentation it gives a from-to grid of Class Changes and counts the Items that are new in or gone from the later run, and it names every plan choice that differs between the two plans, so that a change the plan caused is never presented as a change in the data. It does not compare runs whose Segmentation Levels make their rows unmatchable (Items against Stocking Points). The Item list is written to `class_changes.csv` and `class_changes.xlsx` in the later run's folder, never into the chat.
+_Avoid_: Diff, delta report, run history, trend
+
+**Class Change**:
+An Item's class (or a Stocking Point's), in a method or Combined Segmentation, in the earlier run of a Run Comparison and in the later one, when the two differ. An Item that is in only one of the two runs is new or gone, not a Class Change.
+_Avoid_: Migration, movement, transition, reclassification
+
 **Output Language**:
 The language of `classes.xlsx`, English or Vietnamese: its column headers, sheet names, percentages and Glossary Sheet. It is asked once per Workspace, when the Analyst first asks for a Segmentation Run, stored in the Workspace, and the Analyst can change it later; a kept run's `classes.xlsx` is then written again from the run's saved results. It is separate from the language the Analyst chats in. `classes.csv`, the YAML files and the Markdown files stay in English.
 _Avoid_: Locale, display language, report language

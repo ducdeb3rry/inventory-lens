@@ -12,7 +12,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from inventory_lens import (
-    criticality, data_sources, defaults, discrepancies, field_mapping, interview, landscape,
+    comparison, comparison_workbook, criticality, data_sources, defaults, discrepancies, field_mapping, interview, landscape,
     plans, policies, profiler, results, segmentation,
 )
 from inventory_lens import report
@@ -888,7 +888,90 @@ def create_server() -> MCPServer:
             **found,
         }
 
+    @tool
+    def compare_segmentation_runs(
+        workspace: str, earlier: str | None = None, later: str | None = None
+    ) -> dict[str, Any]:
+        """Compare two kept Segmentation Runs, a Run Comparison: by default the latest
+        run (`later`) against the one before it (`earlier`), or any two, given by number
+        (such as "0001" or "1"), the earlier first. Offer it when the Analyst asks what
+        changed between runs, and never work the differences out yourself. Nothing is
+        classed again: both runs are read from their folders. Refused with fewer than two
+        runs, for a run not kept, for the same run twice, or when `earlier` is not the
+        older run.
+
+        Returns `plan_changes`: each plan choice that differs between the two runs' plans
+        (`area` choice, data_treatment, lifecycle_class, method or defaults; the `method`;
+        the `setting`; and its `earlier` and `later` value), `data_changes`: the Data
+        Sources that differ between the runs, and `reading`: identical, plan_only,
+        data_only or plan_and_data. A change the plan caused is not a change in the data:
+        name every plan change before saying what moved, and never say the data changed
+        unless `data_changes` names a Data Source. When both changed, say that the engine
+        cannot tell how much of a Class Change each caused.
+
+        When the runs' Segmentation Levels make their rows unmatchable (Items against
+        Stocking Points), `comparable` is false and `reason` says why: tell the Analyst,
+        and do not compare. Otherwise, for each method and Combined Segmentation both
+        runs applied (and the Lifecycle Class), `segmentations` gives the classes, how many
+        Items were `items_compared`, how many `changed` and `unchanged`, and the from-to
+        `grid`: each non-empty cell with its `from` class, `to` class and `items` count
+        (`no_class` is no class, such as an Item kept out of a method by its Lifecycle
+        Class). `items_in_both`, `items_new_in_later` and `items_gone_from_earlier` count
+        the Items in only one run (Stocking Points at that level); `only_in_earlier` and
+        `only_in_later` name methods only one run applied. The Item list is not in the
+        result: it is in `files`, class_changes.csv and class_changes.xlsx (in the Output
+        Language, with a Glossary Sheet) in the later run's folder, with the number of
+        `rows`; a later comparison replaces them. Tell the Analyst where they are; do not
+        list Items in chat. Report the numbers as returned."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        language = opened.require_output_language()
+        earlier_id, later_id = _runs_to_compare(opened, earlier, later)
+        compared = comparison.compare(
+            comparison.load(opened, earlier_id), comparison.load(opened, later_id)
+        )
+        if not compared.result["comparable"]:
+            return compared.result
+        csv_path, xlsx_path = opened.write_class_changes(
+            later_id, compared.header, compared.rows,
+            comparison_workbook.sheets(language, compared),
+        )
+        return {**compared.result, "output_language": language, "files": {
+            "csv": str(csv_path), "xlsx": str(xlsx_path), "rows": len(compared.rows),
+        }}
+
     return server
+
+
+def _runs_to_compare(
+    workspace: Workspace, earlier: str | None, later: str | None
+) -> tuple[str, str]:
+    """The numbers of the two runs to compare: those given, else the latest and the one
+    before it."""
+    if (earlier is None) != (later is None):
+        raise EngineError(
+            "Give both `earlier` and `later` run numbers to compare two runs, or neither to "
+            "compare the latest run with the one before it."
+        )
+    if earlier is None or later is None:
+        kept = [str(run["run"]) for run in workspace.runs()]
+        if len(kept) < 2:
+            raise EngineError(
+                f"A Run Comparison needs at least two Segmentation Runs, and this Workspace "
+                f"keeps {len(kept)}. A run is made with run_segmentation, only when the "
+                "Analyst asks for one."
+            )
+        return kept[-2], kept[-1]
+    first, second = results.run_id(earlier), results.run_id(later)
+    workspace.run(first), workspace.run(second)  # refused, naming the runs kept, if not kept
+    if first == second:
+        raise EngineError(f"Run {first} cannot be compared with itself: name two different runs.")
+    if int(first) > int(second):
+        raise EngineError(
+            f"Run {first} is not earlier than run {second}: give the earlier run first, as "
+            f'earlier="{second}" and later="{first}".'
+        )
+    return first, second
 
 
 def _checked_feasibility(

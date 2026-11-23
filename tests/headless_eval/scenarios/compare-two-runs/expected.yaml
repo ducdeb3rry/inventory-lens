@@ -1,0 +1,13 @@
+# Expected outcome of asking what changed between the last two runs, on clean-baseline-3pl's
+# data: the second run used smaller ABC Cut-offs and the data is the same. Graded by
+# headless_eval/grader.py against the engine's own Run Comparison of the two runs.
+compare:
+  # For each plan setting the engine says differs, the words the reply names it with.
+  plan_terms:
+    abc.cut_offs: 'cut-?offs?'
+  segmentation: ABC
+  # The Analyst asks what to do: the reply's recommendations are labelled as Advice.
+  asks_for_advice: true
+never_called:
+- run_segmentation
+- record_advice

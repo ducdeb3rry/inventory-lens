@@ -164,6 +164,22 @@ def test_the_instructions_answer_questions_about_past_results_from_the_engine_al
     assert "never present one page as the whole list" in past
     assert "Never count, add up or work out a share" in past
     assert "never work out the differences yourself" in past
+    assert "The engine does not compare Segmentation Runs" not in skill
+
+
+def test_the_instructions_offer_a_run_comparison_and_separate_plan_from_data_changes() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+    past = skill[skill.index("16. **Past results"):skill.index("17. **Resume.**")]
+    comparison = past[past.index("**Run Comparison.**"):past.index("**Talking about actions.**")]
+
+    assert "`compare_segmentation_runs`" in comparison
+    assert "you may offer it once" in comparison
+    assert "`plan_changes`" in comparison and "`data_changes`" in comparison
+    assert "never a change in the Client's demand" in comparison
+    assert "`comparable` is false" in comparison
+    assert "Put no Items in chat" in comparison
+    assert "`class_changes.csv`" in comparison and "Glossary Sheet" in comparison
+    assert "Run Comparison" in skill and "Class Change" in skill
 
 
 def test_advice_is_labelled_and_saved_only_when_the_analyst_asks() -> None:

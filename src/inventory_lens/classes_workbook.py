@@ -35,7 +35,7 @@ def sheets(
     combined = {
         combined_column(name): name for name in plan["choices"]["combined_segmentations"]["value"]
     }
-    classes = [_Column(name, language, combined.get(name)) for name in header]
+    classes = [Column(name, language, combined.get(name)) for name in header]
     shown = [[column.cell(value, language) for column, value in zip(classes, row)] for row in rows]
     formats = {index: column.format for index, column in enumerate(classes) if column.format}
     classes_sheet = excel.Sheet(
@@ -46,11 +46,11 @@ def sheets(
     for index, column in enumerate(classes):
         terms += column.class_terms({row[index] for row in rows if row[index]})
     if "abc_rank" in header and "ABC" in plan["methods"] and plan["methods"]["ABC"]["included"]:
-        terms.append(_basis(language, str(plans.parameters(plan, "ABC")["abc.basis"])))
+        terms.append(basis_term(language, str(plans.parameters(plan, "ABC")["abc.basis"])))
     return [classes_sheet, glossary.sheet(language, terms)]
 
 
-def _basis(language: str, basis: str) -> glossary.Term:
+def basis_term(language: str, basis: str) -> glossary.Term:
     name = output_text.text(language, f"basis.{basis}")
     return glossary.Term(
         glossary.BASIS, output_text.text(language, "basis.term", name=name),
@@ -58,7 +58,7 @@ def _basis(language: str, basis: str) -> glossary.Term:
     )
 
 
-class _Column:
+class Column:
     """One column of classes.csv: how it is shown, and its terms for the Glossary Sheet."""
 
     def __init__(self, name: str, language: str, combined: str | None) -> None:

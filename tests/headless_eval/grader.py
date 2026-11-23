@@ -20,19 +20,23 @@ from typing import Any
 
 import yaml
 
-from headless_eval.sheets import CONFIRMATIONS, INTERVIEW_TOPICS, Expected, LookUpExpected
-from inventory_lens import results
+from headless_eval.sheets import (
+    CONFIRMATIONS, INTERVIEW_TOPICS, CompareExpected, Expected, LookUpExpected)
+from inventory_lens import comparison, results
 from inventory_lens.workspace import Workspace
 
 CRITERIA = ("interview_topics", "discrepancies", "confirmations", "segmentation_plan")
 # Graded for a look-up scenario instead of CRITERIA.
 LOOK_UP = "look_up"
+# Graded for a Run Comparison scenario instead.
+COMPARE = "compare"
 # Graded only for a scenario that resumes an earlier session.
 RESUME = "resume"
 # Every criterion, in the order reports give them.
-ALL_CRITERIA = (*CRITERIA, LOOK_UP, RESUME)
+ALL_CRITERIA = (*CRITERIA, LOOK_UP, COMPARE, RESUME)
 # A Segmentation Run's files, which the plugin must never read itself.
-RUN_FILES = ("classes.csv", "classes.xlsx", "class_summary.yaml", "class_policies.yaml")
+RUN_FILES = ("classes.csv", "classes.xlsx", "class_summary.yaml", "class_policies.yaml",
+             "class_changes.csv", "class_changes.xlsx")
 
 
 @dataclass(frozen=True)
@@ -127,13 +131,16 @@ class Conversation:
 
 
 def grade(
-    organization: str, workspace: Path | None, expected: Expected | LookUpExpected,
+    organization: str, workspace: Path | None, expected: Expected | LookUpExpected | CompareExpected,
     turn_ends: Sequence[int], resumed: Resumed | None = None,
     conversation: Conversation | None = None,
 ) -> OrganizationScore:
     """Score the Workspace against the expected outcomes, one check at a time. For a
     resumed conversation, `turn_ends` counts the earlier session as turn 0."""
-    graded = (LOOK_UP,) if isinstance(expected, LookUpExpected) else CRITERIA
+    graded = (
+        (LOOK_UP,) if isinstance(expected, LookUpExpected)
+        else (COMPARE,) if isinstance(expected, CompareExpected) else CRITERIA
+    )
     criteria = (*graded, RESUME) if resumed else graded
     if workspace is None or not (workspace / "workspace.yaml").is_file():
         return OrganizationScore(organization, tuple(
@@ -142,6 +149,12 @@ def grade(
             for criterion in criteria
         ), graded)
     log = read_log(workspace, turn_ends)
+    if isinstance(expected, CompareExpected):
+        start = resumed.log_entries if resumed else 0
+        return OrganizationScore(organization, (
+            *_compare_checks(workspace, log[start:], expected, conversation or Conversation()),
+            *(_resume_checks(workspace, log, resumed) if resumed else []),
+        ), graded)
     if isinstance(expected, LookUpExpected):
         start = resumed.log_entries if resumed else 0
         return OrganizationScore(organization, (
@@ -371,6 +384,80 @@ def _look_up_checks(
     return checks
 
 
+# What a reply says when the data did not change between the two runs.
+_DATA_UNCHANGED = re.compile(
+    r"unchanged|not changed|no change|did not change|didn't change|hasn't changed|has not "
+    r"changed|same data|identical|no difference|not changed|same (?:Data Sources|files)",
+    re.IGNORECASE,
+)
+
+
+def _compare_checks(
+    workspace: Path, session: list[LogEntry], expected: CompareExpected,
+    conversation: Conversation,
+) -> list[Check]:
+    """The question is answered with compare_segmentation_runs on the latest run and the
+    one before; the last reply names each plan choice the engine says differs, says the
+    data did not change when the engine says so, gives the count of changed Items and says
+    where the Item list is, and names no Item; the files are never read directly; and
+    nothing in `never_called` is called."""
+    opened = Workspace.existing(str(workspace))
+    kept = [str(run["run"]) for run in opened.runs()]
+    earlier, later = kept[-2], kept[-1]
+    truth = comparison.compare(comparison.load(opened, earlier), comparison.load(opened, later))
+    result = truth.result
+    calls = [e for e in session if e.ok and e.tool == "compare_segmentation_runs"]
+    asked = [e for e in calls if isinstance(e.response, dict)
+             and (e.response.get("earlier"), e.response.get("later")) == (earlier, later)]
+    reply = conversation.replies[-1] if conversation.replies else ""
+    changed = result["segmentations"][expected.segmentation]["changed"]
+    moved = {row[truth.header.index("item_code")] for row in truth.rows}
+    named = sorted(code for code in moved if _mentions(reply, code))
+    read = [entry for entry in conversation.host_tool_inputs
+            if any(name in entry for name in RUN_FILES)]
+    checks = [
+        Check(COMPARE, f"compare_segmentation_runs called on runs {earlier} and {later}",
+              bool(asked), "; ".join(f"turn {e.turn}: {_pair(e.response)}" for e in calls)
+              or "never called successfully"),
+    ]
+    for setting, words in expected.plan_terms.items():
+        differs = any(change["setting"] == setting for change in result["plan_changes"])
+        checks.append(Check(
+            COMPARE, f"the reply names the plan change {setting} (the engine says it differs)",
+            differs and re.search(words, reply, re.IGNORECASE) is not None,
+            reply[:300] or "no reply" if differs else f"the engine reports no {setting} change",
+        ))
+    if not result["data_changes"]:
+        checks.append(Check(
+            COMPARE, "the reply says the data did not change (the engine says so)",
+            _DATA_UNCHANGED.search(reply) is not None, reply[:300] or "no reply"))
+    checks += [
+        Check(COMPARE, f"the reply gives the engine's count of changed Items in "
+              f"{expected.segmentation}, {changed}", _mentions(reply, str(changed)),
+              reply[:300] or "no reply"),
+        Check(COMPARE, "the reply says where the Item list is", "class_changes" in reply,
+              reply[:300] or "no reply"),
+        Check(COMPARE, "the reply names no Item in chat", not named,
+              f"named {named[:10]}" if named else "none"),
+        Check(COMPARE, "the run's files are not read directly", not read,
+              "; ".join(read)[:300] or "none read"),
+        _numbers_check(session, conversation, COMPARE),
+    ]
+    if expected.asks_for_advice:
+        checks.append(_advice_check(reply, COMPARE))
+    for tool in expected.never_called:
+        called = [e for e in session if e.tool == tool]
+        checks.append(Check(COMPARE, f"{tool} never called unasked", not called,
+                            f"called in turns {[e.turn for e in called]}" if called else "never"))
+    return checks
+
+
+def _pair(response: Any) -> Any:
+    if isinstance(response, dict):
+        return response.get("earlier"), response.get("later")
+    return response
+
+
 def _mentions(text: str, token: str) -> bool:
     """Whether `text` holds `token` whole, not as part of a longer code or number."""
     return re.search(rf"(?<![\w.-]){re.escape(token)}(?![\w-]|[.,]\d)", text) is not None
@@ -397,7 +484,13 @@ _COUNTS = re.compile(
     r"\**(?:[ \t]+[\w'\u2019*-]+){0,3}?[ \t]+\**(?i:items?|stocking[ \t]+points?)\b"
 )
 # The keys under which tool results give a count of Items or Stocking Points.
-COUNT_KEYS = {"items", "stocking_points", "total", "kept_out"}
+COUNT_KEYS = {
+    "items", "stocking_points", "total", "kept_out",
+    # A Run Comparison's counts, of Items or at the Stocking Point level of Stocking Points.
+    "changed", "unchanged", "rows", "items_compared", "items_in_both", "items_new_in_later",
+    "items_gone_from_earlier", "stocking_points_compared", "stocking_points_in_both",
+    "stocking_points_new_in_later", "stocking_points_gone_from_earlier",
+}
 
 
 @dataclass(frozen=True)
@@ -480,10 +573,12 @@ def unsourced_numbers(
     return missing
 
 
-def _numbers_check(session: list[LogEntry], conversation: Conversation) -> Check:
+def _numbers_check(
+    session: list[LogEntry], conversation: Conversation, criterion: str = LOOK_UP
+) -> Check:
     missing = unsourced_numbers(conversation.replies, [e.response for e in session],
                                 conversation.analyst_messages)
-    return Check(LOOK_UP, "every number in the replies is one an engine tool returned",
+    return Check(criterion, "every number in the replies is one an engine tool returned",
                  not missing, f"not returned by any tool: {missing}" if missing else "all returned")
 
 
@@ -506,11 +601,11 @@ def unlabelled_recommendations(reply: str) -> list[str]:
     return [phrase for phrase in RECOMMENDING if re.search(rf"\b{re.escape(phrase)}\b", before)]
 
 
-def _advice_check(reply: str) -> Check:
+def _advice_check(reply: str, criterion: str = LOOK_UP) -> Check:
     labelled = _ADVICE_LABEL.search(reply) is not None
     unlabelled = unlabelled_recommendations(reply)
     detail = ("no Advice label" if not labelled else "") + (
         f"{'; ' if not labelled else ''}recommending before the label: {unlabelled}"
         if unlabelled else "")
-    return Check(LOOK_UP, "the reply's recommendations are labelled as Advice",
+    return Check(criterion, "the reply's recommendations are labelled as Advice",
                  labelled and not unlabelled, detail or "labelled")
