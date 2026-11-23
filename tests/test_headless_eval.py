@@ -564,3 +564,19 @@ async def test_a_look_up_answered_with_rounded_numbers_and_unlabelled_advice_los
     ]
     numbers = next(c for c in score.checks if c.name.startswith("every number"))
     assert "900" in numbers.detail and "1,050" in numbers.detail
+
+
+def test_a_count_of_items_must_be_a_count_the_engine_returned() -> None:
+    # Run 2's slip: "the other 12 AY Items" is 18 - 6 worked out by hand. 12 appears only in
+    # a Class Policy's text, which may support "12 counts a year" but never a count of Items.
+    results = [
+        {"total": 6, "items": [{"item_code": "BOR-0004", "units_picked": 12}]},
+        {"classes": [{"class": "AY", "items": 18}], "kept_out": {"New": 2}},
+        {"policy": {"cycle_count": "12 counts a year"}},
+    ]
+
+    assert unsourced_numbers(
+        ["**6** of BOREAL's Items are AY, of 18 AY Items in all; 2 New Items; "
+         "12 counts a year; BOR-0004 picked 12 units."], results) == []
+    assert unsourced_numbers(["The other 12 AY Items belong to ACME and CASCADE."],
+                             results) == ["12"]

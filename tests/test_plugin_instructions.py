@@ -191,3 +191,10 @@ def test_numbers_are_given_exactly_and_suggestions_are_labelled_as_advice() -> N
     assert "If the Analyst wants a figure no tool returned, say so" in skill
     assert "Anything that suggests what the Analyst should do" in skill
     assert "put it under an Advice label" in skill
+
+
+def test_lookups_pass_every_filter_the_question_names() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+
+    assert "Pass every filter the question names, such as the Client" in skill
+    assert "never derive a count by subtracting or adding others" in skill

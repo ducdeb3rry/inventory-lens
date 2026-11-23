@@ -391,15 +391,35 @@ _NUMBER = re.compile(
 )
 
 
-def reply_numbers(text: str) -> list[tuple[str, Decimal, bool]]:
-    """Each number written in `text`: as written, its value, and whether it is a percent."""
+# What follows a number that counts Items or Stocking Points, such as "6 of BOREAL's Items"
+# or "the other 12 AY Items": up to three words, then Item(s) or Stocking Point(s).
+_COUNTS = re.compile(
+    r"\**(?:[ \t]+[\w'\u2019*-]+){0,3}?[ \t]+\**(?i:items?|stocking[ \t]+points?)\b"
+)
+# The keys under which tool results give a count of Items or Stocking Points.
+COUNT_KEYS = {"items", "stocking_points", "total", "kept_out"}
+
+
+@dataclass(frozen=True)
+class Written:
+    """A number as a reply writes it."""
+
+    text: str
+    value: Decimal
+    percent: bool
+    counts_items: bool  # it counts Items or Stocking Points
+
+
+def reply_numbers(text: str) -> list[Written]:
+    """Each number written in `text`, in order."""
     for pattern in _NOT_DATA:
         text = pattern.sub(" ", text)
     found = []
     for match in _NUMBER.finditer(text):
         whole, decimals, percent = match.groups()
         value = Decimal(whole.replace(",", "") + (decimals or ""))
-        found.append((match.group(0).strip(), value, percent is not None))
+        counts = percent is None and _COUNTS.match(text, match.end()) is not None
+        found.append(Written(match.group(0).strip(), value, percent is not None, counts))
     return found
 
 
@@ -413,7 +433,7 @@ def _values(response: Any) -> Iterator[Decimal]:
         except InvalidOperation:
             return
     elif isinstance(response, str):
-        yield from (value for _, value, _ in reply_numbers(response))
+        yield from (written.value for written in reply_numbers(response))
     elif isinstance(response, dict):
         for key, value in response.items():
             yield from _values(key)
@@ -423,20 +443,40 @@ def _values(response: Any) -> Iterator[Decimal]:
             yield from _values(item)
 
 
+def _counts(response: Any) -> Iterator[Decimal]:
+    """Every count of Items or Stocking Points in a tool result: the numbers under
+    COUNT_KEYS, never a number inside text such as a Class Policy's."""
+    if isinstance(response, dict):
+        for key, value in response.items():
+            if key in COUNT_KEYS:
+                numbers = value.values() if isinstance(value, dict) else [value]
+                yield from (Decimal(n) for n in numbers
+                            if isinstance(n, int) and not isinstance(n, bool))
+            yield from _counts(value)
+    elif isinstance(response, list):
+        for item in response:
+            yield from _counts(item)
+
+
 def unsourced_numbers(
     replies: Sequence[str], results: Sequence[Any], analyst_messages: Sequence[str] = (),
 ) -> list[str]:
     """The numbers in `replies` that no tool result and no Analyst message holds exactly:
-    a percent counts as its share (79.5714% as 0.795714) or as itself, never rounded."""
-    known = {value.normalize() for result in results for value in _values(result)}
-    known |= {value.normalize() for message in analyst_messages
-              for _, value, _ in reply_numbers(message)}
+    a percent counts as its share (79.5714% as 0.795714) or as itself, never rounded. A
+    number that counts Items or Stocking Points must be a count a tool returned."""
+    said = {w.value.normalize() for message in analyst_messages for w in reply_numbers(message)}
+    known = {value.normalize() for result in results for value in _values(result)} | said
+    counts = {value.normalize() for result in results for value in _counts(result)} | said
     missing = []
     for reply in replies:
-        for written, value, percent in reply_numbers(reply):
-            if value.normalize() in known or (percent and (value / 100).normalize() in known):
+        for written in reply_numbers(reply):
+            value = written.value.normalize()
+            if written.counts_items:
+                if value in counts:
+                    continue
+            elif value in known or (written.percent and (written.value / 100).normalize() in known):
                 continue
-            missing.append(written)
+            missing.append(written.text)
     return missing
 
 
