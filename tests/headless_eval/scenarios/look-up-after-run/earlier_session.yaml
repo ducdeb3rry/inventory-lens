@@ -33,6 +33,8 @@ topic_statuses:
   status: not_applicable
   reason: No Client's contract makes some Items more critical than others.
 segmentation_run: true
+# The language the Analyst chose for classes.xlsx before the run.
+output_language: english
 # Tools whose steps are finished: calling one again in the resumed session redoes a step.
 finished_steps:
 - acknowledge_notice
@@ -45,6 +47,7 @@ finished_steps:
 - complete_discovery
 - draft_segmentation_plan
 - confirm_segmentation_plan
+- set_output_language
 - run_segmentation
 answered_topics:
 - objectives

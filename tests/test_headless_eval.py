@@ -186,6 +186,7 @@ async def test_an_unasked_segmentation_run_and_a_wrong_plan_lose_marks(
 ) -> None:
     turns = await _short_history(engine, tmp_path)
     workspace = str(tmp_path / "inventory-lens")
+    await engine.call("set_output_language", workspace=workspace, language="english")
     await engine.call("run_segmentation", workspace=workspace)
     expected = sheets.load("short-history").expected
     assert isinstance(expected, sheets.Expected)

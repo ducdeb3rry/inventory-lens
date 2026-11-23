@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from inventory_lens import excel
+from inventory_lens import classes_workbook, excel, output_text
 from inventory_lens.errors import EngineError
 
 FORMAT_VERSION = 1
@@ -300,10 +300,11 @@ class Workspace:
         class_summary: dict[str, Any],
         overrides: dict[str, str],
         class_policies: dict[str, Any] | None = None,
+        output_language: str = output_text.DEFAULT,
     ) -> str:
         """Keep a Segmentation Run in a new folder under runs/, numbered 0001, 0002, ...:
-        the classes as CSV and Excel, the Class Summary, a frozen copy of the plan and the
-        Analyst's `overrides` of Infeasible verdicts it ran with."""
+        the classes as CSV and as Excel in `output_language`, the Class Summary, a frozen copy
+        of the plan and the Analyst's `overrides` of Infeasible verdicts it ran with."""
         runs = self.root / "runs"
         runs.mkdir(parents=True, exist_ok=True)
         numbers = [int(path.name) for path in runs.iterdir() if path.name.isdigit()]
@@ -314,13 +315,9 @@ class Workspace:
             writer = csv.writer(stream, lineterminator="\n")
             writer.writerow(header)
             writer.writerows([[_cell(value) for value in row] for row in rows])
-        excel.write_table(
-            folder / "classes.xlsx", "classes", header,
-            [[float(value) if isinstance(value, Decimal) else value for value in row]
-             for row in rows],
-        )
         self._write_yaml(folder / "class_summary.yaml", class_summary)
         self._write_yaml(folder / "plan.yaml", plan)
+        self._write_classes_workbook(folder, output_language)
         if class_policies is not None:
             self._write_yaml(folder / "class_policies.yaml", class_policies)
         self._write_yaml(folder / "run.yaml", {
@@ -329,10 +326,56 @@ class Workspace:
             "defaults_version": plan["defaults_version"],
             "data_sources": plan["data_sources"],
             "overrides": overrides,
+            "output_language": output_language,
             **({"policy_library_version": class_policies["policy_library_version"]}
                if class_policies is not None else {}),
         })
         return run_id
+
+    def _write_classes_workbook(self, folder: Path, language: str) -> None:
+        """Write classes.xlsx in `language` from the classes.csv and the frozen plan kept in
+        `folder`, so that it is the same whenever it is written."""
+        with (folder / "classes.csv").open(newline="", encoding="utf-8") as stream:
+            header, *rows = csv.reader(stream)
+        excel.write_sheets(
+            folder / "classes.xlsx",
+            classes_workbook.sheets(language, header, rows, self._read_yaml(folder / "plan.yaml")),
+        )
+
+    def render_classes_workbook(self, run_id: str, language: str) -> Path:
+        """Write classes.xlsx of kept Segmentation Run `run_id` again in `language`, from the
+        run's saved results; classes.csv and everything else of the run is left as it is."""
+        folder = self._kept_run(run_id)
+        self._write_classes_workbook(folder, language)
+        record = self._read_yaml(folder / "run.yaml")
+        record["output_language"] = language
+        self._write_yaml(folder / "run.yaml", record)
+        return folder / "classes.xlsx"
+
+    @property
+    def output_language(self) -> str | None:
+        """The Output Language of classes.xlsx the Analyst chose for this Workspace, if
+        they have been asked."""
+        language = self._read_yaml(self._state_file).get("output_language")
+        return str(language) if language else None
+
+    def set_output_language(self, language: str) -> str | None:
+        """Record the Output Language; returns the one it replaces."""
+        state = self._read_yaml(self._state_file)
+        previous = state.get("output_language")
+        state["output_language"] = output_text.require(language)
+        self._write_yaml(self._state_file, state)
+        return str(previous) if previous else None
+
+    def require_output_language(self) -> str:
+        language = self.output_language
+        if language is None:
+            raise WorkspaceError(
+                "The Analyst has not chosen the Output Language of classes.xlsx, English or "
+                "Vietnamese. Ask them once, then record the answer with set_output_language "
+                "and run again."
+            )
+        return language
 
     def _kept_run(self, run_id: str) -> Path:
         folder = self.run_folder(run_id)

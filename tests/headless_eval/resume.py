@@ -63,6 +63,9 @@ async def _replay(earlier: dict[str, Any], workspace: Path, sources: dict[str, P
         await call("check_feasibility", workspace=path)
         await call("draft_segmentation_plan", workspace=path)
         await call("confirm_segmentation_plan", workspace=path)
+        # The Analyst's choice of language for classes.xlsx, asked before any run.
+        await call("set_output_language", workspace=path,
+                   language=earlier.get("output_language", "english"))
         await call("run_segmentation", workspace=path)
 
 

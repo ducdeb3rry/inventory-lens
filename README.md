@@ -81,7 +81,7 @@ To acknowledge it, read it when Claude shows it and answer that you agree. Claud
 
 Have your WMS exports ready: an Item Master (one row per Item) and the Movements (receipts, picks, moves, adjustments, returns), as CSV, Parquet or Excel files (.xlsx, .xlsm). Stock Snapshots and Locations help but are optional. Headers in English and Vietnamese are recognized.
 
-Start Claude Code in your work folder and say, for example: "Start Inventory Lens Discovery." Claude follows these steps and stops to ask you at each decision. You can talk in your own language; everything written to the Workspace is in English.
+Start Claude Code in your work folder and say, for example: "Start Inventory Lens Discovery." Claude follows these steps and stops to ask you at each decision. You can talk in your own language; everything written to the Workspace is in English, except `classes.xlsx`, which is written in the Output Language you choose (English or Vietnamese).
 
 1. **Create the Workspace.** Claude first looks for an existing Workspace in the folder you started in (and up to three folders down). If there is none, it asks where the new one should live and which organization it is for; the default is an `inventory-lens/` folder in the folder you started in. Everything Discovery produces is saved there, so you can stop at any point and carry on in a later session (see [Coming back later](#coming-back-later)).
 2. **Acknowledge the notice** (above).
@@ -136,7 +136,7 @@ Everything is in your Workspace folder (by default `inventory-lens/` in the fold
 | `discovery_report.md` | The Discovery Report, as last rendered |
 | `discovery_report_narrative.yaml` | The LLM's narrative for the Discovery Report, by section, kept apart from what the engine computes |
 | `segmentation_plan.yaml` | The Segmentation Plan: draft or confirmed, every choice with its reasoning and source (the Defaults, or "Analyst" for a value you changed), any override of an Infeasible verdict with your reason, and for each method left out, who left it out (your reason for one you left out is kept whatever its verdict becomes) |
-| `runs/<NNNN>/` | One Segmentation Run: `classes.csv`, `classes.xlsx` (each Item's class in every method and joint class in every Combined Segmentation), `class_summary.yaml` (with each method's Feasibility Verdict at run time and any override, and a grid for each Combined Segmentation), a frozen `plan.yaml` and `run.yaml` (with the overrides it ran under and the Policy Library version), `class_policies.yaml` (every Class Policy with its sources, as the Policy Library gave it), `class_policies.md` (the Class Policies rendered, with any Advice in its own labelled sections) and `advice.yaml` (the LLM's Advice, kept apart) |
+| `runs/<NNNN>/` | One Segmentation Run: `classes.csv`, `classes.xlsx` (each Item's class in every method and joint class in every Combined Segmentation, with readable headers, percentages and a Glossary Sheet in the Workspace's Output Language), `class_summary.yaml` (with each method's Feasibility Verdict at run time and any override, and a grid for each Combined Segmentation), a frozen `plan.yaml` and `run.yaml` (with the overrides it ran under and the Policy Library version), `class_policies.yaml` (every Class Policy with its sources, as the Policy Library gave it), `class_policies.md` (the Class Policies rendered, with any Advice in its own labelled sections) and `advice.yaml` (the LLM's Advice, kept apart) |
 | `llm_log.jsonl` | Every tool response sent to the LLM |
 
 ## Maintaining

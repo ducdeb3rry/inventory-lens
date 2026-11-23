@@ -9,12 +9,16 @@ every cell, and the sheet is loaded into DuckDB for Profiling.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import openpyxl
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.styles import Font
+from openpyxl.utils import get_column_letter
 
 from inventory_lens import sql
 from inventory_lens.errors import EngineError
@@ -150,11 +154,42 @@ def _converted(value: Any, type_: str) -> Any:
     return value
 
 
-def write_table(file: Path, title: str, header: Sequence[str], rows: Sequence[Sequence[Any]]) -> None:
-    """Write `rows` under `header` to a new workbook `file` with one sheet, `title`."""
+@dataclass(frozen=True)
+class Sheet:
+    """One sheet to write: its title, header row, rows, the number format of the columns
+    that have one (by column index) and the width of each column, in characters."""
+
+    title: str
+    header: Sequence[str]
+    rows: Sequence[Sequence[Any]]
+    formats: dict[int, str] = field(default_factory=dict)
+    widths: Sequence[int] = ()
+
+
+def write_sheets(file: Path, sheets: Sequence[Sheet]) -> None:
+    """Write `sheets` to a new workbook `file`, each with a bold header row kept in view
+    and its columns in their number formats."""
     workbook = openpyxl.Workbook(write_only=True)
-    sheet = workbook.create_sheet(title)
-    sheet.append(list(header))
-    for row in rows:
-        sheet.append(list(row))
+    bold = Font(bold=True)
+    for sheet in sheets:
+        target = workbook.create_sheet(sheet.title)
+        target.freeze_panes = "A2"
+        for index, width in enumerate(sheet.widths, start=1):
+            target.column_dimensions[get_column_letter(index)].width = width
+        header = []
+        for title in sheet.header:
+            cell = WriteOnlyCell(target, value=title)
+            cell.font = bold
+            header.append(cell)
+        target.append(header)
+        for row in sheet.rows:
+            cells: list[Any] = []
+            for index, value in enumerate(row):
+                if index in sheet.formats and value is not None:
+                    cell = WriteOnlyCell(target, value=value)
+                    cell.number_format = sheet.formats[index]
+                    cells.append(cell)
+                else:
+                    cells.append(value)
+            target.append(cells)
     workbook.save(file)
