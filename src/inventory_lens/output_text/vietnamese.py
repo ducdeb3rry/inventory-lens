@@ -21,9 +21,9 @@ TEXT: dict[str, str] = {
         "Kho, trung tâm phân phối hoặc cửa hàng đang giữ hàng. Mỗi dòng là một mặt hàng "
         "tại một địa điểm."
     ),
-    "column.lifecycle_class": "Giai đoạn vòng đời",
+    "column.lifecycle_class": "Lifecycle Class",
     "column.lifecycle_class.meaning": (
-        "Mới hoặc Lỗi thời đối với mặt hàng có lịch sử quá ngắn hoặc đã ngừng phát sinh; "
+        "New hoặc Obsolete đối với mặt hàng có lịch sử quá ngắn hoặc đã ngừng phát sinh; "
         "để trống với các mặt hàng còn lại. Mặt hàng này bị loại khỏi những phương pháp mà "
         "kế hoạch phân nhóm đã nêu, nên các ô của phương pháp đó để trống."
     ),
@@ -33,12 +33,12 @@ TEXT: dict[str, str] = {
     ),
     "column.units_picked": "Số lượng đã lấy",
     "column.units_picked.meaning": (
-        "Số lượng đã lấy của mặt hàng trong khoảng thời gian xem lại, tính theo đơn vị tính "
+        "Số lượng đã lấy của mặt hàng trong Look-back Window, tính theo đơn vị tính "
         "của mặt hàng."
     ),
     "column.hits": "Số dòng đơn lấy hàng (Hits)",
     "column.hits.meaning": (
-        "Số dòng đơn hàng đã lấy của mặt hàng trong khoảng thời gian xem lại, không phụ "
+        "Số dòng đơn hàng đã lấy của mặt hàng trong Look-back Window, không phụ "
         "thuộc số lượng trên dòng."
     ),
     "column.cube": "Thể tích mỗi đơn vị",
@@ -62,7 +62,7 @@ TEXT: dict[str, str] = {
     "column.abc_class.meaning": "Nhóm của mặt hàng theo ABC: A, B hoặc C.",
     "column.xyz_mean_units_picked": "Số lượng lấy trung bình mỗi kỳ",
     "column.xyz_mean_units_picked.meaning": (
-        "Số lượng lấy trung bình của mặt hàng mỗi kỳ nhu cầu trong khoảng thời gian xem lại."
+        "Số lượng lấy trung bình của mặt hàng mỗi kỳ nhu cầu trong Look-back Window."
     ),
     "column.xyz_cv": "Hệ số biến thiên (CV)",
     "column.xyz_cv.meaning": (
@@ -74,7 +74,7 @@ TEXT: dict[str, str] = {
     "column.ved_source": "Nguồn xếp nhóm VED",
     "column.ved_source.meaning": (
         "Nhóm VED của mặt hàng đến từ đâu: một quy tắc mức độ quan trọng, nhãn do chính "
-        "người phân tích đặt, hoặc một đề xuất đã được người phân tích xác nhận."
+        "Analyst đặt, hoặc một đề xuất đã được Analyst xác nhận."
     ),
     "column.ved_rule": "Số quy tắc VED",
     "column.ved_rule.meaning": (
@@ -85,11 +85,11 @@ TEXT: dict[str, str] = {
     "column.ved_class.meaning": "Nhóm của mặt hàng theo VED: V, E hoặc D.",
     "column.fsn_weeks_picked": "Số tuần có lấy hàng",
     "column.fsn_weeks_picked.meaning": (
-        "Số tuần trong khoảng thời gian xem lại mà mặt hàng có phát sinh lấy hàng."
+        "Số tuần trong Look-back Window mà mặt hàng có phát sinh lấy hàng."
     ),
     "column.fsn_frequency": "Tần suất lấy hàng",
     "column.fsn_frequency.meaning": (
-        "Tỷ lệ số tuần trong khoảng thời gian xem lại mà mặt hàng có phát sinh lấy hàng."
+        "Tỷ lệ số tuần trong Look-back Window mà mặt hàng có phát sinh lấy hàng."
     ),
     "column.fsn_class": "Nhóm FSN",
     "column.fsn_class.meaning": "Nhóm của mặt hàng theo FSN: F, S hoặc N.",
@@ -97,7 +97,7 @@ TEXT: dict[str, str] = {
     "column.hml_unit_price.meaning": "Đơn giá mà HML dùng để phân nhóm mặt hàng.",
     "column.hml_share_priced_above": "Tỷ lệ mặt hàng có giá cao hơn",
     "column.hml_share_priced_above.meaning": (
-        "Tỷ lệ các mặt hàng có đơn giá mà đơn giá cao hơn mặt hàng này."
+        "Trong số các mặt hàng có đơn giá, tỷ lệ mặt hàng có giá cao hơn mặt hàng này."
     ),
     "column.hml_class": "Nhóm HML",
     "column.hml_class.meaning": "Nhóm của mặt hàng theo HML: H, M hoặc L.",
@@ -119,7 +119,7 @@ TEXT: dict[str, str] = {
     "class.XYZ.Z.meaning": "Mặt hàng có nhu cầu dao động mạnh nhất.",
     "class.VED.V": "Nhóm V (VED)",
     "class.VED.V.meaning": (
-        "Vital (sống còn): thiếu mặt hàng này sẽ làm vỡ cam kết dịch vụ với khách hàng."
+        "Vital (sống còn): thiếu mặt hàng này sẽ vi phạm cam kết dịch vụ với khách hàng."
     ),
     "class.VED.E": "Nhóm E (VED)",
     "class.VED.E.meaning": (
@@ -133,7 +133,7 @@ TEXT: dict[str, str] = {
     "class.FSN.F": "Nhóm F (FSN)",
     "class.FSN.F.meaning": (
         "Fast-moving (luân chuyển nhanh): mặt hàng có lấy hàng trong phần lớn số tuần của "
-        "khoảng thời gian xem lại."
+        "Look-back Window."
     ),
     "class.FSN.S": "Nhóm S (FSN)",
     "class.FSN.S.meaning": (
@@ -142,8 +142,8 @@ TEXT: dict[str, str] = {
     ),
     "class.FSN.N": "Nhóm N (FSN)",
     "class.FSN.N.meaning": (
-        "Non-moving (không luân chuyển): mặt hàng không có lần lấy hàng nào trong khoảng "
-        "thời gian xem lại."
+        "Non-moving (không luân chuyển): mặt hàng không có lần lấy hàng nào trong "
+        "Look-back Window."
     ),
     "class.HML.H": "Nhóm H (HML)",
     "class.HML.H.meaning": "High (giá cao): các mặt hàng có đơn giá cao nhất.",
@@ -153,12 +153,12 @@ TEXT: dict[str, str] = {
     "class.HML.L.meaning": (
         "Low (giá thấp): các mặt hàng có đơn giá thấp nhất, và các mặt hàng không có đơn giá."
     ),
-    "class.Lifecycle.New": "Giai đoạn vòng đời: Mới",
+    "class.Lifecycle.New": "Lifecycle Class: New",
     "class.Lifecycle.New.meaning": (
         "Mặt hàng có lịch sử còn quá ngắn để phân nhóm một cách công bằng."
     ),
-    "class.Lifecycle.Obsolete": "Giai đoạn vòng đời: Lỗi thời",
-    "class.Lifecycle.Obsolete.meaning": "Mặt hàng đã lâu không phát sinh xuất nhập.",
+    "class.Lifecycle.Obsolete": "Lifecycle Class: Obsolete",
+    "class.Lifecycle.Obsolete.meaning": "Mặt hàng đã lâu không phát sinh lấy hàng.",
 
     "combined.column": "Nhóm kết hợp {name}",
     "combined.column.meaning": (
@@ -190,6 +190,6 @@ TEXT: dict[str, str] = {
     ),
 
     "value.ved_source.rule": "quy tắc",
-    "value.ved_source.Analyst label": "nhãn của người phân tích",
+    "value.ved_source.Analyst label": "nhãn của Analyst",
     "value.ved_source.proposal": "đề xuất",
 }

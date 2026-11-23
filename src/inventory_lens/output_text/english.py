@@ -144,7 +144,7 @@ TEXT: dict[str, str] = {
         "An Item whose history is too short to class it fairly yet."
     ),
     "class.Lifecycle.Obsolete": "Lifecycle class Obsolete",
-    "class.Lifecycle.Obsolete.meaning": "An Item that has not moved for a long time.",
+    "class.Lifecycle.Obsolete.meaning": "An Item that has not been picked for a long time.",
 
     "combined.column": "{name} combined class",
     "combined.column.meaning": (
