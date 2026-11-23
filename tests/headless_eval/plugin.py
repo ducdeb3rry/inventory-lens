@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, astuple, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -89,12 +89,52 @@ def oauth_token(parent: Mapping[str, str]) -> str:
     return token
 
 
+@dataclass(frozen=True)
+class Usage:
+    """What plugin turns cost: `cost_usd` is the list-price equivalent Claude Code reports
+    in each turn's `result` event, not a charge against an API key."""
+
+    plugin_turns: int = 0
+    cost_usd: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
+
+    def __add__(self, other: Usage) -> Usage:
+        return Usage(*(a + b for a, b in zip(
+            astuple(self), astuple(other), strict=True)))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "cost_usd": round(self.cost_usd, 4)}
+
+
+def usage_of(stream: list[dict[str, Any]]) -> Usage:
+    """The usage of one plugin turn, from the stream's `result` event."""
+    results = [event for event in stream if event.get("type") == "result"]
+    if not results:
+        return Usage()
+    result = results[-1]
+    tokens = result.get("usage") or {}
+    return Usage(
+        plugin_turns=1, cost_usd=float(result.get("total_cost_usd") or 0),
+        input_tokens=int(tokens.get("input_tokens") or 0),
+        output_tokens=int(tokens.get("output_tokens") or 0),
+        cache_creation_tokens=int(tokens.get("cache_creation_input_tokens") or 0),
+        cache_read_tokens=int(tokens.get("cache_read_input_tokens") or 0),
+    )
+
+
 @dataclass
 class TurnResult:
     reply: str
     is_error: bool
     stream: list[dict[str, Any]]
     stderr: str
+
+    @property
+    def usage(self) -> Usage:
+        return usage_of(self.stream)
 
 
 @dataclass

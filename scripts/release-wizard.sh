@@ -226,6 +226,13 @@ if [ "$HAVE_GH" = 1 ]; then
     *) warn "Could not read CI results for this commit." ;;
   esac
 fi
+if python3 scripts/check_eval_ledger.py >/tmp/release-wizard-ledger.$$ 2>&1; then
+  ok "$(cat /tmp/release-wizard-ledger.$$)"
+else
+  note_failure "The headless eval has not passed on this code:"
+  sed 's/^/    /' /tmp/release-wizard-ledger.$$
+fi
+rm -f /tmp/release-wizard-ledger.$$
 cat <<EOF
 
   The plugin pins the engine to $PACKAGE==$VERSION, which PyPI only has after the release

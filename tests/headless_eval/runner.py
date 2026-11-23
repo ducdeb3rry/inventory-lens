@@ -18,7 +18,8 @@ import yaml
 
 from headless_eval.analyst import END
 from headless_eval.grader import Resumed, find_workspace, grade
-from headless_eval.plugin import PLUGIN_ROOT, SKILL, ClaudeCode, TurnResult, clean_environment
+from headless_eval.plugin import (
+    PLUGIN_ROOT, SKILL, ClaudeCode, TurnResult, Usage, clean_environment)
 from headless_eval.report import RunOutcome
 from headless_eval.resume import log_length, replay_earlier_session
 from headless_eval.sheets import PersonaSheet
@@ -56,6 +57,7 @@ def run_organization(
     analyst_turns = 0
     plugin_seconds: list[float] = []
     analyst_seconds: list[float] = []
+    usage = Usage()
     _append(transcript, f"# {sheet.organization}\n")
     try:
         while True:
@@ -67,6 +69,7 @@ def run_organization(
             sent = time.monotonic()
             result = plugin.send(message, timeout=remaining)
             plugin_seconds.append(time.monotonic() - sent)
+            usage += result.usage
             turn = len(turn_ends)
             _write_stream(folder / f"plugin_turn_{turn:02d}.jsonl", result)
             turn_ends.append(_log_length(project_dir))
@@ -101,7 +104,7 @@ def run_organization(
     score = grade(sheet.organization, workspace, sheet.expected, graded_ends, resumed)
     return RunOutcome(sheet.organization, ended, analyst_turns,
                       time.monotonic() - started, str(transcript), score,
-                      tuple(plugin_seconds), tuple(analyst_seconds))
+                      tuple(plugin_seconds), tuple(analyst_seconds), usage)
 
 
 def prepare_project(sheet: PersonaSheet, folder: Path) -> Path:

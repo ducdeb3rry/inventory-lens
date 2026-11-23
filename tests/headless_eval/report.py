@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from headless_eval.grader import CRITERIA, RESUME, OrganizationScore
+from headless_eval.plugin import Usage
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,12 @@ class RunOutcome:
     score: OrganizationScore
     plugin_seconds: tuple[float, ...] = ()  # each plugin turn
     analyst_seconds: tuple[float, ...] = ()  # each simulated Analyst call
+    usage: Usage = Usage()  # the plugin turns' cost and tokens
+    attempt: int = 1  # 2 for the automatic retry of a failed first attempt
+
+    @property
+    def label(self) -> str:
+        return self.organization if self.attempt == 1 else f"{self.organization} (retry)"
 
 
 def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> dict[str, Any]:
@@ -29,11 +36,13 @@ def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> dict[st
         "organizations": [
             {
                 "organization": o.organization,
+                "attempt": o.attempt,
                 "ended": o.ended,
                 "analyst_turns": o.analyst_turns,
                 "seconds": round(o.seconds, 1),
                 "plugin_seconds_per_turn": _stats(o.plugin_seconds),
                 "analyst_seconds_per_call": _stats(o.analyst_seconds),
+                "usage": o.usage.as_dict(),
                 "transcript": o.transcript,
                 "overall": round(o.score.overall, 3),
                 "criteria": {name: round(value, 3) for name, value in o.score.scores.items()},
@@ -50,12 +59,14 @@ def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> dict[st
             for name in _criteria(outcomes)
             for graded in [[o for o in outcomes if name in o.score.scores]]
         } if outcomes else {},
+        "usage_total": _total(outcomes).as_dict(),
     }
 
 
 def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str:
     criteria = _criteria(outcomes)
     header = ["Organization", "Ended", "Turns", "Minutes", "Plugin s/turn", "Analyst s/call",
+              "Plugin turns", "Cost (list $)", "Tokens in/out/cache",
               *(_title(c) for c in criteria), "Overall"]
     lines = [
         "# Headless Interview eval",
@@ -66,8 +77,8 @@ def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str
         "|" + "---|" * len(header),
     ]
     for o in outcomes:
-        cells = [o.organization, o.ended, str(o.analyst_turns), f"{o.seconds / 60:.1f}",
-                 _brief(o.plugin_seconds), _brief(o.analyst_seconds),
+        cells = [o.label, o.ended, str(o.analyst_turns), f"{o.seconds / 60:.1f}",
+                 _brief(o.plugin_seconds), _brief(o.analyst_seconds), *_usage_cells(o.usage),
                  *(_percent(o.score.scores[c]) if c in o.score.scores else "-" for c in criteria),
                  _percent(o.score.overall)]
         lines.append("| " + " | ".join(cells) + " |")
@@ -76,16 +87,34 @@ def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str
                  for graded in [[o for o in outcomes if c in o.score.scores]]]
         overall = sum(o.score.overall for o in outcomes) / len(outcomes)
         minutes = sum(o.seconds for o in outcomes) / 60
-        lines.append(f"| **Mean** | | | {minutes:.1f} total | | | " + " | ".join(_percent(m) for m in means)
-                     + f" | {_percent(overall)} |")
+        total = _total(outcomes)
+        lines.append(f"| **Mean** | | | {minutes:.1f} total | | | "
+                     + " | ".join(_usage_cells(total)) + " | "
+                     + " | ".join(_percent(m) for m in means) + f" | {_percent(overall)} |")
+    elif outcomes:
+        lines += ["", f"Usage: {_usage_cells(outcomes[0].usage)[0]} plugin turns, "
+                  f"{_usage_cells(outcomes[0].usage)[1]} list-price equivalent."]
+    if len(outcomes) > 1:
+        lines += ["", f"Total usage: {total.plugin_turns} plugin turns, ${total.cost_usd:.2f} "
+                  "list-price equivalent."]
     for o in outcomes:
-        lines += ["", f"## {o.organization}", "", f"Transcript: `{o.transcript}`", ""]
+        lines += ["", f"## {o.label}", "", f"Transcript: `{o.transcript}`", ""]
         failures = o.score.failures
         if not failures:
             lines.append("Every check passed.")
         for check in failures:
             lines.append(f"- FAILED [{_title(check.criterion)}] {check.name}: {check.detail}")
     return "\n".join(lines) + "\n"
+
+
+def _total(outcomes: Sequence[RunOutcome]) -> Usage:
+    return sum((o.usage for o in outcomes), Usage())
+
+
+def _usage_cells(usage: Usage) -> list[str]:
+    return [str(usage.plugin_turns), f"${usage.cost_usd:.2f}",
+            f"{usage.input_tokens:,} / {usage.output_tokens:,} / "
+            f"{usage.cache_creation_tokens + usage.cache_read_tokens:,}"]
 
 
 def _criteria(outcomes: Sequence[RunOutcome]) -> tuple[str, ...]:
