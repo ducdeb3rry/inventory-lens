@@ -320,3 +320,23 @@ def test_the_real_release_check_runs_with_plain_python() -> None:
     result = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "check_eval_ledger.py")],
                             capture_output=True, text=True, check=False)
     assert result.returncode in (0, 1), result.stderr  # the ledger may not be complete yet
+
+
+def test_only_git_tracked_files_count_towards_a_fingerprint(tmp_path: Path) -> None:
+    root = make_tree(tmp_path)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], check=True, capture_output=True)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    before = (exact(root), surface(root), fingerprint.own_folder_fingerprint(root, ORG))
+    for stray in ("tests/headless_eval/organizations/alpha/.DS_Store", "skills/discovery/x.swp",
+                  "src/inventory_lens/notes.orig", "tests/synthetic/out.csv",
+                  "tests/headless_eval/scratch.py"):
+        (root / stray).write_text("untracked\n")
+    assert (exact(root), surface(root), fingerprint.own_folder_fingerprint(root, ORG)) == before
+    (root / "tests/headless_eval/organizations/alpha/persona_sheet.md").write_text("edited\n")
+    assert exact(root) != before[0]
+    assert exact(root, OTHER) == exact(make_tree(tmp_path / "plain"), OTHER)

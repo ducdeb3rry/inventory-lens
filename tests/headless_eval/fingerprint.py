@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,21 +56,22 @@ def available_runs(root: Path) -> list[Run]:
 
 
 def exact_fingerprint(root: Path, run: Run, plugin_model: str, analyst_model: str) -> str:
+    tracked = _tracked(root)
     return _digest({
-        "skills": _tree(root / "skills", root),
-        "engine": _tree(root / "src", root),
+        "skills": _tree(root / "skills", root, tracked),
+        "engine": _tree(root / "src", root, tracked),
         "manifest": _manifest(root),
         "dependencies": _dependencies(root),
-        "harness": [_file(path, root) for path in _harness_files(root)],
-        "data generator": _tree(root / "tests" / "synthetic", root),
-        "run": _tree(run.folder(root), root),
+        "harness": [_file(path, root) for path in _harness_files(root, tracked)],
+        "data generator": _tree(root / "tests" / "synthetic", root, tracked),
+        "run": _tree(run.folder(root), root, tracked),
         "models": [plugin_model, analyst_model],
     })
 
 
 def surface_fingerprint(root: Path, surface: Surface) -> str:
     return _digest({
-        "skills": _tree(root / "skills", root),
+        "skills": _tree(root / "skills", root, _tracked(root)),
         "manifest": _manifest(root),
         "instructions": _text(surface.instructions),
         "tools": {name: [_text(description), schema]
@@ -98,12 +100,31 @@ def read_surface() -> Surface:
 
 def own_folder_fingerprint(root: Path, run: Run) -> str:
     """The run's own folder alone: what a change to it affects."""
-    return _digest(_tree(run.folder(root), root))
+    return _digest(_tree(run.folder(root), root, _tracked(root)))
 
 
-def _harness_files(root: Path) -> list[Path]:
+def _harness_files(root: Path, tracked: set[str] | None) -> list[Path]:
     files = sorted((root / "tests" / "headless_eval").glob("*.py"))
-    return [*files, root / "tests" / "run_headless_eval.py"]
+    files.append(root / "tests" / "run_headless_eval.py")
+    return [f for f in files if tracked is None or f.relative_to(root).as_posix() in tracked]
+
+
+def _tracked(root: Path) -> set[str] | None:
+    """The files git tracks under `root`, so an untracked or ignored file (a `.DS_Store`, an
+    editor backup, build output) never changes a fingerprint. None when `root` is not the
+    top of a git checkout, such as a tree extracted from `git archive`, which holds only
+    tracked files anyway."""
+    def git(*args: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                              check=False)
+
+    top = git("rev-parse", "--show-toplevel")
+    if top.returncode != 0 or Path(top.stdout.decode().strip()).resolve() != root.resolve():
+        return None
+    listed = git("ls-files", "-z")
+    if listed.returncode != 0:
+        return None
+    return {name for name in listed.stdout.decode().split("\0") if name}
 
 
 def _manifest(root: Path) -> Any:
@@ -138,11 +159,12 @@ def _dependencies(root: Path) -> Any:
     return {"project": project, "lock": lock}
 
 
-def _tree(folder: Path, root: Path) -> list[list[str]]:
+def _tree(folder: Path, root: Path, tracked: set[str] | None) -> list[list[str]]:
     if not folder.is_dir():
         return []
     return [_file(path, root) for path in sorted(folder.rglob("*"))
-            if path.is_file() and not _ignored(path)]
+            if path.is_file() and not _ignored(path)
+            and (tracked is None or path.relative_to(root).as_posix() in tracked)]
 
 
 def _ignored(path: Path) -> bool:
