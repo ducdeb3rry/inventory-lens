@@ -2,6 +2,7 @@
 the release check and the usage report. Nothing here calls a model."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -21,11 +22,16 @@ SCENARIO = Run("gamma", "scenarios")
 SURFACE = Surface("Use the tools.", {"open_workspace": ("Opens.", {"type": "object"})})
 
 
+def _os_runtime() -> dict[str, str]:
+    """What a Windows Python needs to start (sockets, DLLs) when the PATH is otherwise scrubbed."""
+    return {k: v for k in ("SYSTEMROOT", "SystemRoot") if (v := os.environ.get(k))}
+
+
 def make_tree(root: Path, version: str = "0.1.0") -> Path:
     def write(name: str, text: str) -> None:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))  # LF on every OS: the fingerprints are over bytes
 
     write("skills/discovery/SKILL.md", "Discover.\n")
     write("src/inventory_lens/engine.py", "x = 1\n")
@@ -306,7 +312,7 @@ def test_dry_run_prints_the_selection_and_runs_nothing(tmp_path: Path) -> None:
     result = subprocess.run(
         [sys.executable, str(ROOT / "tests" / "run_headless_eval.py"), "--all", "--dry-run",
          "--ledger", str(tmp_path)],
-        capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin"})
+        capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin", **_os_runtime()})
     assert result.returncode == 0, result.stderr
     assert "run   clean-baseline-3pl" in result.stderr
     assert "resume-mid-discovery" in result.stderr

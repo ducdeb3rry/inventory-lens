@@ -7,6 +7,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,6 +108,8 @@ def test_every_action_in_the_workflows_is_pinned_to_a_version() -> None:
                 assert not reference.split("@", 1)[1].startswith(("main", "master")), reference
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the wizard is bash for the maintainer; "
+                    "Windows has only the WSL stub as `bash`. Its syntax is checked on Linux")
 def test_the_release_wizard_is_valid_bash() -> None:
     wizard = ROOT / "scripts" / "release-wizard.sh"
     assert subprocess.run(["bash", "-n", str(wizard)], check=False).returncode == 0
