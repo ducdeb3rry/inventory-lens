@@ -4,7 +4,9 @@ Inventory Lens is an inventory-segmentation consultant for Analysts at third-par
 
 It runs inside [Claude Code](https://claude.com/claude-code) as a plugin: you talk to Claude, and Claude uses the Inventory Lens engine to measure your data.
 
-> **Status:** version 0.1.0. You can run Discovery end to end and run ABC (by units picked, Hits, cube moved or value), XYZ, VED, FSN and HML, with Combined Segmentations such as ABC-XYZ, at the Segmentation Level you choose. The other Segmentation Methods are still to come.
+> **Status:** version 0.1.1. You can run Discovery end to end and run ABC (by units picked, Hits, cube moved or value), XYZ, VED, FSN and HML, with Combined Segmentations such as ABC-XYZ, at the Segmentation Level you choose. The other Segmentation Methods are still to come.
+>
+> New in 0.1.1: coming back to earlier work is safe. Claude finds your existing Workspaces and opens the right one, never creates a Workspace unless you ask, and never creates one inside or around another (see [Coming back later](#coming-back-later)). You can [allow the engine's tools once](#4-allow-the-engines-tools-once-optional) instead of being asked for each one. The engine also reports its version to Claude Code.
 
 ## Install
 
