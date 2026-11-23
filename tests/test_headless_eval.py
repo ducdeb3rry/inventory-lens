@@ -221,8 +221,8 @@ async def test_the_report_gives_a_score_per_organization_and_per_criterion(
     data = as_dict(outcomes, settings)
 
     assert ("| short-history | plan confirmed | 6 | 5.0 | 30 (max 40) | 5 (max 6) "
-            "| 100% | 25% | 100% | 100% | 81% |" in markdown)
-    assert "| clean-baseline-3pl | turn cap | 40 | 15.0 | - | - | 0% | 0% | 0% | 0% | 0% |" in markdown
+            f"| 0 | $0.00 | 0 / 0 / 0 | 100% | 25% | 100% | 100% | 81% |" in markdown)
+    assert "| clean-baseline-3pl | turn cap | 40 | 15.0 | - | - | 0 | $0.00 | 0 / 0 / 0 | 0% | 0% | 0% | 0% | 0% |" in markdown
     assert "| **Mean** | | | 20.0 total |" in markdown
     assert ("- FAILED [Discrepancies] Discrepancy on history_days (measured 153) recorded"
             in markdown)
@@ -339,7 +339,7 @@ async def test_a_resumed_interview_that_carries_on_where_it_stopped_scores_full_
                 RunOutcome("clean-baseline-3pl", "turn cap", 40, 60.0, "u.md", fresh)]
     markdown = as_markdown(outcomes, {})
     assert "| Segmentation Plan | Resume | Overall |" in markdown
-    assert f"| {RESUME} | plan confirmed | 5 | 1.0 | - | - | 100% | 100% | 100% | 100% | 100% | 100% |" in markdown
+    assert f"| {RESUME} | plan confirmed | 5 | 1.0 | - | - | 0 | $0.00 | 0 / 0 / 0 | 100% | 100% | 100% | 100% | 100% | 100% |" in markdown
     assert "| 0% | 0% | 0% | 0% | - | 0% |" in markdown
     assert as_dict(outcomes, {})["mean"][RESUME_CRITERION] == 1.0
 
