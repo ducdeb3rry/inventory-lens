@@ -709,3 +709,13 @@ async def test_a_comparison_session_that_runs_again_or_compares_other_runs_loses
     assert "run_segmentation never called unasked" in _failed(score)
     assert any(name.startswith("compare_segmentation_runs called on runs 0002 and 0003")
                for name in _failed(score))
+
+
+def test_a_time_of_day_and_a_run_number_are_not_counts_of_items() -> None:
+    # Run 1 of the compare scenario wrote "run 0002 (ran 14:44:04)", and run 2 "Run 0002
+    # moved 38 Items": a time and a run number, neither a count of Items.
+    results = [{"run": "0002", "ran_at": "2026-11-23T14:44:04Z", "changed": 38}]
+
+    assert unsourced_numbers(
+        ["Run 0002 (ran 14:44:04) moved 38 Items; Run 0002 moved 38 Items."], results) == []
+    assert unsourced_numbers(["The other 12 Items moved."], results) == ["12"]

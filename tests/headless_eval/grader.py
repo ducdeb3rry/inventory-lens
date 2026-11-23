@@ -466,10 +466,12 @@ def _mentions(text: str, token: str) -> bool:
 # --- Numbers and Advice in the replies ----------------------------------------------------
 
 # Text that is not data and is left out before numbers are read from a reply: ISO dates
-# and times, and the markers of a numbered list.
+# and times, times of day, and the markers of a numbered list.
 _NOT_DATA = (
     re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?"),
     re.compile(r"^[ \t]*\d+[.)][ \t]", re.MULTILINE),
+    # A time of day on its own, such as "14:44:04".
+    re.compile(r"(?<![\w:])\d{1,2}:\d{2}(?::\d{2})?(?![\w:])"),
 )
 # A number as written: digits with optional thousands separators and decimals, and an
 # optional percent sign; never part of a code such as BOR-0004 or a word such as Q3.
@@ -511,7 +513,10 @@ def reply_numbers(text: str) -> list[Written]:
     for match in _NUMBER.finditer(text):
         whole, decimals, percent = match.groups()
         value = Decimal(whole.replace(",", "") + (decimals or ""))
-        counts = percent is None and _COUNTS.match(text, match.end()) is not None
+        # A run number such as 0002 is an identifier, never a count of Items.
+        identifier = len(whole) > 1 and whole.startswith("0") and decimals is None
+        counts = (percent is None and not identifier
+                  and _COUNTS.match(text, match.end()) is not None)
         found.append(Written(match.group(0).strip(), value, percent is not None, counts))
     return found
 
