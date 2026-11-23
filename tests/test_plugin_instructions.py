@@ -179,6 +179,9 @@ def test_the_instructions_offer_a_run_comparison_and_separate_plan_from_data_cha
     assert "`comparable` is false" in comparison
     assert "Put no Items in chat" in comparison
     assert "`class_changes.csv`" in comparison and "Glossary Sheet" in comparison
+    assert "`from_class`" in comparison and "`next_page`" in comparison
+    assert "never present one page as the whole list" in comparison
+    assert "List Items only when the Analyst asks" in comparison
     assert "Run Comparison" in skill and "Class Change" in skill
 
 

@@ -890,7 +890,9 @@ def create_server() -> MCPServer:
 
     @tool
     def compare_segmentation_runs(
-        workspace: str, earlier: str | None = None, later: str | None = None
+        workspace: str, earlier: str | None = None, later: str | None = None,
+        segmentation: str | None = None, from_class: str | None = None,
+        to_class: str | None = None, change: str | None = None, page: int | None = None,
     ) -> dict[str, Any]:
         """Compare two kept Segmentation Runs, a Run Comparison: by default the latest
         run (`later`) against the one before it (`earlier`), or any two, given by number
@@ -922,7 +924,20 @@ def create_server() -> MCPServer:
         result: it is in `files`, class_changes.csv and class_changes.xlsx (in the Output
         Language, with a Glossary Sheet) in the later run's folder, with the number of
         `rows`; a later comparison replaces them. Tell the Analyst where they are; do not
-        list Items in chat. Report the numbers as returned."""
+        list Items in chat unless the Analyst asks.
+
+        To show the Analyst Items, give any of `segmentation` (a name from `segmentations`,
+        such as "ABC" or "ABC-XYZ": the Items whose class in it differs), `from_class` and
+        `to_class` (a class of that segmentation, or `no_class`; they need `segmentation`),
+        `change` (changed, new or gone) or `page`. The call then returns, instead of the
+        counts, the matching rows of the Item list: `total` found, `page`, `pages`,
+        `page_size` (50) and `next_page` to pass as `page` for the rest (null on the last
+        page), and `filters` as applied. Each of `items` (or `stocking_points`) has what
+        identifies it, its `change` and, per segmentation, its class `from` the earlier run
+        and `to` the later one (null for none). A class or segmentation the comparison does
+        not have is refused, naming what it has. Say how many there are in all when only a
+        page is shown, and never present one page as the whole list. Report the numbers as
+        returned."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         language = opened.require_output_language()
@@ -932,10 +947,19 @@ def create_server() -> MCPServer:
         )
         if not compared.result["comparable"]:
             return compared.result
+        asked = page is not None or any(
+            given is not None for given in (segmentation, from_class, to_class, change)
+        )
+        found = compared.look_up(
+            segmentation=segmentation, from_class=from_class, to_class=to_class,
+            change=change, page=page or 1,
+        ) if asked else None
         csv_path, xlsx_path = opened.write_class_changes(
             later_id, compared.header, compared.rows,
             comparison_workbook.sheets(language, compared),
         )
+        if found is not None:
+            return found
         return {**compared.result, "output_language": language, "files": {
             "csv": str(csv_path), "xlsx": str(xlsx_path), "rows": len(compared.rows),
         }}

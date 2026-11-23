@@ -18,6 +18,7 @@ from test_segmentation_levels import STOCKING_POINTS, _at_level, _multi_site
 pytestmark = pytest.mark.anyio
 
 NO_CLASS = "no_class"
+PAGE_SIZE = 50
 
 
 def _cells(segmentation: dict[str, Any]) -> dict[tuple[str, str], int]:
@@ -433,3 +434,114 @@ async def test_the_comparison_is_read_from_kept_files_by_a_later_session(
         again = await later.call("compare_segmentation_runs", workspace=workspace)
 
     assert again == first
+
+
+# --- Paging the Items of a comparison -----------------------------------------------------
+
+
+async def _abc_changes(engine: Engine, tmp_path: Path) -> tuple[str, dict[str, Any]]:
+    workspace, _ = await _baseline_run(engine, tmp_path)
+    await _second_run(engine, workspace)
+    return workspace, await engine.call("compare_segmentation_runs", workspace=workspace)
+
+
+async def test_a_filter_returns_the_matching_rows_of_the_comparison_not_the_counts(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace, counts = await _abc_changes(engine, tmp_path)
+
+    found = await engine.call(
+        "compare_segmentation_runs", workspace=workspace, segmentation="abc",
+        from_class="A", to_class="B",
+    )
+
+    expected = [r for r in _changes_file(workspace, "0002")
+                if r["abc_class_from"] == "A" and r["abc_class_to"] == "B"]
+    assert found["total"] == len(expected) == _cells(counts["segmentations"]["ABC"])[("A", "B")]
+    assert [i["item_code"] for i in found["items"]] == [r["item_code"] for r in expected]
+    assert found["items"][0]["classes"]["ABC"] == {"from": "A", "to": "B"}
+    assert found["items"][0]["change"] == "changed"
+    assert found["filters"] == {"segmentation": "ABC", "from_class": "A", "to_class": "B"}
+    assert (found["earlier"], found["later"], found["page"]) == ("0001", "0002", 1)
+    assert "segmentations" not in found
+
+
+async def test_no_filter_stays_counts_only_and_a_page_alone_pages_every_row(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace, counts = await _abc_changes(engine, tmp_path)
+
+    paged = await engine.call("compare_segmentation_runs", workspace=workspace, page=1)
+
+    assert "items" not in counts
+    assert paged["total"] == counts["files"]["rows"]
+    assert paged["pages"] == 2 and paged["next_page"] == 2 and len(paged["items"]) == PAGE_SIZE
+    second = await engine.call("compare_segmentation_runs", workspace=workspace, page=2)
+    assert second["next_page"] is None
+    assert len(paged["items"]) + len(second["items"]) == counts["files"]["rows"]
+
+
+async def test_filters_combine_and_a_segmentation_alone_means_its_class_differs(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace, counts = await _abc_changes(engine, tmp_path)
+
+    moved = await engine.call(
+        "compare_segmentation_runs", workspace=workspace, segmentation="ABC")
+    xyz = await engine.call(
+        "compare_segmentation_runs", workspace=workspace, segmentation="XYZ")
+    to_c = await engine.call(
+        "compare_segmentation_runs", workspace=workspace, segmentation="ABC", to_class="C",
+        change="changed")
+
+    assert moved["total"] == counts["segmentations"]["ABC"]["changed"]
+    assert xyz["total"] == 0 and xyz["items"] == [] and xyz["pages"] == 0
+    assert to_c["total"] == _cells(counts["segmentations"]["ABC"])[("B", "C")]
+
+
+async def test_new_and_gone_items_are_found_by_change(engine: Engine, tmp_path: Path) -> None:
+    workspace = await _hand_runs(engine, tmp_path)
+    await _next_data(engine, workspace, tmp_path, "2025-06-15,ACME,A9,PICK,12\n", without="A6")
+
+    new = await engine.call("compare_segmentation_runs", workspace=workspace, change="new")
+    gone = await engine.call("compare_segmentation_runs", workspace=workspace, change="gone")
+
+    assert [i["item_code"] for i in new["items"]] == ["A9"]
+    assert [i["item_code"] for i in gone["items"]] == ["A6"]
+    assert gone["items"][0]["classes"]["ABC"] == {"from": "C", "to": None}
+
+
+async def test_a_filter_the_comparison_cannot_have_is_refused_naming_what_it_has(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace, _ = await _abc_changes(engine, tmp_path)
+
+    method = await engine.call_error(
+        "compare_segmentation_runs", workspace=workspace, segmentation="VED")
+    klass = await engine.call_error(
+        "compare_segmentation_runs", workspace=workspace, segmentation="ABC", from_class="Q")
+    alone = await engine.call_error(
+        "compare_segmentation_runs", workspace=workspace, to_class="A")
+    kind = await engine.call_error(
+        "compare_segmentation_runs", workspace=workspace, change="moved")
+    page = await engine.call_error(
+        "compare_segmentation_runs", workspace=workspace, segmentation="ABC", page=9)
+
+    assert "no 'VED'" in method and "ABC-XYZ" in method
+    assert "no class 'Q'" in klass and "A, B, C" in klass
+    assert "segmentation" in alone
+    assert "changed, new, gone" in kind
+    assert "no page 9" in page
+
+
+async def test_filters_on_runs_that_cannot_be_compared_say_so_instead(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _multi_site(engine, tmp_path)
+    await _confirmed_run(engine, workspace)
+    await _at_level(engine, workspace, STOCKING_POINTS)
+    await _confirmed_run(engine, workspace)
+
+    found = await engine.call("compare_segmentation_runs", workspace=workspace, change="new")
+
+    assert found["comparable"] is False and "items" not in found

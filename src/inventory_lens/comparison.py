@@ -9,12 +9,14 @@ the plan caused is never presented as a change in the data. The Item list goes t
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
 from inventory_lens import data_issues, levels, plans
-from inventory_lens.results import ClassesFile
+from inventory_lens.errors import EngineError
+from inventory_lens.results import PAGE_SIZE, ClassesFile
 
 NO_CLASS = "no_class"
 LIFECYCLE = "Lifecycle Class"
@@ -53,6 +55,88 @@ class Comparison:
     rows: list[list[str]]
     segmentations: list[Segmentation]
     bases: list[str]  # the ABC Basis of each run that applied ABC, for the Glossary Sheet
+    unit: str = "items"  # what the rows are: Items, or Stocking Points at that level
+
+    def look_up(
+        self, *, segmentation: str | None = None, from_class: str | None = None,
+        to_class: str | None = None, change: str | None = None, page: int = 1,
+    ) -> dict[str, Any]:
+        """One page of the Item list's rows matching every filter given, with the filters
+        as applied, the total and the next page (None on the last). A segmentation alone
+        matches the rows whose class in it differs between the runs; `from_class` and
+        `to_class` (a class, or `no_class`) need a segmentation."""
+        filters: dict[str, str] = {}
+        chosen: Segmentation | None = None
+        if segmentation is not None:
+            by_name = {s.name.upper(): s for s in self.segmentations}
+            chosen = by_name.get(str(segmentation).strip().upper())
+            if chosen is None:
+                raise EngineError(
+                    f"This comparison has no {str(segmentation)!r}. It compared: "
+                    f"{', '.join(s.name for s in self.segmentations)}."
+                )
+            filters["segmentation"] = chosen.name
+        elif from_class is not None or to_class is not None:
+            raise EngineError("from_class and to_class need a `segmentation` to say whose class.")
+        wanted: dict[str, str] = {}
+        for label, given in (("from_class", from_class), ("to_class", to_class)):
+            if given is None:
+                continue
+            assert chosen is not None
+            value = str(given).strip()
+            known = {c.upper(): c for c in (*chosen.classes, NO_CLASS)}
+            if value.upper() not in known:
+                raise EngineError(
+                    f"{chosen.name} has no class {value!r} in this comparison. Its classes: "
+                    f"{', '.join(chosen.classes)}, or {NO_CLASS} for no class."
+                )
+            filters[label] = wanted[label] = known[value.upper()]
+        if change is not None:
+            if str(change).strip().lower() not in (CHANGED, NEW, GONE):
+                raise EngineError(f"`change` is one of: {CHANGED}, {NEW}, {GONE}.")
+            filters["change"] = str(change).strip().lower()
+        position = {s.name: self.header.index(f"{s.column}_from") for s in self.segmentations}
+        keys = self.header[:self.header.index("change")]
+
+        def shown(value: str) -> str:
+            return value or NO_CLASS
+
+        matching = []
+        for row in self.rows:
+            if "change" in filters and row[len(keys)] != filters["change"]:
+                continue
+            if chosen is not None:
+                start, end = row[position[chosen.name]], row[position[chosen.name] + 1]
+                if start == end:
+                    continue
+                if "from_class" in wanted and shown(start) != wanted["from_class"]:
+                    continue
+                if "to_class" in wanted and shown(end) != wanted["to_class"]:
+                    continue
+            matching.append(row)
+        pages = math.ceil(len(matching) / PAGE_SIZE)
+        if page < 1 or (page > pages and not (page == 1 and pages == 0)):
+            raise EngineError(
+                f"There is no page {page}: the {len(matching):,} rows found come in {pages} "
+                f"pages of {PAGE_SIZE}."
+            )
+        start_at = (page - 1) * PAGE_SIZE
+        return {
+            "earlier": self.result["earlier"], "later": self.result["later"],
+            "filters": filters, "total": len(matching), "page": page, "pages": pages,
+            "page_size": PAGE_SIZE, "next_page": page + 1 if page < pages else None,
+            self.unit: [
+                {
+                    **dict(zip(keys, row)), "change": row[len(keys)],
+                    "classes": {
+                        s.name: {"from": row[position[s.name]] or None,
+                                 "to": row[position[s.name] + 1] or None}
+                        for s in self.segmentations
+                    },
+                }
+                for row in matching[start_at:start_at + PAGE_SIZE]
+            ],
+        }
 
 
 def load(workspace: Any, run_id: str) -> KeptRun:
@@ -125,7 +209,8 @@ def compare(earlier: KeptRun, later: KeptRun) -> Comparison:
         str(plans.parameters(run.classes.plan, "ABC")["abc.basis"]) for run in (earlier, later)
         if run.classes.plan["methods"].get("ABC", {}).get("included")
     ]
-    return Comparison(levels.named(result, level), header, rows, shared, bases)
+    unit = "stocking_points" if level.stocking_points else "items"
+    return Comparison(levels.named(result, level), header, rows, shared, bases, unit)
 
 
 def _shared(before: ClassesFile, after: ClassesFile) -> list[Segmentation]:
