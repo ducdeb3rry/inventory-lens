@@ -192,4 +192,24 @@ TEXT: dict[str, str] = {
     "value.ved_source.rule": "quy tắc",
     "value.ved_source.Analyst label": "nhãn của Analyst",
     "value.ved_source.proposal": "đề xuất",
+
+    "sheet.class_changes": "Thay đổi nhóm",
+    "column.change": "Thay đổi",
+    "column.change.meaning": (
+        "Cho biết nhóm của dòng này có thay đổi giữa hai lần chạy phân nhóm được so sánh "
+        "hay không, hoặc dòng này chỉ có ở lần chạy sau, hoặc chỉ có ở lần chạy trước."
+    ),
+    "value.change.changed": "đã đổi",
+    "value.change.new": "mới ở lần chạy sau",
+    "value.change.gone": "không còn ở lần chạy sau",
+    "changes.from": "{column}, lần chạy trước {run}",
+    "changes.from.meaning": (
+        "{column} trong lần chạy phân nhóm {run}, lần chạy trước trong hai lần được so sánh. "
+        "Để trống khi dòng này không có trong lần chạy đó hoặc không có nhóm ở đó."
+    ),
+    "changes.to": "{column}, lần chạy sau {run}",
+    "changes.to.meaning": (
+        "{column} trong lần chạy phân nhóm {run}, lần chạy sau trong hai lần được so sánh. "
+        "Để trống khi dòng này không có trong lần chạy đó hoặc không có nhóm ở đó."
+    ),
 }

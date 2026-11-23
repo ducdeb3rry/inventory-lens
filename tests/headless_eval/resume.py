@@ -67,6 +67,11 @@ async def _replay(earlier: dict[str, Any], workspace: Path, sources: dict[str, P
         await call("set_output_language", workspace=path,
                    language=earlier.get("output_language", "english"))
         await call("run_segmentation", workspace=path)
+        # Later runs, each after the Analyst changed the plan and confirmed it again.
+        for later in earlier.get("later_runs") or []:
+            await call("update_segmentation_plan", workspace=path, changes=later["changes"])
+            await call("confirm_segmentation_plan", workspace=path)
+            await call("run_segmentation", workspace=path)
 
 
 def log_length(workspace: Path) -> int:

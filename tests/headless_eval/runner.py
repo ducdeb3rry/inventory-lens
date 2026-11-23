@@ -22,7 +22,7 @@ from headless_eval.plugin import (
     PLUGIN_ROOT, SKILL, ClaudeCode, TurnResult, Usage, clean_environment)
 from headless_eval.report import RunOutcome
 from headless_eval.resume import log_length, replay_earlier_session
-from headless_eval.sheets import LookUpExpected, PersonaSheet
+from headless_eval.sheets import CompareExpected, LookUpExpected, PersonaSheet
 from synthetic import generate
 
 
@@ -84,8 +84,8 @@ def run_organization(
                 # Such as a usage limit: the Analyst must never be handed it as a reply.
                 ended = f"error: plugin: {result.reply or 'the turn failed'}"[:300]
                 break
-            if isinstance(sheet.expected, LookUpExpected):
-                if _looked_up(project_dir, resumed):
+            if isinstance(sheet.expected, (LookUpExpected, CompareExpected)):
+                if _answered(project_dir, resumed, ANSWERING_TOOL[type(sheet.expected)]):
                     ended = "question answered"
                     break
             elif _plan_confirmed(project_dir):
@@ -183,13 +183,17 @@ def _host_tool_inputs(result: TurnResult) -> list[str]:
     return inputs
 
 
-def _looked_up(project_dir: Path, resumed: Resumed | None) -> bool:
-    """Whether look_up_items has answered in this conversation: the question is answered."""
+# The tool that answers the question of a look-up or a Run Comparison scenario.
+ANSWERING_TOOL = {LookUpExpected: "look_up_items", CompareExpected: "compare_segmentation_runs"}
+
+
+def _answered(project_dir: Path, resumed: Resumed | None, tool: str) -> bool:
+    """Whether `tool` has answered in this conversation: the question is answered."""
     workspace = find_workspace(project_dir)
     if workspace is None:
         return False
     start = resumed.log_entries if resumed else 0
-    return any(e.ok and e.tool == "look_up_items" for e in read_log(workspace, [])[start:])
+    return any(e.ok and e.tool == tool for e in read_log(workspace, [])[start:])
 
 
 def _log_length(project_dir: Path) -> int:

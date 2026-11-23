@@ -175,4 +175,24 @@ TEXT: dict[str, str] = {
     "value.ved_source.rule": "rule",
     "value.ved_source.Analyst label": "Analyst label",
     "value.ved_source.proposal": "proposal",
+
+    "sheet.class_changes": "Class changes",
+    "column.change": "Change",
+    "column.change.meaning": (
+        "Whether the row's class changed between the two Segmentation Runs compared, or the "
+        "row is only in the later run, or only in the earlier one."
+    ),
+    "value.change.changed": "changed",
+    "value.change.new": "new in the later run",
+    "value.change.gone": "gone from the later run",
+    "changes.from": "{column}, earlier run {run}",
+    "changes.from.meaning": (
+        "{column} in Segmentation Run {run}, the earlier of the two runs compared. Empty "
+        "when the row is not in that run or has no class there."
+    ),
+    "changes.to": "{column}, later run {run}",
+    "changes.to.meaning": (
+        "{column} in Segmentation Run {run}, the later of the two runs compared. Empty when "
+        "the row is not in that run or has no class there."
+    ),
 }

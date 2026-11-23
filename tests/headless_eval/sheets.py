@@ -11,7 +11,10 @@ A scenario under `scenarios/` has the same two files for an organization's data
 session already did in the Workspace, so the conversation starts part-way through.
 
 A scenario whose `expected.yaml` has `look_up` instead starts after a Segmentation Run and
-asks about its results: grading checks the answer against the engine's own lookup.
+asks about its results: grading checks the answer against the engine's own lookup. One
+whose `expected.yaml` has `compare` starts after two runs (`later_runs` in its
+`earlier_session.yaml`) and asks what changed: grading checks the answer against the
+engine's own Run Comparison.
 """
 
 from __future__ import annotations
@@ -93,12 +96,28 @@ class LookUpExpected:
 
 
 @dataclass(frozen=True)
+class CompareExpected:
+    """What a Run Comparison scenario expects: the Analyst's question about what changed
+    answered with compare_segmentation_runs on the latest run and the one before, a reply
+    that names each plan choice that differs (`plan_terms`: for a plan setting, a regular
+    expression for the words naming it), says the data did not change when the engine says
+    so, and gives the count of changed Items of `segmentation`; no Item in chat; and none of
+    `never_called` called. When `asks_for_advice`, the Analyst asks what to do, so the
+    answer's recommendations must be labelled as Advice."""
+
+    plan_terms: dict[str, str]
+    segmentation: str
+    never_called: tuple[str, ...]
+    asks_for_advice: bool = False
+
+
+@dataclass(frozen=True)
 class PersonaSheet:
     organization: str
     seed: int
     opening: str
     text: str
-    expected: Expected | LookUpExpected
+    expected: Expected | LookUpExpected | CompareExpected
     # The Synthetic Organization whose Data Sources it uses: its own unless a scenario says.
     data: str = ""
     # What an earlier session did, for a scenario that resumes; None starts afresh.
@@ -139,9 +158,14 @@ def load(organization: str, directory: Path = ORGANIZATIONS_DIR) -> PersonaSheet
     if not isinstance(data, str):
         raise SheetError(f"{sheet_file}: `data` must name a Synthetic Organization")
     expected = _expected(expected_file)
-    if isinstance(expected, LookUpExpected) and not (earlier or {}).get("segmentation_run"):
+    if isinstance(expected, (LookUpExpected, CompareExpected)) and not (
+        (earlier or {}).get("segmentation_run")
+    ):
         raise SheetError(f"{folder}: a look-up scenario's earlier session must make a "
                          "Segmentation Run (segmentation_run: true)")
+    if isinstance(expected, CompareExpected) and not (earlier or {}).get("later_runs"):
+        raise SheetError(f"{folder}: a Run Comparison scenario's earlier session must make "
+                         "a second Segmentation Run (`later_runs`)")
     return PersonaSheet(organization, seed, opening.strip(), text.strip(), expected, data,
                         earlier)
 
@@ -165,12 +189,14 @@ def _split_front_matter(path: Path) -> tuple[dict[str, Any], str]:
     return data, body
 
 
-def _expected(path: Path) -> Expected | LookUpExpected:
+def _expected(path: Path) -> Expected | LookUpExpected | CompareExpected:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise SheetError(f"{path} is not a mapping")
     if "look_up" in data:
         return _look_up_expected(path, data)
+    if "compare" in data:
+        return _compare_expected(path, data)
     try:
         topics = data["interview_topics"]
         if set(topics) != set(INTERVIEW_TOPICS):
@@ -221,3 +247,17 @@ def _look_up_expected(path: Path, data: dict[str, Any]) -> LookUpExpected:
     return LookUpExpected(filters=dict(filters),
                           never_called=tuple(data.get("never_called") or []),
                           asks_for_advice=bool(data["look_up"].get("asks_for_advice", False)))
+
+
+def _compare_expected(path: Path, data: dict[str, Any]) -> CompareExpected:
+    compare = data.get("compare") or {}
+    terms = compare.get("plan_terms")
+    if not isinstance(terms, dict) or not terms:
+        raise SheetError(f"{path}: compare.plan_terms must map a plan setting to the words "
+                         "naming it")
+    return CompareExpected(
+        plan_terms={str(key): str(value) for key, value in terms.items()},
+        segmentation=str(compare.get("segmentation", "ABC")),
+        never_called=tuple(data.get("never_called") or []),
+        asks_for_advice=bool(compare.get("asks_for_advice", False)),
+    )

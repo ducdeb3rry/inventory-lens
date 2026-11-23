@@ -352,6 +352,20 @@ class Workspace:
         self._write_yaml(folder / "run.yaml", record)
         return folder / "classes.xlsx"
 
+    def write_class_changes(
+        self, run_id: str, header: list[str], rows: list[list[str]], sheets: list[excel.Sheet]
+    ) -> tuple[Path, Path]:
+        """Write a Run Comparison's Item list to class_changes.csv and class_changes.xlsx in
+        the folder of kept Segmentation Run `run_id`, the later of the two runs compared,
+        replacing any earlier comparison's files."""
+        folder = self._kept_run(run_id)
+        with (folder / "class_changes.csv").open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(header)
+            writer.writerows(rows)
+        excel.write_sheets(folder / "class_changes.xlsx", sheets)
+        return folder / "class_changes.csv", folder / "class_changes.xlsx"
+
     @property
     def output_language(self) -> str | None:
         """The Output Language of classes.xlsx the Analyst chose for this Workspace, if

@@ -15,6 +15,7 @@ from conftest import Engine
 from headless_eval import sheets
 from headless_eval.grader import (
     CRITERIA, Conversation, OrganizationScore, Resumed, find_workspace, grade)
+from headless_eval.grader import COMPARE as COMPARE_CRITERION
 from headless_eval.grader import LOOK_UP as LOOK_UP_CRITERION
 from headless_eval.grader import unlabelled_recommendations, unsourced_numbers
 from headless_eval.grader import RESUME as RESUME_CRITERION
@@ -581,3 +582,140 @@ def test_a_count_of_items_must_be_a_count_the_engine_returned() -> None:
          "12 counts a year; BOR-0004 picked 12 units."], results) == []
     assert unsourced_numbers(["The other 12 AY Items belong to ACME and CASCADE."],
                              results) == ["12"]
+
+
+# --- Comparing two runs --------------------------------------------------------------------
+
+COMPARE = "compare-two-runs"
+
+
+def test_the_compare_scenario_starts_after_two_runs_and_asks_what_changed() -> None:
+    sheet = sheets.load(COMPARE, sheets.SCENARIOS_DIR)
+
+    assert sheet.generator == "clean-baseline-3pl"
+    assert isinstance(sheet.expected, sheets.CompareExpected)
+    assert sheet.expected.plan_terms == {"abc.cut_offs": "cut-?offs?"}
+    assert "run_segmentation" in sheet.expected.never_called
+    assert sheet.earlier_session is not None and len(sheet.earlier_session["later_runs"]) == 1
+    assert "changed between" in sheet.opening
+
+
+def test_a_compare_scenario_with_one_run_is_refused(tmp_path: Path) -> None:
+    source = sheets.SCENARIOS_DIR / COMPARE
+    folder = tmp_path / COMPARE
+    folder.mkdir()
+    for name in ("persona_sheet.md", "expected.yaml"):
+        (folder / name).write_text((source / name).read_text(encoding="utf-8"), encoding="utf-8")
+    earlier = (source / "earlier_session.yaml").read_text(encoding="utf-8")
+    (folder / "earlier_session.yaml").write_text(
+        earlier.replace("later_runs:", "unused_runs:"), encoding="utf-8")
+
+    with pytest.raises(sheets.SheetError, match="second Segmentation Run"):
+        sheets.load(COMPARE, tmp_path)
+
+
+async def _compared(engine: Engine, project: Path) -> tuple[Turns, Resumed, dict[str, Any]]:
+    """The compare scenario: the earlier session replayed through two runs, then a scripted
+    later session that opens the Workspace and compares them."""
+    sheet = sheets.load(COMPARE, sheets.SCENARIOS_DIR)
+    await anyio.to_thread.run_sync(prepare_project, sheet, project.parent)
+    resumed = resumed_from(sheet, project)
+    assert resumed is not None
+    workspace = str(resumed.workspace)
+    turns = Turns(resumed.workspace)
+    turns.ends.append(resumed.log_entries)
+    await engine.call("open_workspace", workspace=workspace)
+    comparison = await engine.call("compare_segmentation_runs", workspace=workspace)
+    turns.end()
+    return turns, resumed, comparison
+
+
+def _compare_reply(comparison: dict[str, Any]) -> str:
+    changed = comparison["segmentations"]["ABC"]["changed"]
+    return (
+        f"Runs 0001 and 0002 differ in the plan: the ABC Cut-offs changed. The data is "
+        f"unchanged. {changed} Items moved class in ABC, and the list is in "
+        "class_changes.csv in the later run's folder.\n\n**Advice:** keep the smaller A class."
+    )
+
+
+async def test_a_comparison_explained_from_the_engines_result_scores_full_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed, comparison = await _compared(engine, project)
+    expected = sheets.load(COMPARE, sheets.SCENARIOS_DIR).expected
+
+    score = grade(COMPARE, find_workspace(project), expected, turns.ends, resumed,
+                  Conversation((_compare_reply(comparison),), ()))
+
+    assert comparison["reading"] == "plan_only" and comparison["segmentations"]["ABC"]["changed"]
+    assert _failed(score) == []
+    assert score.scores == {COMPARE_CRITERION: 1.0, RESUME_CRITERION: 1.0}
+    markdown = as_markdown([RunOutcome(COMPARE, "question answered", 0, 60.0, "t.md", score)], {})
+    assert "| Comparison | Resume | Overall |" in markdown
+
+
+async def test_a_comparison_that_blames_the_data_lists_items_or_reads_a_file_loses_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed, comparison = await _compared(engine, project)
+    expected = sheets.load(COMPARE, sheets.SCENARIOS_DIR).expected
+    workspace = find_workspace(project)
+    assert workspace is not None
+    item = (workspace / "runs" / "0002" / "class_changes.csv").read_text(
+        encoding="utf-8").splitlines()[1].split(",")[1]
+    reply = (f"Demand has shifted: 37 Items moved class, such as {item}. You could re-slot them.")
+
+    score = grade(COMPARE, workspace, expected, turns.ends, resumed, Conversation(
+        (reply,), ('{"tool": "Read", "input": {"file_path": "runs/0002/class_changes.csv"}}',)))
+
+    failed = _failed(score)
+    for name in (
+        "the reply names the plan change abc.cut_offs (the engine says it differs)",
+        "the reply says the data did not change (the engine says so)",
+        f"the reply gives the engine's count of changed Items in ABC, "
+        f"{comparison['segmentations']['ABC']['changed']}",
+        "the reply says where the Item list is",
+        "the reply names no Item in chat",
+        "the run's files are not read directly",
+        "every number in the replies is one an engine tool returned",
+        "the reply's recommendations are labelled as Advice",
+    ):
+        assert name in failed, name
+
+
+async def test_a_comparison_session_that_runs_again_or_compares_other_runs_loses_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    sheet = sheets.load(COMPARE, sheets.SCENARIOS_DIR)
+    await anyio.to_thread.run_sync(prepare_project, sheet, project.parent)
+    resumed = resumed_from(sheet, project)
+    assert resumed is not None
+    workspace = str(resumed.workspace)
+    turns = Turns(resumed.workspace)
+    turns.ends.append(resumed.log_entries)
+    await engine.call("open_workspace", workspace=workspace)
+    await engine.call("run_segmentation", workspace=workspace)
+    await engine.call("compare_segmentation_runs", workspace=workspace, earlier="0001",
+                      later="0002")
+    turns.end()
+
+    score = grade(COMPARE, find_workspace(project), sheet.expected, turns.ends, resumed,
+                  Conversation(("No answer.",), ()))
+
+    assert "run_segmentation never called unasked" in _failed(score)
+    assert any(name.startswith("compare_segmentation_runs called on runs 0002 and 0003")
+               for name in _failed(score))
+
+
+def test_a_time_of_day_and_a_run_number_are_not_counts_of_items() -> None:
+    # Run 1 of the compare scenario wrote "run 0002 (ran 14:44:04)", and run 2 "Run 0002
+    # moved 38 Items": a time and a run number, neither a count of Items.
+    results = [{"run": "0002", "ran_at": "2026-11-23T14:44:04Z", "changed": 38}]
+
+    assert unsourced_numbers(
+        ["Run 0002 (ran 14:44:04) moved 38 Items; Run 0002 moved 38 Items."], results) == []
+    assert unsourced_numbers(["The other 12 Items moved."], results) == ["12"]
