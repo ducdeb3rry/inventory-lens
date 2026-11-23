@@ -13,7 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from inventory_lens import (
     criticality, data_sources, defaults, discrepancies, field_mapping, interview, landscape,
-    plans, policies, profiler, segmentation,
+    plans, policies, profiler, results, segmentation,
 )
 from inventory_lens import report
 from inventory_lens.canonical import ConfirmedMapping
@@ -777,6 +777,85 @@ def create_server() -> MCPServer:
             }
             for run in opened.runs()
         ]}
+
+    @tool
+    def read_segmentation_run(workspace: str, run: str | None = None) -> dict[str, Any]:
+        """Read a kept Segmentation Run back as saved in its folder: the latest run, or
+        the run numbered `run` (such as "0002" or "2"). Returns its `run` number, `ran_at`,
+        `folder`, `segmentation_level`, `defaults_version`, the Analyst's `overrides`, its
+        `plan_summary` (as list_segmentation_runs gives it), its `class_summary` and its
+        `class_policies` (with `policy_library_version`), exactly as run_segmentation
+        returned them, and the `advice` recorded on it with record_advice, by segmentation
+        and class. `runs` lists every run kept. Nothing is computed again: these are the
+        run's own results, whatever the data or the Defaults are now. Refused for a run
+        number the Workspace does not keep, naming those it does. Report the numbers as
+        returned; for the Items or Stocking Points in a class, call look_up_items."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        run_id = results.run_id(run) if run is not None else opened.latest_run()
+        kept = opened.run(run_id)
+        has_policies = opened.has_class_policies(run_id)
+        policy_text = None if has_policies else (
+            f"Segmentation Run {run_id} was made before runs kept Class Policies, so it has "
+            "none. Run the Segmentation Plan again for Class Policies."
+        )
+        return {
+            "run": run_id,
+            "ran_at": kept["ran_at"],
+            "folder": str(opened.run_folder(run_id)),
+            "segmentation_level": kept["plan"]["choices"]["segmentation_level"]["value"],
+            "defaults_version": kept["defaults_version"],
+            "policy_library_version": kept.get("policy_library_version"),
+            "overrides": kept.get("overrides", {}),
+            "plan_summary": plans.summary(kept["plan"]),
+            "class_summary": opened.class_summary(run_id),
+            "class_policies": opened.class_policies(run_id) if has_policies else None,
+            **({"no_class_policies": policy_text} if policy_text else {}),
+            "advice": results.advice(opened.advice(run_id)),
+            "runs": [str(entry["run"]) for entry in opened.runs()],
+        }
+
+    @tool
+    def look_up_items(
+        workspace: str, run: str | None = None, client: str | None = None,
+        item_code: str | None = None, site: str | None = None,
+        classes: dict[str, str] | None = None, lifecycle_class: str | None = None,
+        page: int = 1,
+    ) -> dict[str, Any]:
+        """Look up the Items, or at the Stocking Point level the Stocking Points, of a kept
+        Segmentation Run: the latest, or the run numbered `run`. Only those matching every
+        filter given are found:
+        - `client` and `item_code`: exactly as the classes file gives them; an item code
+          alone finds it under every Client that uses it;
+        - `site`: a Stocking Point's Site, only for a run at the stocking_points level;
+        - `classes`: a class for each method or Combined Segmentation the run applied,
+          such as {"ABC": "A"}, {"ABC": "A", "XYZ": "X"} or a Combined Segmentation cell,
+          {"ABC-XYZ": "AX"};
+        - `lifecycle_class`: New or Obsolete. An Item kept out of a method by its
+          Lifecycle Class has no class in that method, nor a joint class using it.
+        Results come a page at a time, `page_size` (50) per page, in the classes file's
+        order: `total` found, `page`, `pages`, and `next_page` to pass as `page` for the
+        rest (null on the last page). Each of `items` (or `stocking_points`) is its row of
+        the run's classes file: what identifies it, its `lifecycle_class`, each method's
+        values and class, and each joint class, an empty cell as null. `filters` gives the
+        filters as applied. A filter the run cannot have (a method it did not apply, a
+        class that method does not have, a Site at an Item level) is refused, naming what
+        the run has. Report the counts and Items as returned, and say how many there are
+        in all when only a page is shown."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        run_id = results.run_id(run) if run is not None else opened.latest_run()
+        kept = opened.run(run_id)
+        header, rows = opened.classes(run_id)
+        found = results.ClassesFile(kept["plan"], header, rows).look_up(
+            client=client, item_code=item_code, site=site, classes=classes,
+            lifecycle_class=lifecycle_class, page=page,
+        )
+        return {
+            "run": run_id,
+            "segmentation_level": kept["plan"]["choices"]["segmentation_level"]["value"],
+            **found,
+        }
 
     return server
 

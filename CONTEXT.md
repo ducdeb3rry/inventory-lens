@@ -243,7 +243,7 @@ The curated default Class Policies that Inventory Lens ships with in the Default
 _Avoid_: Playbook, rulebook
 
 **Advice**:
-Context-specific guidance the LLM adds to a Class Policy, always labelled as Advice and never containing policy numbers.
+Context-specific guidance the LLM adds to a Class Policy, or gives on what to do with the Items of a class, always labelled as Advice and never containing policy numbers. It is saved with a Segmentation Run's Class Policies only when the Analyst asks.
 _Avoid_: Insight, recommendation, tip
 
 ## Quality

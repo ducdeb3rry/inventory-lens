@@ -1,5 +1,6 @@
 """Resuming: replay an earlier session through the engine, so that a conversation starts
-with a Workspace part-way through Discovery, as an Analyst coming back would find it.
+with a Workspace part-way through Discovery, or after a Segmentation Run, as an Analyst
+coming back would find it.
 
 The earlier session runs in-process against this checkout's engine, with no model: it
 does exactly what the scenario's `earlier_session.yaml` says, through the MCP tools.
@@ -47,7 +48,22 @@ async def _replay(earlier: dict[str, Any], workspace: Path, sources: dict[str, P
         await call("confirm_field_mapping", workspace=path)
         for answer in earlier.get("interview_answers") or []:
             await call("record_interview_answer", workspace=path, topic=answer["topic"],
-                       answer=answer["answer"])
+                       answer=answer["answer"],
+                       **({"target_kpis": answer["target_kpis"]} if "target_kpis" in answer
+                          else {}))
+        for status in earlier.get("topic_statuses") or []:
+            await call("set_interview_topic_status", workspace=path, topic=status["topic"],
+                       status=status["status"], reason=status["reason"])
+        if not earlier.get("segmentation_run"):
+            return
+        # Carried on to a Segmentation Run: every Confirmation as the Analyst gave it.
+        await call("summarize_data_landscape", workspace=path)
+        await call("confirm_data_landscape", workspace=path)
+        await call("complete_discovery", workspace=path)
+        await call("check_feasibility", workspace=path)
+        await call("draft_segmentation_plan", workspace=path)
+        await call("confirm_segmentation_plan", workspace=path)
+        await call("run_segmentation", workspace=path)
 
 
 def log_length(workspace: Path) -> int:

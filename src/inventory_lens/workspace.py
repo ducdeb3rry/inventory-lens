@@ -385,6 +385,36 @@ class Workspace:
                 kept.append({**record, "plan": self._read_yaml(folder / "plan.yaml")})
         return kept
 
+    def latest_run(self) -> str:
+        """The number of the latest Segmentation Run kept, refused when there is none."""
+        kept = self.runs()
+        if not kept:
+            raise WorkspaceError(
+                "There is no Segmentation Run yet in this Workspace, so there are no results "
+                "to read back. A run is made with run_segmentation, only when the Analyst "
+                "asks for one."
+            )
+        return str(kept[-1]["run"])
+
+    def run(self, run_id: str) -> dict[str, Any]:
+        """Kept Segmentation Run `run_id`'s record from run.yaml, with the frozen copy of the
+        plan it used as `plan`."""
+        folder = self._kept_run(run_id)
+        return {**self._read_yaml(folder / "run.yaml"),
+                "plan": self._read_yaml(folder / "plan.yaml")}
+
+    def class_summary(self, run_id: str) -> dict[str, Any]:
+        return self._read_yaml(self._kept_run(run_id) / "class_summary.yaml")
+
+    def has_class_policies(self, run_id: str) -> bool:
+        return (self._kept_run(run_id) / "class_policies.yaml").is_file()
+
+    def classes(self, run_id: str) -> tuple[list[str], list[list[str]]]:
+        """Kept Segmentation Run `run_id`'s classes file: its header and rows, as text."""
+        with (self._kept_run(run_id) / "classes.csv").open(newline="", encoding="utf-8") as stream:
+            header, *rows = list(csv.reader(stream))
+        return header, rows
+
     def data_landscape(self) -> dict[str, Any]:
         return self._read_yaml(self._landscape_file) if self._landscape_file.exists() else {}
 

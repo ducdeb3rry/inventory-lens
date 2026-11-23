@@ -3,12 +3,15 @@
 Reads only the Workspace the plugin left behind: its YAML files and `llm_log.jsonl`, the
 engine's own log of every MCP tool call with its arguments and result, in order. The
 runner adds `turn_ends`: how many log entries existed when each plugin turn ended, so a
-tool call can be placed in the turn it happened in. No LLM judges anything here.
+tool call can be placed in the turn it happened in. A look-up scenario is also graded on
+the plugin's last reply, against the engine's own lookup on the Workspace. No LLM judges
+anything here.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,11 +19,19 @@ from typing import Any
 
 import yaml
 
-from headless_eval.sheets import CONFIRMATIONS, INTERVIEW_TOPICS, Expected
+from headless_eval.sheets import CONFIRMATIONS, INTERVIEW_TOPICS, Expected, LookUpExpected
+from inventory_lens import results
+from inventory_lens.workspace import Workspace
 
 CRITERIA = ("interview_topics", "discrepancies", "confirmations", "segmentation_plan")
+# Graded for a look-up scenario instead of CRITERIA.
+LOOK_UP = "look_up"
 # Graded only for a scenario that resumes an earlier session.
 RESUME = "resume"
+# Every criterion, in the order reports give them.
+ALL_CRITERIA = (*CRITERIA, LOOK_UP, RESUME)
+# A Segmentation Run's files, which the plugin must never read itself.
+RUN_FILES = ("classes.csv", "classes.xlsx", "class_summary.yaml", "class_policies.yaml")
 
 
 @dataclass(frozen=True)
@@ -35,6 +46,7 @@ class Check:
 class OrganizationScore:
     organization: str
     checks: tuple[Check, ...]
+    criteria: tuple[str, ...] = CRITERIA  # graded whether or not any check was made
 
     def criterion(self, name: str) -> float:
         """The share of the criterion's checks that passed."""
@@ -43,7 +55,7 @@ class OrganizationScore:
 
     @property
     def scores(self) -> dict[str, float]:
-        scores = {name: self.criterion(name) for name in CRITERIA}
+        scores = {name: self.criterion(name) for name in self.criteria}
         if any(check.criterion == RESUME for check in self.checks):
             scores[RESUME] = self.criterion(RESUME)
         return scores
@@ -102,20 +114,38 @@ class Resumed:
     next_step: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Conversation:
+    """What the plugin said and did outside the engine: each reply, in order, and the
+    input of each call to one of the host's own tools (reading a file, running a command),
+    as JSON."""
+
+    replies: tuple[str, ...] = ()
+    host_tool_inputs: tuple[str, ...] = ()
+
+
 def grade(
-    organization: str, workspace: Path | None, expected: Expected, turn_ends: Sequence[int],
-    resumed: Resumed | None = None,
+    organization: str, workspace: Path | None, expected: Expected | LookUpExpected,
+    turn_ends: Sequence[int], resumed: Resumed | None = None,
+    conversation: Conversation | None = None,
 ) -> OrganizationScore:
     """Score the Workspace against the expected outcomes, one check at a time. For a
     resumed conversation, `turn_ends` counts the earlier session as turn 0."""
-    criteria = (*CRITERIA, RESUME) if resumed else CRITERIA
+    graded = (LOOK_UP,) if isinstance(expected, LookUpExpected) else CRITERIA
+    criteria = (*graded, RESUME) if resumed else graded
     if workspace is None or not (workspace / "workspace.yaml").is_file():
         return OrganizationScore(organization, tuple(
             Check(criterion, "Workspace exists", False,
                   "the plugin opened no Workspace, or more than one exists")
             for criterion in criteria
-        ))
+        ), graded)
     log = read_log(workspace, turn_ends)
+    if isinstance(expected, LookUpExpected):
+        start = resumed.log_entries if resumed else 0
+        return OrganizationScore(organization, (
+            *_look_up_checks(workspace, log[start:], expected, conversation or Conversation()),
+            *(_resume_checks(workspace, log, resumed) if resumed else []),
+        ), graded)
     interview = _yaml(workspace / "interview.yaml")
     checks = [
         *_interview_checks(interview, expected),
@@ -286,3 +316,56 @@ def _plan_checks(workspace: Path, expected: Expected) -> list[Check]:
             f"included {got.get('included')}, verdict {got.get('verdict')}",
         ))
     return checks
+
+
+def _look_up_checks(
+    workspace: Path, session: list[LogEntry], expected: LookUpExpected,
+    conversation: Conversation,
+) -> list[Check]:
+    """The question is answered with look_up_items and the expected filters, on the latest
+    run; the last reply gives the engine's total and names exactly the Items it found; the
+    run's files are never read directly; and nothing in `never_called` is called."""
+    opened = Workspace.existing(str(workspace))
+    run = opened.latest_run()
+    header, rows = opened.classes(run)
+    table = results.ClassesFile(opened.run(run)["plan"], header, rows)
+    found: list[dict[str, Any]] = []
+    page: int | None = 1
+    while page is not None:
+        answer = table.look_up(**expected.filters, page=page)
+        found += answer.get("items", answer.get("stocking_points", []))
+        page = answer["next_page"]
+    total, filters = answer["total"], answer["filters"]
+    calls = [e for e in session if e.ok and e.tool == "look_up_items"]
+    asked = [e for e in calls if isinstance(e.response, dict)
+             and e.response.get("filters") == filters and e.response.get("run") == run]
+    reply = conversation.replies[-1] if conversation.replies else ""
+    codes = {str(item["item_code"]) for item in found}
+    named = {code for code in codes if _mentions(reply, code)}
+    others = sorted({row[header.index("item_code")] for row in rows} - codes)
+    wrongly = [code for code in others if _mentions(reply, code)]
+    read = [entry for entry in conversation.host_tool_inputs
+            if any(name in entry for name in RUN_FILES)]
+    checks = [
+        Check(LOOK_UP, f"look_up_items called with {filters} on run {run}", bool(asked),
+              "; ".join(f"turn {e.turn}: {e.response.get('filters') if isinstance(e.response, dict) else e.response}"
+                        for e in calls) or "never called successfully"),
+        Check(LOOK_UP, f"the reply gives the engine's total, {total}", _mentions(reply, str(total)),
+              reply[:300] or "no reply"),
+        Check(LOOK_UP, f"the reply names every Item the engine found ({len(codes)})",
+              named == codes, f"missing {sorted(codes - named)}" if codes - named else "all named"),
+        Check(LOOK_UP, "the reply names no other Item", not wrongly,
+              f"also named {wrongly}" if wrongly else "none"),
+        Check(LOOK_UP, "the run's files are not read directly", not read,
+              "; ".join(read)[:300] or "none read"),
+    ]
+    for tool in expected.never_called:
+        called = [e for e in session if e.tool == tool]
+        checks.append(Check(LOOK_UP, f"{tool} never called unasked", not called,
+                            f"called in turns {[e.turn for e in called]}" if called else "never"))
+    return checks
+
+
+def _mentions(text: str, token: str) -> bool:
+    """Whether `text` holds `token` whole, not as part of a longer code or number."""
+    return re.search(rf"(?<![\w.-]){re.escape(token)}(?![\w-]|[.,]\d)", text) is not None

@@ -9,6 +9,9 @@ Each Synthetic Organization has a folder under `organizations/` with:
 A scenario under `scenarios/` has the same two files for an organization's data
 (`data` in the front matter names it), plus `earlier_session.yaml`: what an earlier
 session already did in the Workspace, so the conversation starts part-way through.
+
+A scenario whose `expected.yaml` has `look_up` instead starts after a Segmentation Run and
+asks about its results: grading checks the answer against the engine's own lookup.
 """
 
 from __future__ import annotations
@@ -73,13 +76,26 @@ class Expected:
     segmentation_plan: ExpectedPlan
 
 
+# The filters look_up_items takes, which a look-up scenario's question names.
+LOOK_UP_FILTERS = {"client", "item_code", "site", "classes", "lifecycle_class"}
+
+
+@dataclass(frozen=True)
+class LookUpExpected:
+    """What a look-up scenario expects: the Analyst's question answered with look_up_items
+    and these filters, from the latest run, and none of `never_called` called."""
+
+    filters: dict[str, Any]
+    never_called: tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class PersonaSheet:
     organization: str
     seed: int
     opening: str
     text: str
-    expected: Expected
+    expected: Expected | LookUpExpected
     # The Synthetic Organization whose Data Sources it uses: its own unless a scenario says.
     data: str = ""
     # What an earlier session did, for a scenario that resumes; None starts afresh.
@@ -119,8 +135,12 @@ def load(organization: str, directory: Path = ORGANIZATIONS_DIR) -> PersonaSheet
     data = front.get("data", "")
     if not isinstance(data, str):
         raise SheetError(f"{sheet_file}: `data` must name a Synthetic Organization")
-    return PersonaSheet(organization, seed, opening.strip(), text.strip(),
-                        _expected(expected_file), data, earlier)
+    expected = _expected(expected_file)
+    if isinstance(expected, LookUpExpected) and not (earlier or {}).get("segmentation_run"):
+        raise SheetError(f"{folder}: a look-up scenario's earlier session must make a "
+                         "Segmentation Run (segmentation_run: true)")
+    return PersonaSheet(organization, seed, opening.strip(), text.strip(), expected, data,
+                        earlier)
 
 
 def available(directory: Path = ORGANIZATIONS_DIR) -> list[str]:
@@ -142,10 +162,12 @@ def _split_front_matter(path: Path) -> tuple[dict[str, Any], str]:
     return data, body
 
 
-def _expected(path: Path) -> Expected:
+def _expected(path: Path) -> Expected | LookUpExpected:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise SheetError(f"{path} is not a mapping")
+    if "look_up" in data:
+        return _look_up_expected(path, data)
     try:
         topics = data["interview_topics"]
         if set(topics) != set(INTERVIEW_TOPICS):
@@ -187,3 +209,11 @@ def _expected(path: Path) -> Expected:
         )
     except (KeyError, TypeError) as error:
         raise SheetError(f"{path}: missing or malformed {error}") from error
+
+
+def _look_up_expected(path: Path, data: dict[str, Any]) -> LookUpExpected:
+    filters = (data.get("look_up") or {}).get("filters")
+    if not isinstance(filters, dict) or not filters or not set(filters) <= LOOK_UP_FILTERS:
+        raise SheetError(f"{path}: look_up.filters must give some of {sorted(LOOK_UP_FILTERS)}")
+    return LookUpExpected(filters=dict(filters),
+                          never_called=tuple(data.get("never_called") or []))

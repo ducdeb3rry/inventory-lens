@@ -17,12 +17,12 @@ from typing import Any, Protocol
 import yaml
 
 from headless_eval.analyst import END
-from headless_eval.grader import Resumed, find_workspace, grade
+from headless_eval.grader import Conversation, Resumed, find_workspace, grade, read_log
 from headless_eval.plugin import (
     PLUGIN_ROOT, SKILL, ClaudeCode, TurnResult, Usage, clean_environment)
 from headless_eval.report import RunOutcome
 from headless_eval.resume import log_length, replay_earlier_session
-from headless_eval.sheets import PersonaSheet
+from headless_eval.sheets import LookUpExpected, PersonaSheet
 from synthetic import generate
 
 
@@ -58,6 +58,8 @@ def run_organization(
     plugin_seconds: list[float] = []
     analyst_seconds: list[float] = []
     usage = Usage()
+    replies: list[str] = []
+    host_tool_inputs: list[str] = []
     _append(transcript, f"# {sheet.organization}\n")
     try:
         while True:
@@ -73,13 +75,19 @@ def run_organization(
             turn = len(turn_ends)
             _write_stream(folder / f"plugin_turn_{turn:02d}.jsonl", result)
             turn_ends.append(_log_length(project_dir))
+            replies.append(result.reply)
+            host_tool_inputs += _host_tool_inputs(result)
             _append(transcript, f"\n## Plugin ({turn})\n\n"
                     f"_tools: {', '.join(_tools(result)) or 'none'}_\n\n{result.reply}\n")
             if result.is_error:
                 # Such as a usage limit: the Analyst must never be handed it as a reply.
                 ended = f"error: plugin: {result.reply or 'the turn failed'}"[:300]
                 break
-            if _plan_confirmed(project_dir):
+            if isinstance(sheet.expected, LookUpExpected):
+                if _looked_up(project_dir, resumed):
+                    ended = "question answered"
+                    break
+            elif _plan_confirmed(project_dir):
                 ended = "plan confirmed"
                 break
             if analyst_turns >= caps.max_analyst_turns:
@@ -101,7 +109,8 @@ def run_organization(
     workspace = find_workspace(project_dir)
     # The earlier session's log entries count as turn 0, before the conversation.
     graded_ends = [resumed.log_entries, *turn_ends] if resumed else turn_ends
-    score = grade(sheet.organization, workspace, sheet.expected, graded_ends, resumed)
+    score = grade(sheet.organization, workspace, sheet.expected, graded_ends, resumed,
+                  Conversation(tuple(replies), tuple(host_tool_inputs)))
     return RunOutcome(sheet.organization, ended, analyst_turns,
                       time.monotonic() - started, str(transcript), score,
                       tuple(plugin_seconds), tuple(analyst_seconds), usage)
@@ -156,6 +165,28 @@ def _tools(result: TurnResult) -> list[str]:
             if block.get("type") == "tool_use":
                 names.append(str(block["name"]).rsplit("__", 1)[-1])
     return names
+
+
+def _host_tool_inputs(result: TurnResult) -> list[str]:
+    """The input of each call to one of the host's own tools, not the engine's, as JSON."""
+    inputs = []
+    for event in result.stream:
+        if event.get("type") != "assistant":
+            continue
+        for block in event["message"]["content"]:
+            if block.get("type") == "tool_use" and not str(block["name"]).startswith("mcp__"):
+                inputs.append(json.dumps({"tool": block["name"], "input": block.get("input")},
+                                         ensure_ascii=False))
+    return inputs
+
+
+def _looked_up(project_dir: Path, resumed: Resumed | None) -> bool:
+    """Whether look_up_items has answered in this conversation: the question is answered."""
+    workspace = find_workspace(project_dir)
+    if workspace is None:
+        return False
+    start = resumed.log_entries if resumed else 0
+    return any(e.ok and e.tool == "look_up_items" for e in read_log(workspace, [])[start:])
 
 
 def _log_length(project_dir: Path) -> int:
