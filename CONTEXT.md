@@ -206,6 +206,14 @@ _Avoid_: Excluded method, disabled method, dropped method
 Applying a Segmentation Plan to the data to give each item its class. It happens only when the Analyst explicitly asks for it. Every Segmentation Run is kept, together with the plan it used and a fingerprint of the Data Sources.
 _Avoid_: Analysis, execution, job
 
+**Output Language**:
+The language of `classes.xlsx`, English or Vietnamese: its column headers, sheet names, percentages and Glossary Sheet. It is asked once per Workspace, when the Analyst first asks for a Segmentation Run, stored in the Workspace, and the Analyst can change it later; a kept run's `classes.xlsx` is then written again from the run's saved results. It is separate from the language the Analyst chats in. `classes.csv`, the YAML files and the Markdown files stay in English.
+_Avoid_: Locale, display language, report language
+
+**Glossary Sheet**:
+A sheet in `classes.xlsx` that explains in plain language each term the run uses: one entry per column present and per class value present, and the run's ABC Basis, with none for a Left-out Method. Its text is fixed, reviewed text shipped in the package in both Output Languages, never written by the LLM. A Combined Segmentation's cell, such as BZ, is explained from its two parts ("B in ABC, Z in XYZ"), not with text of its own.
+_Avoid_: Legend, data dictionary, key
+
 **Stale Plan**:
 A Segmentation Plan whose Data Sources have changed since it was proposed, so it needs Profiling again before the next Segmentation Run.
 _Avoid_: Outdated plan, invalid plan

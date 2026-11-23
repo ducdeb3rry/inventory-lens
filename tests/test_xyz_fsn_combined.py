@@ -324,7 +324,7 @@ async def test_the_analyst_adds_a_combined_segmentation_and_the_run_produces_its
     workbook = openpyxl.load_workbook(folder / "classes.xlsx", read_only=True)
     header = next(workbook.worksheets[0].iter_rows(values_only=True))
     workbook.close()
-    assert header[-2:] == ("abc_xyz_class", "abc_fsn_class")
+    assert header[-2:] == ("ABC-XYZ combined class", "ABC-FSN combined class")
 
 
 async def test_a_combined_segmentation_of_three_methods_nests_its_grid(

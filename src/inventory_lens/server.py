@@ -140,6 +140,7 @@ def create_server() -> MCPServer:
             "other_workspaces": [_found(other) for other in opened.neighbours()],
             "notice": NOTICE,
             "notice_acknowledged": opened.notice_acknowledged,
+            "output_language": opened.output_language,
             "interview": interview.progress(_interview(opened)),
             "discrepancies": discrepancies.recorded(opened.interview()),
             "data_landscape_confirmed": _confirmation_holds(opened),
@@ -645,8 +646,9 @@ def create_server() -> MCPServer:
         it was edited since the Analyst confirmed it. Refused for a Stale Plan, one whose
         Data Sources changed since it was drafted: offer the Analyst a fresh round of
         Profiling, as the refusal says. An Infeasible method runs only under the
-        Analyst's override of the reason it is Infeasible now. Writes the Item classes
-        and joint classes (CSV and Excel), the Class Summary (with each method's verdict and
+        Analyst's override of the reason it is Infeasible now. Refused until the
+        Analyst has chosen the Output Language (set_output_language). Writes the Item classes
+        and joint classes (CSV, and Excel in the Output Language with its Glossary Sheet), the Class Summary (with each method's verdict and
         any override applied, and a grid for each Combined Segmentation) and a frozen copy
         of the plan to a new folder under runs/, and returns the
         Class Summary. Also writes and returns the `class_policies` from the Policy Library
@@ -670,6 +672,7 @@ def create_server() -> MCPServer:
         counts `stocking_points`, with `sites`, each Site's own summary."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
+        language = opened.require_output_language()
         plan = opened.plan()
         plans.validate(plan)
         _require_not_stale(opened, plan)
@@ -705,15 +708,43 @@ def create_server() -> MCPServer:
         )
         run_id = opened.record_run(
             plan, result.header, result.rows, result.class_summary, result.overrides,
-            class_policies,
+            class_policies, language,
         )
         opened.write_class_policies(run_id, policies.render(run_id, class_policies, {})[0])
         return {
             "run": run_id,
             "folder": str(opened.run_folder(run_id)),
+            "output_language": language,
             "class_summary": result.class_summary,
             "class_policies": class_policies,
         }
+
+    @tool
+    def set_output_language(workspace: str, language: str) -> dict[str, Any]:
+        """Record the Output Language of this Workspace: the language of classes.xlsx
+        (its column headers, sheet names, Glossary Sheet), `english` or `vietnamese`.
+        Ask the Analyst once, when they first ask for a Segmentation Run (run_segmentation
+        is refused until it is set); call this again whenever they want another language.
+        It applies to Segmentation Runs from then on and leaves kept runs as they were
+        written: write a kept run's classes.xlsx again with render_classes_workbook.
+        classes.csv, the YAML files and the Markdown files are always English. Returns the
+        new `output_language` and the `previous` one (None if never set)."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        previous = opened.set_output_language(language)
+        return {"output_language": opened.output_language, "previous": previous}
+
+    @tool
+    def render_classes_workbook(workspace: str, run: str) -> dict[str, Any]:
+        """Write classes.xlsx of Segmentation Run `run` again in the Workspace's current
+        Output Language, from the results the run kept, with its Glossary Sheet. Call it
+        when the Analyst asks for a past run in their new language. classes.csv and the
+        rest of the run are untouched. Refused until the Output Language is set."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        language = opened.require_output_language()
+        path = opened.render_classes_workbook(run, language)
+        return {"run": run, "output_language": language, "path": str(path)}
 
     @tool
     def record_advice(
