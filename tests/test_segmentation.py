@@ -356,9 +356,11 @@ async def test_a_run_writes_classes_as_csv_and_excel_a_class_summary_and_a_froze
             for row in workbook.worksheets[0].iter_rows(values_only=True)
         ]
         workbook.close()
-        assert excel_rows[0] == csv_rows[0]
-        assert [row[:2] + row[-1:] for row in excel_rows] == [
-            row[:2] + row[-1:] for row in csv_rows
+        # classes.xlsx has readable headers in the Output Language; classes.csv does not.
+        assert excel_rows[0][:2] == ["Client", "Item code"]
+        assert csv_rows[0][:2] == ["client", "item_code"]
+        assert [row[:2] + row[-1:] for row in excel_rows[1:]] == [
+            row[:2] + row[-1:] for row in csv_rows[1:]
         ]
     assert confirmed_plan["status"] == "confirmed"
 

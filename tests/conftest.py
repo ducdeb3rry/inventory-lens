@@ -60,11 +60,17 @@ class Engine:
         return _text(result)
 
 
-async def acknowledged_workspace(engine: Engine, tmp_path: Path) -> str:
-    """Open a Workspace in `tmp_path` and acknowledge its notice, ready for Profiling."""
+async def acknowledged_workspace(
+    engine: Engine, tmp_path: Path, output_language: str | None = "english"
+) -> str:
+    """Open a Workspace in `tmp_path` and acknowledge its notice, ready for Profiling, with
+    its Output Language set (so that a Segmentation Run does not ask for it), unless
+    `output_language` is None."""
     workspace = str(tmp_path / "inventory-lens")
     await engine.call("open_workspace", workspace=workspace, create=True)
     await engine.call("acknowledge_notice", workspace=workspace)
+    if output_language is not None:
+        await engine.call("set_output_language", workspace=workspace, language=output_language)
     return workspace
 
 
