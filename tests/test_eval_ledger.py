@@ -22,9 +22,12 @@ SCENARIO = Run("gamma", "scenarios")
 SURFACE = Surface("Use the tools.", {"open_workspace": ("Opens.", {"type": "object"})})
 
 
-def _os_runtime() -> dict[str, str]:
-    """What a Windows Python needs to start (sockets, DLLs) when the PATH is otherwise scrubbed."""
-    return {k: v for k in ("SYSTEMROOT", "SystemRoot") if (v := os.environ.get(k))}
+def _scrubbed_env() -> dict[str, str]:
+    """A minimal environment (no API keys) that still starts Python and finds git."""
+    if sys.platform != "win32":
+        return {"PATH": "/usr/bin:/bin"}
+    keep = ("PATH", "SYSTEMROOT", "SystemRoot")  # Windows needs these for sockets and DLLs
+    return {k: os.environ[k] for k in keep if k in os.environ}
 
 
 def make_tree(root: Path, version: str = "0.1.0") -> Path:
@@ -312,7 +315,7 @@ def test_dry_run_prints_the_selection_and_runs_nothing(tmp_path: Path) -> None:
     result = subprocess.run(
         [sys.executable, str(ROOT / "tests" / "run_headless_eval.py"), "--all", "--dry-run",
          "--ledger", str(tmp_path)],
-        capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin", **_os_runtime()})
+        capture_output=True, text=True, check=False, env=_scrubbed_env())
     assert result.returncode == 0, result.stderr
     assert "run   clean-baseline-3pl" in result.stderr
     assert "resume-mid-discovery" in result.stderr
