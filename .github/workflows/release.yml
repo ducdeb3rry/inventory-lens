@@ -36,9 +36,13 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  platforms:
+    name: Windows and macOS launch
+    uses: ./.github/workflows/platforms.yml
+
   publish:
     name: Publish to PyPI
-    needs: build
+    needs: [build, platforms]
     runs-on: ubuntu-latest
     # The environment is where PyPI's Trusted Publisher trusts this workflow; add required
     # reviewers to it in the repository settings to hold a release for approval.

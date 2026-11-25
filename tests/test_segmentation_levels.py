@@ -168,7 +168,8 @@ async def test_site_headers_are_recognized_in_english_and_vietnamese(
 ) -> None:
     workspace = await acknowledged_workspace(engine, tmp_path)
     path = tmp_path / "moves.csv"
-    path.write_text(f"date,client,sku,type,qty,{header},bin\n2025-03-01,ACME,A1,PICK,5,S1,A-01\n")
+    path.write_text(f"date,client,sku,type,qty,{header},bin\n2025-03-01,ACME,A1,PICK,5,S1,A-01\n",
+                    encoding="utf-8")
     await engine.call("register_data_source", workspace=workspace, path=str(path))
 
     suggestion = await engine.call("suggest_field_mapping", workspace=workspace)

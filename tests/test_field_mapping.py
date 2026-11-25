@@ -468,7 +468,7 @@ async def test_camel_case_vietnamese_headers_are_recognized(
     engine: Engine, tmp_path: Path
 ) -> None:
     csv_path = tmp_path / "hang.csv"
-    csv_path.write_text("ChủHàng,MãHàng,TênHàng\nANPHAT,AP-001,Ấm đun\n")
+    csv_path.write_text("ChủHàng,MãHàng,TênHàng\nANPHAT,AP-001,Ấm đun\n", encoding="utf-8")
     workspace = await acknowledged_workspace(engine, tmp_path)
     await engine.call("register_data_source", workspace=workspace, path=str(csv_path))
 

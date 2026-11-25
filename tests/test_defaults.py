@@ -39,14 +39,16 @@ def test_every_default_value_carries_a_citation_or_says_it_is_convention() -> No
 
 def test_an_overlay_changes_only_the_values_it_names_and_records_itself(tmp_path: Path) -> None:
     # The format's overlay mechanism, for future industry overlays.
-    (tmp_path / "base.yaml").write_text((DEFAULTS_DIR / "base.yaml").read_text(encoding="utf-8"))
+    (tmp_path / "base.yaml").write_text(
+        (DEFAULTS_DIR / "base.yaml").read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "cold-chain.yaml").write_text(
         "extends: base\n"
         "version: 1.0.0\n"
         "values:\n"
         "  abc.look_back_weeks:\n"
         "    value: 26\n"
-        "    source: convention, no source\n"
+        "    source: convention, no source\n",
+        encoding="utf-8",
     )
 
     loaded = defaults.load("cold-chain", directory=tmp_path)
@@ -108,7 +110,8 @@ def test_the_policy_library_covers_the_classes_the_research_gives_values_for() -
 
 
 def test_an_overlay_changes_only_the_policy_library_values_it_names(tmp_path: Path) -> None:
-    (tmp_path / "base.yaml").write_text((DEFAULTS_DIR / "base.yaml").read_text(encoding="utf-8"))
+    (tmp_path / "base.yaml").write_text(
+        (DEFAULTS_DIR / "base.yaml").read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "cold-chain.yaml").write_text(
         "extends: base\n"
         "version: 1.0.0\n"
@@ -120,7 +123,8 @@ def test_an_overlay_changes_only_the_policy_library_values_it_names(tmp_path: Pa
         "        storage_zone:\n"
         "          value: standard\n"
         "          source: convention, no source\n"
-        "          reasoning: The golden zone is refrigerated.\n"
+        "          reasoning: The golden zone is refrigerated.\n",
+        encoding="utf-8",
     )
 
     loaded = defaults.load("cold-chain", directory=tmp_path)

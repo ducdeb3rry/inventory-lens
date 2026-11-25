@@ -41,7 +41,9 @@ def test_the_wheel_carries_the_defaults_and_the_server_entry_point(wheel: Path) 
     assert wheel.name.startswith(f"inventory_lens-{manifest['version']}-")
 
 
-async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools(wheel: Path) -> None:
+async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools(
+    wheel: Path, tmp_path: Path,
+) -> None:
     assert shutil.which("uvx"), "uvx is how the plugin launches the engine"
     manifest = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())
     config = manifest["mcpServers"]["inventory-lens"]
@@ -52,7 +54,21 @@ async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools(wheel: P
 
     async with Client(server) as client:
         listed = await client.list_tools()
+        # A real tool call through the launched engine: creating a Workspace writes its
+        # files (and DuckDB database), which is where Windows and macOS differ from Linux.
+        folder = tmp_path / "project"
+        folder.mkdir()
+        opened = await client.call_tool(
+            "open_workspace",
+            {"workspace": str(folder / "inventory-lens"), "create": True,
+             "organization": "Platform check"},
+        )
+        found = await client.call_tool("find_workspaces", {"folder": str(folder)})
 
+    assert not opened.is_error, opened
+    assert not found.is_error, found
+    assert (folder / "inventory-lens").is_dir()
+    assert "Platform check" in json.dumps(found.structured_content)
     tools = listed if isinstance(listed, list) else listed.tools
     assert {tool.name for tool in tools} == {
         "find_workspaces",

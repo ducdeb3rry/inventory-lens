@@ -1,0 +1,52 @@
+name: Platforms
+
+# The plugin launches the engine with `uvx --from inventory-lens==<v> inventory-lens-mcp`, and
+# Analysts mostly use Windows or macOS. This builds the wheel, launches it the way the plugin
+# does and completes an MCP initialize and tool calls on both (the `packaging` tests).
+# Release runs it before publishing (workflow_call). The full Seam 1 suite on Windows is the
+# costly part of a private repository's Actions allowance, so it runs on release and by hand only.
+on:
+  pull_request:
+    paths:
+      - pyproject.toml
+      - uv.lock
+      - .claude-plugin/**
+      - src/inventory_lens/server.py
+      - tests/test_plugin_packaging.py
+      - .github/workflows/platforms.yml
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packaging:
+    name: Plugin launches the engine (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Plugin launches the engine
+        run: uv run pytest -m packaging -v
+
+  seam-1-windows:
+    name: Seam 1 (windows-latest)
+    # Not on pull requests: release (workflow_call) and workflow_dispatch only.
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Seam 1
+        run: uv run pytest -m "not packaging" -q
