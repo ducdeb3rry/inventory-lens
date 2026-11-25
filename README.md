@@ -6,7 +6,7 @@ It runs inside [Claude Code](https://claude.com/claude-code) as a plugin: you ta
 
 > **Status:** version 0.2.0. You can run Discovery end to end and run ABC (by units picked, Hits, cube moved or value), XYZ, VED, FSN and HML, with Combined Segmentations such as ABC-XYZ, at the Segmentation Level you choose. The other Segmentation Methods are still to come.
 >
-> New in 0.2.0: your results are easier to use and to check. The class files (`classes.xlsx`) now come in the language of your Output Language, with a Glossary sheet that explains the terms. You can come back and ask about a past run: Claude reads it back and looks up particular items, quoting the numbers exactly as the engine reported them, with stricter rules on numbers and Advice. You can also compare two Segmentation runs to see which items changed class between them, with the changes saved as files you can open.
+> New in 0.2.0: your results are easier to use and to check. `classes.xlsx` now comes in English or Vietnamese, as you choose, with readable headers and a Glossary Sheet that explains each column and class. You can come back later and ask about a past Segmentation Run: Claude reads it back and looks up particular Items, quoting every number exactly as the engine gave it, and labels its own recommendations as Advice. You can also compare two Segmentation Runs to see which Items changed class and whether the plan or the data caused it; the changes are saved as files you can open.
 
 ## Install
 
