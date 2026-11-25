@@ -302,8 +302,9 @@ def create_server() -> MCPServer:
         supplies, in `parts`: `clients` and `items` (how many in each file, `in_both`,
         `only_in_current`, `only_in_new`, and the share in both of each file's; for
         Locations, `locations` likewise), and for Movements and Stock Snapshots `dates` (each file's `first` and `last` date, their
-        `relation`: same, overlapping, newer or older, which file runs `later`, and
-        `days_in_both`). `not_measured` says what could not be measured and why;
+        `relation`: same, overlapping, newer or older, which file runs `later`,
+        `days_in_both`, and `left_out_if_replaced`: the ranges of the current file's dates
+        the new file does not cover, which replacing it leaves out of the data). `not_measured` says what could not be measured and why;
         `field_mapping_reusable` is true when every mapped column is in the new file.
 
         The engine only measures. From these measurements, propose to the Analyst whether

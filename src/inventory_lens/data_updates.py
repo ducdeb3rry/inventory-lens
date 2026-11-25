@@ -14,7 +14,7 @@ updates this Workspace or belongs to another organization is never decided here.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import duckdb
@@ -269,12 +269,20 @@ def _dates(current: tuple[date, date], new: tuple[date, date]) -> dict[str, Any]
         relation = OLDER
     else:
         relation = OVERLAPPING
+    # The current file's dates the new one does not cover: replacing it leaves them out.
+    left_out = []
+    if first < new_first:
+        left_out.append((first, min(last, new_first - timedelta(days=1))))
+    if last > new_last:
+        left_out.append((max(first, new_last + timedelta(days=1)), last))
     return {
         "current": {"first": first.isoformat(), "last": last.isoformat()},
         "new": {"first": new_first.isoformat(), "last": new_last.isoformat()},
         "relation": relation,
         "later": "new" if new_last > last else "current" if new_last < last else "same",
         "days_in_both": max(0, (min(last, new_last) - max(first, new_first)).days + 1),
+        "left_out_if_replaced": [
+            {"first": start.isoformat(), "last": end.isoformat()} for start, end in left_out],
     }
 
 

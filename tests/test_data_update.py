@@ -101,6 +101,7 @@ async def test_a_newer_export_of_the_same_organization_is_measured_against_the_c
         "current": {"first": "2025-01-01", "last": "2025-12-31"},
         "new": {"first": "2025-07-01", "last": "2026-06-30"},
         "relation": "overlapping", "later": "new", "days_in_both": 184,
+        "left_out_if_replaced": [{"first": "2025-01-01", "last": "2025-06-30"}],
     }
     assert movements["field_mapping_reusable"] is True
     assert movements["not_measured"] == []
@@ -132,6 +133,7 @@ async def test_another_organizations_files_share_no_client_or_item_whatever_thei
     assert part["items"]["only_in_new"] == 60
     assert part["dates"]["relation"] == "same"
     assert part["dates"]["days_in_both"] == 365
+    assert part["dates"]["left_out_if_replaced"] == []
 
 
 async def test_changed_columns_are_named_and_the_field_mapping_is_not_reusable(

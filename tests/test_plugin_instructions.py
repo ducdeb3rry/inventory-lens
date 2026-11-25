@@ -231,6 +231,8 @@ def test_new_files_are_measured_proposed_on_and_confirmed_by_the_analyst() -> No
     assert "`confirm_data_update`" in update and "explicit Confirmation" in update
     assert "`field_mapping_to_validate`" in update and "`to_do_again`" in update
     assert "Never ask the Interview again" in update
+    assert "`left_out_if_replaced`" in update and "never describe the dates" in update
+    assert "carry on at once" in update
     assert "`carried_over`" in update and "`not_carried_over`" in update
     assert "`create: true`" in update and "never inside it" in update
     assert "`data_update`" in skill[skill.index("17. **Resume.**"):skill.index("18. **New")]
