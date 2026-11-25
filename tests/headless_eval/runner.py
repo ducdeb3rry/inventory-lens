@@ -216,10 +216,14 @@ def _plan_confirmed(project_dir: Path) -> bool:
 def make_plugin(project_dir: Path, folder: Path, model: str, parent: Mapping[str, str],
                 token: str, uv_cache: str | None, caps: Caps,
                 plugin_dir: Path | None = None) -> ClaudeCode:
-    """Claude Code for this organization, with its own isolated HOME."""
+    """Claude Code for this organization, with its own isolated HOME and temporary folder
+    (so runs side by side share no path but the plugin copy and the uv cache)."""
     home = folder / "home"
     home.mkdir(parents=True, exist_ok=True)
+    temporary = folder / "tmp"
+    temporary.mkdir(exist_ok=True)
     env = clean_environment(parent, home, token)
+    env["TMPDIR"] = str(temporary)
     if uv_cache:
         env["UV_CACHE_DIR"] = uv_cache
     return ClaudeCode(project_dir=project_dir, home=home, model=model, env=env,

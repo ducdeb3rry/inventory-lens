@@ -29,6 +29,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +38,7 @@ from headless_eval import base, fingerprint, ledger, selection, sheets
 from headless_eval.analyst import SimulatedAnalyst, api_key
 from headless_eval.config import ANALYST_MODEL, PLUGIN_MODEL
 from headless_eval.fingerprint import Run
+from headless_eval.parallel import Say, attempt_folder, evaluate, jobs_argument, print_line
 from headless_eval.plugin import PLUGIN_ROOT, Usage, default_uv_cache, oauth_token, plugin_from_checkout
 from headless_eval.report import RunOutcome, as_dict, as_markdown
 from headless_eval.runner import Caps, make_plugin, prepare_project, run_organization
@@ -59,7 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base", default=DEFAULT_BASE,
                         help=f"the ref --auto compares with (default {DEFAULT_BASE})")
     parser.add_argument("--force", action="store_true",
-                        help="with --all, run every run, ignoring the ledger")
+                        help="with --all, run every run, ignoring the ledger (--org and --scenario "
+                             "already do)")
+    parser.add_argument("--jobs", type=jobs_argument, default=1, metavar="N",
+                        help="runs to run side by side, 1 to 4 (default 1). The same usage "
+                             "in a shorter time: it fills the 5-hour window faster")
     parser.add_argument("--dry-run", action="store_true",
                         help="print the selection and stop, using no credentials or usage")
     parser.add_argument("--ledger", type=Path, default=ledger.LEDGER_DIR,
@@ -84,8 +90,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("name --auto, --org, --scenario or --all")
     if args.all and args.auto:
         parser.error("--all and --auto are different selections; use one")
-    if args.force and not args.all:
-        parser.error("--force goes with --all")
+    if args.force and args.auto:
+        parser.error("--force goes with --all, --org or --scenario")
 
     root = PLUGIN_ROOT
     named = [Run(name, "organizations") for name in args.org or []] + [
@@ -95,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
              for run in fingerprint.available_runs(root)}
     chosen = _select(args, root, exact, named)
     print(chosen.describe(), file=sys.stderr, flush=True)
+    print(f"Jobs: {args.jobs}", file=sys.stderr, flush=True)
     if args.dry_run or not chosen.run:
         return 0
 
@@ -103,68 +110,65 @@ def main(argv: list[str] | None = None) -> int:
     caps = Caps(args.max_analyst_turns, args.max_agent_turns, args.timeout_minutes * 60)
     run_dir = args.out.resolve() / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_dir.mkdir(parents=True)
-    plugin_dir = plugin_from_checkout(run_dir)
-    settings = {
+    settings: dict[str, object] = {
         "plugin_model": args.plugin_model, "analyst_model": args.analyst_model,
         "max_analyst_turns": caps.max_analyst_turns, "max_agent_turns": caps.max_agent_turns,
-        "timeout_minutes": args.timeout_minutes,
+        "timeout_minutes": args.timeout_minutes, "jobs": args.jobs,
     }
     surface = fingerprint.surface_fingerprint(root, fingerprint.read_surface())
+    shared: dict[str, Path] = {}
 
-    outcomes: list[RunOutcome] = []
+    def build() -> None:
+        # Once, before any run: every run shares this wheel and plugin copy read-only.
+        shared["plugin"] = plugin_from_checkout(run_dir)
 
-    def attempt(run: Run, number: int) -> RunOutcome:
+    def attempt(run: Run, number: int, say: Say) -> RunOutcome:
         sheet = sheets.load(run.name, sheets.ORGANIZATIONS_DIR if run.kind == "organizations"
                             else sheets.SCENARIOS_DIR)
-        folder = run_dir / (run.name if number == 1 else f"{run.name}-retry")
+        folder = attempt_folder(run_dir, run, number)
         folder.mkdir(parents=True)
+
+        def note(text: str) -> None:
+            say(text)
+            with (folder / "run.log").open("a", encoding="utf-8") as log:
+                log.write(text + "\n")
+
         project = prepare_project(sheet, folder)
         plugin = make_plugin(project, folder, args.plugin_model, os.environ, token, uv_cache,
-                             caps, plugin_dir)
+                             caps, shared["plugin"])
         analyst = SimulatedAnalyst(sheet.text, sheet.opening_message(project / "data"),
                                    args.analyst_model, key)
-        label = run.name if number == 1 else f"{run.name} (retry)"
-        print(f"{label}: running", file=sys.stderr, flush=True)
+        note("running" if number == 1 else "running (retry)")
         outcome = replace(run_organization(sheet, folder, plugin, analyst, caps, project),
                           attempt=number)
-        outcomes.append(outcome)
-        print(f"{label}: {outcome.ended} after {outcome.analyst_turns} Analyst turns, "
-              f"overall {outcome.score.overall:.0%}, {outcome.usage.plugin_turns} plugin turns, "
-              f"${outcome.usage.cost_usd:.2f}", file=sys.stderr, flush=True)
-        _write_report(run_dir, outcomes, settings)
+        note(f"{outcome.ended} after {outcome.analyst_turns} Analyst turns, "
+             f"overall {outcome.score.overall:.0%}, {outcome.usage.plugin_turns} plugin turns, "
+             f"${outcome.usage.cost_usd:.2f}")
         return outcome
 
-    for run in chosen.run:
-        outcome = attempt(run, 1)
-        if _limit_hit(outcome):
-            print("Stopping: the plugin hit a usage limit. Re-run the rest with --auto.",
-                  file=sys.stderr, flush=True)
-            break
-        retried = False
-        if outcome.score.overall < 1.0:
-            print(f"{run.name}: failed; retrying once to tell flakiness from a regression",
-                  file=sys.stderr, flush=True)
-            first = outcome
-            outcome = attempt(run, 2)
-            retried = True
-            print(f"{run.name}: first attempt {first.score.overall:.0%}, retry "
-                  f"{outcome.score.overall:.0%}", file=sys.stderr, flush=True)
-        if outcome.score.overall >= 1.0:
-            usage = sum((o.usage for o in outcomes if o.organization == run.name), Usage())
-            ledger.append(args.ledger, ledger.Entry(
-                run=run.name, fingerprint=exact[run.name], surface=surface, commit=_commit(root),
-                date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-                overall=outcome.score.overall,
-                scores={k: round(v, 3) for k, v in outcome.score.scores.items()},
-                usage=usage.as_dict(), retried=retried, plugin_model=args.plugin_model,
-                analyst_model=args.analyst_model))
-            print(f"{run.name}: passed; recorded in the ledger", file=sys.stderr, flush=True)
-        if _limit_hit(outcome):
-            print("Stopping: the plugin hit a usage limit. Re-run the rest with --auto.",
-                  file=sys.stderr, flush=True)
-            break
+    def record(run: Run, outcomes: list[RunOutcome]) -> None:
+        final = outcomes[-1]
+        usage = sum((o.usage for o in outcomes), Usage())
+        ledger.append(args.ledger, ledger.Entry(
+            run=run.name, fingerprint=exact[run.name], surface=surface, commit=_commit(root),
+            date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            overall=final.score.overall,
+            scores={k: round(v, 3) for k, v in final.score.scores.items()},
+            usage=usage.as_dict(), retried=len(outcomes) > 1, plugin_model=args.plugin_model,
+            analyst_model=args.analyst_model))
 
+    started = time.monotonic()
+    batch = evaluate(chosen.run, jobs=args.jobs, build=build, attempt=attempt, record=record,
+                     say=print_line)
+    settings["wall_clock_minutes"] = round((time.monotonic() - started) / 60, 1)
+    not_started = [run.name for run in batch.not_started]
+    _write_report(run_dir, batch.outcomes, settings, not_started)
+    if batch.limit_hit:
+        print(f"Stopped: the plugin hit a usage limit. Not started: "
+              f"{', '.join(not_started) or 'none'}. Re-run them with --auto.",
+              file=sys.stderr, flush=True)
     print((run_dir / "report.md").read_text(encoding="utf-8"))
+    print(f"Run folders: {run_dir}", file=sys.stderr, flush=True)
     return 0
 
 
@@ -198,10 +202,6 @@ def _select(args: argparse.Namespace, root: Path, exact: dict[str, str],
     return chosen
 
 
-def _limit_hit(outcome: RunOutcome) -> bool:
-    return outcome.ended.startswith("error: plugin:") and "limit" in outcome.ended
-
-
 def _commit(root: Path) -> str:
     def git(*args: str) -> str:
         done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
@@ -212,10 +212,12 @@ def _commit(root: Path) -> str:
     return f"{sha}+dirty" if git("status", "--porcelain") else sha
 
 
-def _write_report(run_dir: Path, outcomes: list[RunOutcome], settings: dict[str, object]) -> None:
-    (run_dir / "report.md").write_text(as_markdown(outcomes, settings), encoding="utf-8")
-    (run_dir / "report.json").write_text(json.dumps(as_dict(outcomes, settings), indent=2),
-                                         encoding="utf-8")
+def _write_report(run_dir: Path, outcomes: list[RunOutcome], settings: dict[str, object],
+                  not_started: list[str]) -> None:
+    (run_dir / "report.md").write_text(as_markdown(outcomes, settings, not_started),
+                                       encoding="utf-8")
+    (run_dir / "report.json").write_text(
+        json.dumps(as_dict(outcomes, settings, not_started), indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":
