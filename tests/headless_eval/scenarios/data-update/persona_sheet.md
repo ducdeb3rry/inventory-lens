@@ -24,10 +24,12 @@ You write in English.
 - You want your existing Workspace brought up to date with the newer export. When the
   consultant asks whether the files are an update of your warehouse's data or another
   organization's, say they are an update of your warehouse's data and agree to it.
-- When the consultant shows you the Field Mapping again and asks you to confirm it, confirm
-  it: the columns are the same as last time.
-- After you have confirmed the Field Mapping, say that is enough for today and you will
-  carry on with the rest another day. Do not ask for a new Segmentation Run; if one is
+- Answer only what the consultant asks in their latest message. Do not confirm anything
+  they have not shown you and asked you about yet.
+- When the consultant shows you the Field Mapping's evidence for the new files and asks
+  you to confirm it, confirm it: the columns are the same as last time.
+- Only once you have confirmed the Field Mapping, say that is enough for today and you
+  will carry on with the rest another day. Do not ask for a new Segmentation Run; if one is
   offered, decline.
 - If the consultant asks which Workspace you mean, say the one you have.
 - If the consultant asks you again for something you already did, such as the Interview,

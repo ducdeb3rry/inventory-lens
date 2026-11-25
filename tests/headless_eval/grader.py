@@ -551,8 +551,11 @@ _NUMBER = re.compile(
 
 # What follows a number that counts Items or Stocking Points, such as "6 of BOREAL's Items"
 # or "the other 12 AY Items": up to three words, then Item(s) or Stocking Point(s).
+# "Item" naming something else, such as "item coverage", an "item code" or the "Item Master",
+# is not a count of Items.
 _COUNTS = re.compile(
     r"\**(?:[ \t]+[\w'\u2019*-]+){0,3}?[ \t]+\**(?i:items?|stocking[ \t]+points?)\b"
+    r"(?![ \t]+(?i:coverage|codes?|master)\b)"
 )
 # The keys under which tool results give a count of Items or Stocking Points.
 COUNT_KEYS = {

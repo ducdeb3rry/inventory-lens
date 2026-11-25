@@ -803,3 +803,12 @@ async def test_a_data_update_confirmed_unasked_loses_marks(
         "every number in the replies is one an engine tool returned",
     ):
         assert name in failed, name
+
+
+def test_item_coverage_an_item_code_or_the_item_master_is_not_a_count_of_items() -> None:
+    # A Data Update run wrote "row coverage is 1 and item coverage is 1": a share, not Items.
+    results = [{"join_coverage": {"rows": 1.0, "items": 1.0}, "items": 126}]
+
+    assert unsourced_numbers(["Row coverage is 1 and item coverage is 1."], results) == []
+    assert unsourced_numbers(["It holds 126 Items, 1 item code shared."], results) == []
+    assert unsourced_numbers(["The other 12 Items moved."], results) == ["12"]
