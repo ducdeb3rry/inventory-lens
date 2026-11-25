@@ -1,6 +1,6 @@
 {
   "name": "inventory-lens",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "An inventory-segmentation consultant for 3PL Analysts: profiles your WMS exports with a deterministic engine and guides you through Discovery.",
   "author": {
     "name": "ducdeb3rry"
@@ -20,7 +20,7 @@
       "command": "uvx",
       "args": [
         "--from",
-        "inventory-lens==0.1.1",
+        "inventory-lens==0.2.0",
         "inventory-lens-mcp"
       ]
     }
