@@ -131,6 +131,12 @@ def _read(
     return _Read(view, types)
 
 
+def date_value(types: dict[str, str], column: str, date_format: str | None) -> str:
+    """SQL reading `column` (of a view whose DuckDB column `types` are given) as a date, as
+    the Canonical Model reads a mapped date: with `date_format` for text dates."""
+    return _date(_Read("", types), column, date_format)
+
+
 def _date(source: _Read, column: str, date_format: str | None) -> str:
     quoted, duckdb_type = sql.quoted(column), source.types[column]
     kind = column_type(duckdb_type)

@@ -15,16 +15,21 @@ import anyio
 from mcp import Client
 
 from inventory_lens.server import create_server
-from synthetic import generate
+from synthetic import generate, generate_later_export
 
 
 def replay_earlier_session(earlier: dict[str, Any], project: Path, seed: int,
                            data: str) -> Path:
     """Generate `data`'s Data Sources under `project/data` and replay `earlier` into a
-    Workspace in `project`. Returns the Workspace."""
+    Workspace in `project`. Returns the Workspace. A `later_export`, the files the Analyst
+    brings to the resumed session, is generated afterwards into its `folder` under
+    `project/data`."""
     organization = generate(data, project / "data", seed=seed)
     workspace = project / str(earlier["workspace"])
     anyio.run(_replay, earlier, workspace, organization.data_sources)
+    later = earlier.get("later_export")
+    if later:
+        generate_later_export(later["data"], project / "data" / later["folder"], seed=seed)
     return workspace
 
 

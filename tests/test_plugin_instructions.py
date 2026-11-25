@@ -217,3 +217,20 @@ def test_lookups_pass_every_filter_the_question_names() -> None:
 
     assert "Pass every filter the question names, such as the Client" in skill
     assert "never derive a count by subtracting or adding others" in skill
+
+
+def test_new_files_are_measured_proposed_on_and_confirmed_by_the_analyst() -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+    update = skill[skill.index("18. **New files in an existing Workspace"):]
+
+    assert "Never decide yourself whether new files update a Workspace" in skill
+    assert "do not register them" in update
+    assert "`measure_data_update`" in update
+    assert "ask the Analyst which it is" in update
+    assert "Matching columns or dates alone never show it is the same organization" in update
+    assert "`confirm_data_update`" in update and "explicit Confirmation" in update
+    assert "`field_mapping_to_validate`" in update and "`to_do_again`" in update
+    assert "Never ask the Interview again" in update
+    assert "`carried_over`" in update and "`not_carried_over`" in update
+    assert "`create: true`" in update and "never inside it" in update
+    assert "`data_update`" in skill[skill.index("17. **Resume.**"):skill.index("18. **New")]

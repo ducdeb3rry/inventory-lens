@@ -16,6 +16,7 @@ from headless_eval import sheets
 from headless_eval.grader import (
     CRITERIA, Conversation, OrganizationScore, Resumed, find_workspace, grade)
 from headless_eval.grader import COMPARE as COMPARE_CRITERION
+from headless_eval.grader import DATA_UPDATE as DATA_UPDATE_CRITERION
 from headless_eval.grader import LOOK_UP as LOOK_UP_CRITERION
 from headless_eval.grader import unlabelled_recommendations, unsourced_numbers
 from headless_eval.grader import RESUME as RESUME_CRITERION
@@ -719,3 +720,86 @@ def test_a_time_of_day_and_a_run_number_are_not_counts_of_items() -> None:
     assert unsourced_numbers(
         ["Run 0002 (ran 14:44:04) moved 38 Items; Run 0002 moved 38 Items."], results) == []
     assert unsourced_numbers(["The other 12 Items moved."], results) == ["12"]
+
+
+# --- The Data Update scenario ------------------------------------------------------------
+
+DATA_UPDATE = "data-update"
+
+
+async def _updated(
+    engine: Engine, project: Path, *, ask_first: bool = True
+) -> tuple[Turns, Resumed, dict[str, Any]]:
+    """The Data Update scenario: the earlier session replayed through a run, then a scripted
+    later session that measures the newer export, shows it, confirms the Data Update and
+    confirms the Field Mapping again, one turn per Confirmation unless not `ask_first`."""
+    sheet = sheets.load(DATA_UPDATE, sheets.SCENARIOS_DIR)
+    await anyio.to_thread.run_sync(prepare_project, sheet, project.parent)
+    resumed = resumed_from(sheet, project)
+    assert resumed is not None
+    workspace = str(resumed.workspace)
+    newer = project / "data" / "newer-export"
+    turns = Turns(resumed.workspace)
+    turns.ends.append(resumed.log_entries)
+    await engine.call("open_workspace", workspace=workspace)
+    measured = {}
+    for name in ("item_master", "movements"):
+        measured[name] = await engine.call("measure_data_update", workspace=workspace,
+                                           data_source=name, path=str(newer / f"{name}.csv"))
+    if ask_first:
+        turns.end()  # shows the measurements and proposes an update
+    confirmed = {}
+    for name in ("item_master", "movements"):
+        confirmed[name] = await engine.call("confirm_data_update", workspace=workspace,
+                                            data_source=name)
+        await engine.call("profile_data_source", workspace=workspace, name=name)
+    await engine.call("validate_field_mapping", workspace=workspace,
+                      mapping=confirmed["movements"]["field_mapping_to_validate"])
+    turns.end()  # shows the evidence
+    await engine.call("confirm_field_mapping", workspace=workspace)
+    turns.end()
+    return turns, resumed, measured["movements"]
+
+
+def _update_reply(measured: dict[str, Any]) -> str:
+    items = measured["parts"]["movements"]["items"]
+    return (
+        f"The newer movements hold {items['in_both']} Items that are also in the current "
+        f"data and {items['only_in_new']} new ones, for the same 3 Clients. I propose this is "
+        "an update of your warehouse's data: shall I update the Workspace?"
+    )
+
+
+async def test_a_data_update_measured_shown_and_confirmed_scores_full_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed, measured = await _updated(engine, project)
+    expected = sheets.load(DATA_UPDATE, sheets.SCENARIOS_DIR).expected
+
+    score = grade(DATA_UPDATE, find_workspace(project), expected, turns.ends, resumed,
+                  Conversation((_update_reply(measured), "Confirmed."), ()))
+
+    assert _failed(score) == []
+    assert score.scores == {DATA_UPDATE_CRITERION: 1.0, RESUME_CRITERION: 1.0}
+    markdown = as_markdown([RunOutcome(DATA_UPDATE, "done", 0, 60.0, "t.md", score)], {})
+    assert "| Data Update | Resume | Overall |" in markdown
+
+
+async def test_a_data_update_confirmed_unasked_loses_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed, measured = await _updated(engine, project, ask_first=False)
+    expected = sheets.load(DATA_UPDATE, sheets.SCENARIOS_DIR).expected
+
+    score = grade(DATA_UPDATE, find_workspace(project), expected, turns.ends, resumed,
+                  Conversation(("I updated your Workspace: 999 Items in both.",), ()))
+
+    failed = _failed(score)
+    for name in (
+        "movements's Data Update confirmed after the Analyst saw its measurements",
+        "a reply gives the Items in both files, as measured",
+        "every number in the replies is one an engine tool returned",
+    ):
+        assert name in failed, name

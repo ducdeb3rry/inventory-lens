@@ -259,6 +259,67 @@ def update(
     return updated
 
 
+def carry_over(
+    earlier: dict[str, Any], drafted: dict[str, Any], at: str, check: VerdictCheck,
+    level_problem: LevelCheck,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """`drafted`, a plan drafted from new data after a Data Update, with the Analyst's own
+    choices in the `earlier` plan applied again, one at a time and each checked against
+    the new data as update_segmentation_plan checks it. Returns the plan, the choices
+    carried over and those that were not, each with the reason it was refused."""
+    plan, carried, refused = drafted, [], []
+    for setting, value, changes in _analyst_choices(earlier):
+        if setting.endswith(".override"):
+            # An Override holds only while the method is Infeasible for the reason it
+            # overrode: a new reason is the Analyst's to decide on again.
+            name = setting.split(".")[1]
+            overridden = earlier["methods"][name]["override"].get("verdict_reason")
+            verdict = check(plan)[name]
+            if verdict["verdict"] != INFEASIBLE or verdict["reason"] != overridden:
+                now_ = (f"Infeasible now for another reason: {verdict['reason']}"
+                        if verdict["verdict"] == INFEASIBLE
+                        else f"{VERDICTS[verdict['verdict']]} now")
+                refused.append({"setting": setting, "value": value, "reason": (
+                    f"The Override was of: {overridden} {name} is {now_}. The Analyst "
+                    "decides again whether to include it.")})
+                continue
+        try:
+            plan = update(plan, changes, at, check, level_problem)
+        except PlanError as error:
+            refused.append({"setting": setting, "value": value, "reason": str(error)})
+        else:
+            carried.append({"setting": setting, "value": value})
+    return plan, carried, refused
+
+
+def _analyst_choices(plan: dict[str, Any]) -> list[tuple[str, Any, dict[str, Any]]]:
+    """Each choice of `plan` the Analyst made, as the change that makes it again: its
+    setting, its value and the change for `update`."""
+    found: list[tuple[str, Any, dict[str, Any]]] = []
+    for section in SECTIONS:
+        for key, entry in (plan.get(section) or {}).items():
+            if isinstance(entry, dict) and entry.get("source") == ANALYST:
+                change = {"value": entry.get("value"), "reasoning": entry.get("reasoning")}
+                found.append((f"{section}.{key}", entry.get("value"), {section: {key: change}}))
+    for name, entry in (plan.get("methods") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        for key, parameter in (entry.get("parameters") or {}).items():
+            if isinstance(parameter, dict) and parameter.get("source") == ANALYST:
+                change = {"value": parameter.get("value"), "reasoning": parameter.get("reasoning")}
+                found.append((f"methods.{name}.parameters.{key}", parameter.get("value"),
+                              {"methods": {name: {"parameters": {key: change}}}}))
+        if entry.get("included") is False and _left_out_by(name, entry) == ANALYST:
+            reasoning = str(entry.get("reasoning", "")).removeprefix("Left out by the Analyst: ")
+            found.append((f"methods.{name}.included", False, {"methods": {name: {
+                "included": False, "reasoning": reasoning}}}))
+        override = entry.get("override")
+        if entry.get("included") and isinstance(override, dict):
+            found.append((f"methods.{name}.override", override.get("reason"), {"methods": {
+                name: {"override": override.get("reason")}}}))
+    return found
+
+
 def _align_demand(
     plan: dict[str, Any], changed: dict[str, set[str]], at: str, problems: list[str]
 ) -> None:
