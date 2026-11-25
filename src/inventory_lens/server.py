@@ -258,6 +258,13 @@ def create_server() -> MCPServer:
                 "Validate it again and show the Analyst the new evidence before confirming."
             )
         confirmed = opened.confirm_field_mapping(proposal)
+        # Keep what each mapped Data Source holds now, so that a newer export can be
+        # measured against it in a Data Update, even one written over the same file.
+        mapping = _confirmed_mapping(opened)
+        for name in proposal["data_sources"]:
+            snapshot = data_updates.take(opened.data_source(name), _mapped_parts(mapping, name),
+                                         taken_at=confirmed["confirmed_at"])
+            opened.record_snapshot(name, *snapshot.stored(name))
         # Now that Items can be identified, check every mapped Data Source against the
         # supported number of Items.
         scales = {}
@@ -279,11 +286,15 @@ def create_server() -> MCPServer:
         """Measure a new file the Analyst brings to this Workspace against the Data Source
         it might replace, `data_source`, through the confirmed Field Mapping: a Data
         Update. Call it before registering the file, for each new file, with the
-        registered Data Source it would replace. Nothing in the Workspace changes.
+        registered Data Source it would replace, also when the newer export was written
+        over the Data Source's own file. Nothing in the Workspace changes.
 
         `sheet` picks a workbook's sheet (by default the sheet of the same name). When the
         new file's headers differ, `columns` may name its `client`, `item_code` and `date`
         columns, as you read its headers, so that they can be measured.
+
+        The Data Source is measured as it was when its Field Mapping was confirmed, from
+        the snapshot the Workspace kept then (`current.measured_from` says so).
 
         Returns `current` and `new` (path and rows), `columns` (`same`, `only_in_current`,
         `only_in_new`, and `mapped_missing_from_new`: the columns the Field Mapping uses
@@ -299,34 +310,40 @@ def create_server() -> MCPServer:
         the file is a Data Update of this organization's data or another organization's,
         which belongs in a new Workspace of its own; only the Analyst decides. Refused
         before the Field Mapping is confirmed (register the file instead), and for a Data
-        Source whose file was overwritten in place, whose earlier content is gone."""
+        Source whose file was overwritten in place in a Workspace that keeps no snapshot
+        of it (its Field Mapping was confirmed with version 0.2.0 or earlier)."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         current = opened.data_source(data_source)
         confirmed = _recorded_mapping(opened)
         parts = _mapped_parts(confirmed, data_source)
-        expected = (current["fingerprint"] if data_source in _updating(opened)
-                    else confirmed.fingerprints[data_source])
-        if data_sources.has_changed(current, expected):
-            raise EngineError(
-                f"The file behind {data_source} ({current['path']}) changed in place since "
-                "the Field Mapping was confirmed, so the content it held then is gone and "
-                "nothing can be measured against it. If the Analyst still has the newer "
-                "export in a file of its own, keep the earlier file as it was and measure "
-                "that one. Otherwise offer the Analyst a fresh round of Profiling: profile "
-                f"{data_source} again, validate and confirm the Field Mapping, confirm the "
-                "Data Landscape, complete Discovery and draft a new Segmentation Plan."
-            )
+        baseline = _baseline(opened, confirmed, data_source, parts)
         new = _new_file(path, sheet, current)
-        if new["fingerprint"] == current["fingerprint"]:
+        if new["fingerprint"] == baseline.fingerprint:
             raise EngineError(
-                f"{new['path']} holds exactly what {data_source} already holds: there is "
-                "nothing to update."
+                f"{new['path']} holds exactly what {data_source} held when it was measured "
+                "for the Field Mapping: there is nothing to update."
             )
-        measured = {"data_source": data_source,
-                    **data_updates.measure(current, new, parts, columns or {})}
-        opened.record_data_update_measurement(data_source, {**measured, "record": new})
-        return measured
+        described = data_updates.take(new, parts, columns or {})
+        measured = data_updates.measure(baseline, described, parts)
+        result = {
+            "data_source": data_source,
+            "current": {
+                "path": baseline.path, "fingerprint": baseline.fingerprint,
+                "rows": baseline.rows,
+                "measured_from": (
+                    f"the snapshot of {data_source} kept when the Field Mapping was confirmed "
+                    f"({baseline.taken_at})" if baseline.taken_at else
+                    f"{data_source}'s file as it is now, unchanged since it was last "
+                    "confirmed"),
+            },
+            "new": {"path": new["path"], **({"sheet": new["sheet"]} if "sheet" in new else {}),
+                    "fingerprint": new["fingerprint"],
+                    "rows": described.rows},
+            **measured,
+        }
+        opened.record_data_update_measurement(data_source, {**result, "record": new})
+        return result
 
     @tool
     def confirm_data_update(workspace: str, data_source: str) -> dict[str, Any]:
@@ -358,16 +375,18 @@ def create_server() -> MCPServer:
                 "once they agree it updates this Workspace."
             )
         new, current = measured["record"], opened.data_source(data_source)
-        changed = [what for what, record, fingerprint in (
-            (f"The new file {new['path']}", new, new["fingerprint"]),
-            (f"{data_source}'s file {current['path']}", current, measured["current"]["fingerprint"]),
-        ) if data_sources.has_changed(record, fingerprint)]
-        if changed:
+        expected = (current["fingerprint"] if data_source in _updating(opened)
+                    else _recorded_mapping(opened).fingerprints.get(data_source))
+        if data_sources.has_changed(new, new["fingerprint"]) or (
+            expected != measured["current"]["fingerprint"]
+        ):
+            what = (f"The new file {new['path']}"
+                    if data_sources.has_changed(new, new["fingerprint"]) else data_source)
             raise EngineError(
-                f"{changed[0]} changed since it was measured. Measure the new file again with "
+                f"{what} changed since it was measured. Measure the new file again with "
                 "measure_data_update and show the Analyst the new measurements."
             )
-        entry = opened.confirm_data_update(new, current, measured)
+        entry = opened.confirm_data_update(new, measured["current"], measured)
         reusable = _reusable_mapping(opened)
         return {
             "data_source": data_source,
@@ -1224,6 +1243,31 @@ def _mapped_parts(confirmed: ConfirmedMapping, name: str) -> list[data_updates.P
             "Register the new file with register_data_source instead."
         )
     return parts
+
+
+def _baseline(
+    workspace: Workspace, confirmed: ConfirmedMapping, name: str,
+    parts: list[data_updates.Part],
+) -> data_updates.Snapshot:
+    """What Data Source `name` holds as this Workspace last confirmed it, to measure a new
+    file against: the snapshot kept when the Field Mapping was confirmed, or else its file,
+    if unchanged since. Refused when neither is left."""
+    current = workspace.data_source(name)
+    expected = (current["fingerprint"] if name in _updating(workspace)
+                else confirmed.fingerprints[name])
+    kept = workspace.snapshot(name)
+    if kept is not None and kept[0]["fingerprint"] == expected:
+        return data_updates.Snapshot.read(*kept)
+    if not data_sources.has_changed(current, expected):
+        return data_updates.take(current, parts)
+    raise EngineError(
+        f"The file behind {name} ({current['path']}) changed in place since it was "
+        "confirmed, and this Workspace keeps no snapshot of what it held then (its Field "
+        "Mapping was confirmed before Inventory Lens kept snapshots), so nothing can be "
+        "measured against it. Tell the Analyst plainly, and offer a fresh round of "
+        f"Profiling: profile {name} again, validate and confirm the Field Mapping, confirm "
+        "the Data Landscape, complete Discovery and draft a new Segmentation Plan."
+    )
 
 
 def _updating(workspace: Workspace) -> list[str]:

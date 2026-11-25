@@ -5,6 +5,8 @@ measurements; and only the Analyst's Confirmation replaces a Data Source. What t
 gave is kept, what depends on the data is done again, and earlier Segmentation Runs stay
 readable and comparable."""
 
+import csv
+import gzip
 import shutil
 from pathlib import Path
 from typing import Any
@@ -190,18 +192,80 @@ async def test_measuring_is_refused_before_the_field_mapping_is_confirmed_or_for
     assert "quantity" in bad_field and "client, item_code and date" in bad_field
 
 
-async def test_a_data_source_overwritten_in_place_cannot_be_measured_against(
+async def test_the_field_mappings_confirmation_keeps_a_compact_snapshot_of_each_data_source(
     engine: Engine, tmp_path: Path
 ) -> None:
     workspace = await _mapped_baseline(engine, tmp_path)
-    newer = _newer(tmp_path)
-    shutil.copyfile(newer["movements"], tmp_path / "data" / "movements.csv")
+    folder = Path(workspace) / "snapshots" / "movements"
 
+    record = _yaml(folder / "snapshot.yaml")
+    with gzip.open(folder / "movements.items.csv.gz", "rt", encoding="utf-8") as stream:
+        items = list(csv.reader(stream))
+    first = (folder / "movements.items.csv.gz").read_bytes()
+    await engine.call("validate_field_mapping", workspace=workspace, mapping=BASELINE_MAPPING)
+    await engine.call("confirm_field_mapping", workspace=workspace)
+
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "movements.items.csv.gz", "snapshot.yaml"]
+    assert record["data_source"] == "movements"
+    assert record["path"] == str((tmp_path / "data" / "movements.csv").resolve())
+    assert record["rows"] == 6000
+    assert record["columns"][0] == "movement_date"
+    assert record["parts"] == {"movements": {
+        "clients": ["ACME", "BOREAL", "CASCADE"], "items": "movements.items.csv.gz",
+        "dates": {"first": "2025-01-01", "last": "2025-12-31"},
+    }}
+    assert items[0] == ["client", "item_code"] and len(items) == 121
+    assert items[1:3] == [["ACME", "ACM-0001"], ["ACME", "ACM-0002"]]
+    # The same data gives the same snapshot, byte for byte.
+    assert (folder / "movements.items.csv.gz").read_bytes() == first
+    assert (Path(workspace) / "snapshots" / "item_master" / "snapshot.yaml").is_file()
+
+
+async def test_a_newer_export_written_over_the_same_file_is_measured_against_the_snapshot(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _baseline_with_a_run(engine, tmp_path)
+    newer = _newer(tmp_path)
+    elsewhere = await engine.call("measure_data_update", workspace=workspace,
+                                  data_source="movements", path=str(newer["movements"]))
+    moves = tmp_path / "data" / "movements.csv"
+    shutil.copyfile(newer["movements"], moves)
+
+    measured = await engine.call("measure_data_update", workspace=workspace,
+                                 data_source="movements", path=str(moves))
+    confirmed = await engine.call("confirm_data_update", workspace=workspace,
+                                  data_source="movements")
+
+    assert "snapshot" in measured["current"]["measured_from"]
+    assert measured["parts"] == elsewhere["parts"]
+    assert measured["columns"] == elsewhere["columns"]
+    assert measured["current"]["rows"] == 6000
+    assert confirmed["replaced"]["path"] == confirmed["by"]["path"] == str(moves.resolve())
+    assert confirmed["replaced"]["fingerprint"] != confirmed["by"]["fingerprint"]
+    read = await engine.call("read_segmentation_run", workspace=workspace)
+    assert read["run"] == "0001"
+
+
+async def test_a_workspace_without_a_snapshot_measures_an_unchanged_file_and_refuses_an_overwrite(
+    engine: Engine, tmp_path: Path
+) -> None:
+    # A Workspace whose Field Mapping was confirmed before snapshots were kept.
+    workspace = await _mapped_baseline(engine, tmp_path)
+    shutil.rmtree(Path(workspace) / "snapshots")
+    newer = _newer(tmp_path)
+
+    measured = await engine.call("measure_data_update", workspace=workspace,
+                                 data_source="movements", path=str(newer["movements"]))
+    shutil.copyfile(newer["movements"], tmp_path / "data" / "movements.csv")
     error = await engine.call_error("measure_data_update", workspace=workspace,
                                     data_source="movements",
                                     path=str(tmp_path / "data" / "movements.csv"))
 
+    assert "file as it is now" in measured["current"]["measured_from"]
+    assert measured["parts"]["movements"]["items"]["in_both"] == 120
     assert "changed in place" in error
+    assert "keeps no snapshot" in error
     assert "fresh round of Profiling" in error
 
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import gzip
+import io
 import json
 import os
 from datetime import UTC, datetime
@@ -235,6 +237,46 @@ class Workspace:
 
     def discard_plan_before_data_update(self) -> None:
         self._plan_before_update.unlink(missing_ok=True)
+
+    def record_snapshot(
+        self, name: str, record: dict[str, Any],
+        tables: dict[str, tuple[list[str], list[tuple[str, ...]]]],
+    ) -> None:
+        """Keep the snapshot of Data Source `name`, replacing any earlier one: its record in
+        snapshot.yaml and each of its tables (Item and Location lists) as gzipped CSV, in
+        snapshots/<name>/."""
+        folder = self._snapshot_folder(name)
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("*.csv.gz"):
+            if old.name not in tables:
+                old.unlink()
+        for file_name, (header, rows) in tables.items():
+            # mtime=0 keeps the file the same whenever the same rows are written.
+            with (folder / file_name).open("wb") as raw, gzip.GzipFile(
+                fileobj=raw, mode="wb", mtime=0
+            ) as zipped, io.TextIOWrapper(zipped, encoding="utf-8", newline="") as text:
+                writer = csv.writer(text, lineterminator="\n")
+                writer.writerow(header)
+                writer.writerows(rows)
+        self._write_yaml(folder / "snapshot.yaml", record)
+
+    def snapshot(
+        self, name: str
+    ) -> tuple[dict[str, Any], dict[str, tuple[list[str], list[tuple[str, ...]]]]] | None:
+        """The snapshot kept of Data Source `name`, or None if there is none, as for a
+        Field Mapping confirmed before snapshots were kept."""
+        folder = self._snapshot_folder(name)
+        if not (folder / "snapshot.yaml").is_file():
+            return None
+        tables = {}
+        for path in sorted(folder.glob("*.csv.gz")):
+            with gzip.open(path, "rt", encoding="utf-8", newline="") as stream:
+                header, *rows = csv.reader(stream)
+            tables[path.name] = (header, [tuple(row) for row in rows])
+        return self._read_yaml(folder / "snapshot.yaml"), tables
+
+    def _snapshot_folder(self, name: str) -> Path:
+        return self.root / "snapshots" / name
 
     def recorded_profile(self, name: str) -> dict[str, Any] | None:
         path = self.root / "profiles" / f"{name}.yaml"

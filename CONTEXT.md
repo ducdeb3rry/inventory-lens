@@ -27,7 +27,7 @@ A file or connection the Analyst points Inventory Lens at, which holds inventory
 _Avoid_: Dataset, input, feed
 
 **Data Update**:
-New files the Analyst brings to an existing Workspace as more of the same organization's data, such as a newer export that replaces a Data Source. Inventory Lens measures them against the Workspace's current Data Sources (their columns, the Clients and Items they have in common, how their dates relate), the LLM proposes from those measurements whether they update this Workspace or are another organization's files that belong in a new one, and only the Analyst's Confirmation makes them a Data Update. What the Analyst gave is kept; what depends on the data is done again.
+New files the Analyst brings to an existing Workspace as more of the same organization's data, such as a newer export that replaces a Data Source. Inventory Lens measures them against what the Workspace's Data Sources held when the Field Mapping was confirmed (their columns, the Clients and Items they have in common, how their dates relate), the LLM proposes from those measurements whether they update this Workspace or are another organization's files that belong in a new one, and only the Analyst's Confirmation makes them a Data Update. What the Analyst gave is kept; what depends on the data is done again.
 _Avoid_: Refresh, reload, re-import, data sync, new version
 
 **Canonical Model**:

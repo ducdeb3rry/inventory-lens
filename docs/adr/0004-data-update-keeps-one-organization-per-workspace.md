@@ -6,9 +6,11 @@ A Workspace holds one organization's work. When the Analyst brings new files to 
 
 - Every new export starts a new Workspace: simple and safe, but the Analyst repeats the whole Interview and loses Run Comparisons across exports.
 - The LLM decides from the file names or headers: quick, but an export from another organization in the same WMS has the same headers, and the decision would be neither measured nor the Analyst's.
-- Measuring a file the Analyst overwrote in place: the engine keeps no copy of a Data Source's content, so the earlier content cannot be measured against. Such a change stays a Stale Plan, handled with a fresh round of Profiling.
+- Measuring only a newer file kept beside the old one: simpler, but Analysts often export over the same file, and its earlier content would be gone. Instead, confirming the Field Mapping keeps a compact snapshot of each mapped Data Source (its columns, Clients, Items and date range, the Item list as gzipped CSV), and every new file is measured against that, wherever it is.
+- Measuring against what the Workspace already kept (the stored profile and the latest Segmentation Run's Items): no new files, but a run leaves out Items it did not class, and a Workspace without a run would have nothing to measure Items against.
 
 ## Consequences
 
 - Appending Movements or Stock Snapshots to a Data Source is a Data Update of another kind, to be added beside replacing.
+- A Workspace whose Field Mapping was confirmed before snapshots were kept (0.2.0 or earlier) cannot measure a file overwritten in place: the Analyst is told so plainly, and the Stale Plan route (a fresh round of Profiling) applies.
 - A Data Source's name outlives its file: `data_updates.yaml` in the Workspace records each file it has read, with the measurements the Analyst confirmed on.

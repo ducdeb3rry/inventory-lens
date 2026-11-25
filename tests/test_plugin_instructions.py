@@ -234,3 +234,6 @@ def test_new_files_are_measured_proposed_on_and_confirmed_by_the_analyst() -> No
     assert "`carried_over`" in update and "`not_carried_over`" in update
     assert "`create: true`" in update and "never inside it" in update
     assert "`data_update`" in skill[skill.index("17. **Resume.**"):skill.index("18. **New")]
+    assert "written over a Data Source's own file" in update
+    assert "keeps no record of what the file held then" in update
+    assert "measure it as a Data Update (step 18)" in skill
