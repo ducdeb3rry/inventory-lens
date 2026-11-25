@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from headless_eval.fingerprint import Run
+from headless_eval.grader import OrganizationScore
 from headless_eval.limits import USAGE_LIMIT, classify
 from headless_eval.report import RunOutcome
 
@@ -87,17 +88,31 @@ def evaluate(
         with locks:
             say(f"[{run.name}] {text}")
 
+    def guarded(run: Run, number: int) -> RunOutcome:
+        """One attempt; a crash outside the run's own handling is that run's failure, so
+        the other runs still finish and the report is still written."""
+        try:
+            return attempt(run, number, lambda text: line(run, text))
+        except Exception as error:
+            ended = f"error: harness: {type(error).__name__}: {error}"[:300]
+            line(run, ended)
+            return RunOutcome(run.name, ended, 0, 0.0, "", OrganizationScore(run.name, ()),
+                              attempt=number)
+
     def work(run: Run) -> Result | None:
         if stop.is_set():
             return None
-        outcomes = [attempt(run, 1, lambda text: line(run, text))]
+        outcomes = [guarded(run, 1)]
         if limit_hit(outcomes[0]):
             stop.set()
             line(run, "usage limit reached; no new runs will start")
             return Result(run, outcomes)
+        if outcomes[0].score.overall < 1.0 and stop.is_set():
+            line(run, "failed; retry skipped because of the usage limit")
+            return Result(run, outcomes)
         if outcomes[0].score.overall < 1.0:
             line(run, "failed; retrying once to tell flakiness from a regression")
-            outcomes.append(attempt(run, 2, lambda text: line(run, text)))
+            outcomes.append(guarded(run, 2))
             line(run, f"first attempt {outcomes[0].score.overall:.0%}, retry "
                       f"{outcomes[1].score.overall:.0%}")
         final = outcomes[-1]

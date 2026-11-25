@@ -170,6 +170,51 @@ def test_a_usage_limit_lets_the_running_runs_finish() -> None:
     assert [r.name for r in batch.not_started] == ["c"]
 
 
+def test_a_crash_in_one_run_is_that_runs_failure_and_the_others_still_report() -> None:
+    runs = [Run(name, "organizations") for name in ("a", "b", "c")]
+    recorded: list[str] = []
+    lines: list[str] = []
+
+    def attempt(run: Run, number: int, say: Any) -> RunOutcome:
+        if run.name == "b":
+            raise RuntimeError("the earlier session's profile_data_source failed")
+        return _outcome(run.name, 1.0)
+
+    batch = evaluate(runs, jobs=2, build=lambda: None, attempt=attempt,
+                     record=lambda run, outcomes: recorded.append(run.name), say=lines.append)
+
+    assert [r.run.name for r in batch.results] == ["a", "b", "c"]
+    crashed = [o for o in batch.outcomes if o.organization == "b"]
+    assert [o.attempt for o in crashed] == [1, 2]  # retried once like any failure
+    assert all(o.score.overall == 0.0 and "RuntimeError" in o.ended
+               and "profile_data_source" in o.ended for o in crashed)
+    assert sorted(recorded) == ["a", "c"]  # never recorded in the ledger
+    assert not batch.limit_hit and batch.not_started == []
+
+
+def test_a_retry_is_not_started_once_a_usage_limit_has_stopped_new_runs() -> None:
+    runs = [Run("a", "organizations"), Run("b", "organizations")]
+    both_started = threading.Barrier(2)
+    attempts: list[tuple[str, int]] = []
+    lines: list[str] = []
+
+    def attempt(run: Run, number: int, say: Any) -> RunOutcome:
+        attempts.append((run.name, number))
+        both_started.wait(timeout=5)
+        if run.name == "a":
+            return _outcome("a", 0.0, "error: plugin: Claude usage limit reached")
+        time.sleep(0.2)  # fails on its own, after the limit was hit
+        return _outcome("b", 0.5)
+
+    batch = evaluate(runs, jobs=2, build=lambda: None, attempt=attempt,
+                     record=lambda run, outcomes: None, say=lines.append)
+
+    assert sorted(attempts) == [("a", 1), ("b", 1)]
+    assert [(o.organization, o.attempt) for o in batch.outcomes] == [("a", 1), ("b", 1)]
+    assert any(line.startswith("[b]") and "retry skipped" in line and "usage limit" in line
+               for line in lines)
+
+
 def test_progress_lines_carry_the_run_name() -> None:
     lines: list[str] = []
     def attempt(run: Run, number: int, say: Any) -> RunOutcome:
