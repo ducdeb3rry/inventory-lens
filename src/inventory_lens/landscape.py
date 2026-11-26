@@ -86,14 +86,7 @@ MEASURES: dict[str, tuple[str, Callable[[Measurements], Any]]] = {
 def summarize(measured: Measurements, confirmed: ConfirmedMapping) -> dict[str, Any]:
     """Each mapped part of the Canonical Model with its Data Source, rows and fields, and
     each measure with its value and what it means."""
-    parts = {
-        part: {
-            "data_source": spec["data_source"],
-            "rows": int(confirmed.evidence["parts"][part]["rows"]),
-            "fields": list(spec["columns"]),
-        }
-        for part, spec in confirmed.mapping.items()
-    }
+    parts = {part: _part(confirmed, part) for part in confirmed.mapping}
     return {
         "parts": parts,
         "measures": {
@@ -101,6 +94,23 @@ def summarize(measured: Measurements, confirmed: ConfirmedMapping) -> dict[str, 
             for name, (description, read) in MEASURES.items()
         },
     }
+
+
+def _part(confirmed: ConfirmedMapping, part: str) -> dict[str, Any]:
+    """A mapped part with its Data Source, rows and fields; for a part appended from several
+    Data Sources, each of them with its rows, the first and last date it covers and the rows
+    left out of it on days a newer file covers."""
+    evidence = confirmed.evidence["parts"][part]
+    named: dict[str, Any] = {"data_source": confirmed.sources(part)[0]}
+    if "appended" in evidence:
+        named = {"data_sources": [
+            {"data_source": each["data_source"], "rows": each["rows"],
+             "first_date": each["first"], "last_date": each["last"],
+             "rows_left_out": each["rows_left_out"]}
+            for each in evidence["appended"]["data_sources"]
+        ]}
+    return {**named, "rows": int(evidence["rows"]),
+            "fields": list(confirmed.mapping[part]["columns"])}
 
 
 def measured_value(summary: dict[str, Any], measure: str) -> Any:
