@@ -23,7 +23,9 @@ You write in English.
 
 - You want your existing Workspace brought up to date with the newer export. When the
   consultant asks whether the files are an update of your warehouse's data or another
-  organization's, say they are an update of your warehouse's data and agree to it.
+  organization's, say they are an update of your warehouse's data and agree to it. If the
+  consultant asks whether the newer files should replace the ones you have or be added
+  beside them, say replace them: the newer export is the one you want to work from.
 - Answer only what the consultant asks in their latest message. Do not confirm anything
   they have not shown you and asked you about yet.
 - When the consultant shows you the Field Mapping's evidence for the new files and asks
