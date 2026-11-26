@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import gzip
+import io
 import json
 import os
 from datetime import UTC, datetime
@@ -137,7 +139,10 @@ class Workspace:
                 if existing["name"] == record["name"] and existing["path"] != record["path"]:
                     raise WorkspaceError(
                         f"A Data Source named {record['name']!r} is already registered "
-                        f"for {existing['path']}. Register this file under another name."
+                        f"for {existing['path']}. Register this file under another name. If "
+                        "it is a newer export to replace that Data Source, measure it with "
+                        "measure_data_update instead: a Data Update needs the Analyst's "
+                        "Confirmation."
                     )
         paths = {record["path"] for record in records}
         sheets = {record.get("sheet") for record in records}
@@ -153,6 +158,129 @@ class Workspace:
 
     def data_sources(self) -> list[dict[str, Any]]:
         return list(self._read_yaml(self._data_sources_file)["data_sources"])
+
+    def record_data_update_measurement(self, name: str, measured: dict[str, Any]) -> None:
+        """Keep the latest measurement of a new file against Data Source `name` until the
+        Analyst confirms it as a Data Update. Nothing else changes."""
+        proposals = self._read_yaml(self._update_proposal_file) if (
+            self._update_proposal_file.exists()) else {}
+        proposals[name] = {**measured, "measured_at": now()}
+        self._write_yaml(self._update_proposal_file, proposals)
+
+    def data_update_measurement(self, name: str) -> dict[str, Any] | None:
+        if not self._update_proposal_file.exists():
+            return None
+        measured = self._read_yaml(self._update_proposal_file).get(name)
+        return dict(measured) if measured is not None else None
+
+    def confirm_data_update(
+        self, record: dict[str, Any], replaced: dict[str, Any], measured: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Replace the Data Source named in `record` with the file `record` describes,
+        keeping its name; record the Data Update and withdraw what the Analyst confirmed
+        about the data it replaces. The plan in force before the update is kept until a
+        plan is drafted from the new data, so that the Analyst's choices can be carried
+        over."""
+        name = record["name"]
+        sources = [record if source["name"] == name else source
+                   for source in self.data_sources()]
+        self._write_yaml(self._data_sources_file, {"data_sources": sources})
+        at = now()
+        entry = {
+            "data_source": name,
+            "confirmed_at": at,
+            "replaced": {"path": replaced["path"], "fingerprint": replaced["fingerprint"]},
+            "by": {"path": record["path"], **({"sheet": record["sheet"]} if "sheet" in record
+                                               else {}),
+                   "fingerprint": record["fingerprint"]},
+            "measured": {key: measured[key] for key in ("columns", "parts")},
+        }
+        history = self.data_updates()
+        self._write_yaml(self._updates_file, {"data_updates": [*history, entry]})
+        state = self._read_yaml(self._state_file)
+        pending = state.get("data_update") or {"started_at": at, "data_sources": []}
+        if self.has_plan and not self._plan_before_update.exists():
+            self._plan_before_update.parent.mkdir(parents=True, exist_ok=True)
+            self._plan_before_update.write_bytes(self._plan_file.read_bytes())
+        if name not in pending["data_sources"]:
+            pending["data_sources"].append(name)
+        state["data_update"] = pending
+        self._write_yaml(self._state_file, state)
+        proposals = self._read_yaml(self._update_proposal_file)
+        proposals.pop(name, None)
+        self._write_yaml(self._update_proposal_file, proposals)
+        self.discard_field_mapping_proposal()
+        self.reopen_discovery()
+        return entry
+
+    def data_updates(self) -> list[dict[str, Any]]:
+        """Every Data Update confirmed in this Workspace, oldest first."""
+        if not self._updates_file.exists():
+            return []
+        return list(self._read_yaml(self._updates_file).get("data_updates", []))
+
+    @property
+    def pending_data_update(self) -> dict[str, Any] | None:
+        """The Data Updates confirmed since the Segmentation Plan was last confirmed: when
+        they started and which Data Sources they replaced. None once a plan drafted from
+        the new data is confirmed."""
+        pending = self._read_yaml(self._state_file).get("data_update")
+        return dict(pending) if pending else None
+
+    def plan_before_data_update(self) -> dict[str, Any] | None:
+        """The Segmentation Plan as it was before the pending Data Update, while no plan has
+        been drafted from the new data."""
+        if not self._plan_before_update.exists():
+            return None
+        plan = yaml.safe_load(self._plan_before_update.read_text(encoding="utf-8"))
+        return plan if isinstance(plan, dict) else None
+
+    def discard_plan_before_data_update(self) -> None:
+        self._plan_before_update.unlink(missing_ok=True)
+
+    def record_snapshot(
+        self, name: str, record: dict[str, Any],
+        tables: dict[str, tuple[list[str], list[tuple[str, ...]]]],
+    ) -> None:
+        """Keep the snapshot of Data Source `name`, replacing any earlier one: its record in
+        snapshot.yaml and each of its tables (Item and Location lists) as gzipped CSV, in
+        snapshots/<name>/."""
+        folder = self._snapshot_folder(name)
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("*.csv.gz"):
+            if old.name not in tables:
+                old.unlink()
+        for file_name, (header, rows) in tables.items():
+            # mtime=0 keeps the file the same whenever the same rows are written.
+            with (folder / file_name).open("wb") as raw, gzip.GzipFile(
+                fileobj=raw, mode="wb", mtime=0
+            ) as zipped, io.TextIOWrapper(zipped, encoding="utf-8", newline="") as text:
+                writer = csv.writer(text, lineterminator="\n")
+                writer.writerow(header)
+                writer.writerows(rows)
+        self._write_yaml(folder / "snapshot.yaml", record)
+
+    def snapshot(
+        self, name: str
+    ) -> tuple[dict[str, Any], dict[str, tuple[list[str], list[tuple[str, ...]]]]] | None:
+        """The snapshot kept of Data Source `name`, or None if there is none, as for a
+        Field Mapping confirmed before snapshots were kept."""
+        folder = self._snapshot_folder(name)
+        if not (folder / "snapshot.yaml").is_file():
+            return None
+        tables = {}
+        for path in sorted(folder.glob("*.csv.gz")):
+            with gzip.open(path, "rt", encoding="utf-8", newline="") as stream:
+                header, *rows = csv.reader(stream)
+            tables[path.name] = (header, [tuple(row) for row in rows])
+        return self._read_yaml(folder / "snapshot.yaml"), tables
+
+    def _snapshot_folder(self, name: str) -> Path:
+        return self.root / "snapshots" / name
+
+    def recorded_profile(self, name: str) -> dict[str, Any] | None:
+        path = self.root / "profiles" / f"{name}.yaml"
+        return self._read_yaml(path) if path.is_file() else None
 
     def data_source(self, name: str) -> dict[str, Any]:
         for source in self.data_sources():
@@ -284,7 +412,10 @@ class Workspace:
         plan["confirmed_at"] = now()
         state = self._read_yaml(self._state_file)
         state["segmentation_plan"] = {"confirmed_digest": digest}
+        # A plan confirmed on the current data completes any Data Update in progress.
+        state.pop("data_update", None)
         self._write_yaml(self._state_file, state)
+        self.discard_plan_before_data_update()
         return self.record_plan(plan)
 
     @property
@@ -559,6 +690,18 @@ class Workspace:
     @property
     def _proposal_file(self) -> Path:
         return self.root / "proposals" / "field_mapping.yaml"
+
+    @property
+    def _update_proposal_file(self) -> Path:
+        return self.root / "proposals" / "data_updates.yaml"
+
+    @property
+    def _plan_before_update(self) -> Path:
+        return self.root / "proposals" / "plan_before_data_update.yaml"
+
+    @property
+    def _updates_file(self) -> Path:
+        return self.root / "data_updates.yaml"
 
     @staticmethod
     def _read_yaml(path: Path) -> dict[str, Any]:

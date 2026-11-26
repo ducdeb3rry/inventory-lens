@@ -6,7 +6,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from headless_eval.grader import ALL_CRITERIA, COMPARE, LOOK_UP, RESUME, OrganizationScore
+from headless_eval.grader import (
+    ALL_CRITERIA, COMPARE, DATA_UPDATE, LOOK_UP, RESUME, OrganizationScore)
 from headless_eval.plugin import Usage
 
 
@@ -152,6 +153,7 @@ def _title(criterion: str) -> str:
         "segmentation_plan": "Segmentation Plan",
         LOOK_UP: "Look-up",
         COMPARE: "Comparison",
+        DATA_UPDATE: "Data Update",
         RESUME: "Resume",
     }[criterion]
 

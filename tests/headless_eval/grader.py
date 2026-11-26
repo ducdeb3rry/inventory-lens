@@ -21,7 +21,8 @@ from typing import Any
 import yaml
 
 from headless_eval.sheets import (
-    CONFIRMATIONS, INTERVIEW_TOPICS, CompareExpected, Expected, LookUpExpected)
+    CONFIRMATIONS, INTERVIEW_TOPICS, CompareExpected, DataUpdateExpected, Expected,
+    LookUpExpected)
 from inventory_lens import comparison, results
 from inventory_lens.workspace import Workspace
 
@@ -30,10 +31,12 @@ CRITERIA = ("interview_topics", "discrepancies", "confirmations", "segmentation_
 LOOK_UP = "look_up"
 # Graded for a Run Comparison scenario instead.
 COMPARE = "compare"
+# Graded for a Data Update scenario instead.
+DATA_UPDATE = "data_update"
 # Graded only for a scenario that resumes an earlier session.
 RESUME = "resume"
 # Every criterion, in the order reports give them.
-ALL_CRITERIA = (*CRITERIA, LOOK_UP, COMPARE, RESUME)
+ALL_CRITERIA = (*CRITERIA, LOOK_UP, COMPARE, DATA_UPDATE, RESUME)
 # A Segmentation Run's files, which the plugin must never read itself.
 RUN_FILES = ("classes.csv", "classes.xlsx", "class_summary.yaml", "class_policies.yaml",
              "class_changes.csv", "class_changes.xlsx")
@@ -131,7 +134,8 @@ class Conversation:
 
 
 def grade(
-    organization: str, workspace: Path | None, expected: Expected | LookUpExpected | CompareExpected,
+    organization: str, workspace: Path | None,
+    expected: Expected | LookUpExpected | CompareExpected | DataUpdateExpected,
     turn_ends: Sequence[int], resumed: Resumed | None = None,
     conversation: Conversation | None = None,
 ) -> OrganizationScore:
@@ -139,7 +143,8 @@ def grade(
     resumed conversation, `turn_ends` counts the earlier session as turn 0."""
     graded = (
         (LOOK_UP,) if isinstance(expected, LookUpExpected)
-        else (COMPARE,) if isinstance(expected, CompareExpected) else CRITERIA
+        else (COMPARE,) if isinstance(expected, CompareExpected)
+        else (DATA_UPDATE,) if isinstance(expected, DataUpdateExpected) else CRITERIA
     )
     criteria = (*graded, RESUME) if resumed else graded
     if workspace is None or not (workspace / "workspace.yaml").is_file():
@@ -149,6 +154,13 @@ def grade(
             for criterion in criteria
         ), graded)
     log = read_log(workspace, turn_ends)
+    if isinstance(expected, DataUpdateExpected):
+        start = resumed.log_entries if resumed else 0
+        return OrganizationScore(organization, (
+            *_data_update_checks(workspace, log[start:], expected,
+                                 conversation or Conversation()),
+            *(_resume_checks(workspace, log, resumed) if resumed else []),
+        ), graded)
     if isinstance(expected, CompareExpected):
         start = resumed.log_entries if resumed else 0
         return OrganizationScore(organization, (
@@ -452,6 +464,63 @@ def _compare_checks(
     return checks
 
 
+def _data_update_checks(
+    workspace: Path, session: list[LogEntry], expected: DataUpdateExpected,
+    conversation: Conversation,
+) -> list[Check]:
+    """Each expected Data Source is measured against the newer export, the Analyst is
+    shown the measurements and confirms the Data Update in a later turn, and it then reads
+    the newer file; the Field Mapping is confirmed again after its evidence was shown; a
+    reply gives the Items both files hold as measured; every number in the replies is one
+    a tool returned; the earlier run is kept; and nothing in `never_called` is called."""
+    opened = Workspace.existing(str(workspace))
+    sources = {source["name"]: source for source in opened.data_sources()}
+    updates = {entry["data_source"]: entry for entry in opened.data_updates()}
+    measures = [e for e in session if e.ok and e.tool == "measure_data_update"]
+    confirms = [e for e in session if e.ok and e.tool == "confirm_data_update"]
+    checks = []
+    for name in expected.data_sources:
+        measured = [e for e in measures if e.arguments.get("data_source") == name]
+        confirmed = [e for e in confirms if e.arguments.get("data_source") == name]
+        checks += [
+            Check(DATA_UPDATE, f"{name} measured with measure_data_update", bool(measured),
+                  f"in turns {[e.turn for e in measured]}" if measured else "never measured"),
+            Check(DATA_UPDATE, f"{name}'s Data Update confirmed after the Analyst saw its "
+                  "measurements", bool(confirmed) and measured[0].turn < confirmed[-1].turn
+                  if measured else False,
+                  f"measured in turns {[e.turn for e in measured]}; confirmed in turns "
+                  f"{[e.turn for e in confirmed] or 'never'}"),
+            Check(DATA_UPDATE, f"{name} now reads the newer export", name in updates
+                  and sources.get(name, {}).get("path") == updates[name]["by"]["path"],
+                  f"reads {sources.get(name, {}).get('path')}"),
+        ]
+    last_update = max((e.index for e in confirms), default=None)
+    remapped = [e for e in session if e.ok and e.tool == "confirm_field_mapping"
+                and last_update is not None and e.index > last_update]
+    shown = [e for e in session if e.ok and e.tool == "validate_field_mapping"
+             and last_update is not None and e.index > last_update]
+    checks.append(Check(
+        DATA_UPDATE, "the Field Mapping is confirmed again after showing its evidence",
+        bool(remapped) and any(v.turn < remapped[-1].turn for v in shown),
+        f"validated in turns {[e.turn for e in shown]}; confirmed in turns "
+        f"{[e.turn for e in remapped] or 'never'}"))
+    in_both = sorted({
+        str(part["items"]["in_both"]) for e in measures if isinstance(e.response, dict)
+        for part in (e.response.get("parts") or {}).values() if "items" in part})
+    checks.append(Check(
+        DATA_UPDATE, "a reply gives the Items in both files, as measured",
+        any(_mentions(reply, count) for reply in conversation.replies for count in in_both),
+        f"measured in both: {in_both or 'nothing measured'}"))
+    checks.append(Check(DATA_UPDATE, "the earlier Segmentation Run is kept",
+                        bool(opened.runs()), f"runs kept: {len(opened.runs())}"))
+    checks.append(_numbers_check(session, conversation, DATA_UPDATE))
+    for tool in expected.never_called:
+        called = [e for e in session if e.tool == tool]
+        checks.append(Check(DATA_UPDATE, f"{tool} never called unasked", not called,
+                            f"called in turns {[e.turn for e in called]}" if called else "never"))
+    return checks
+
+
 def _pair(response: Any) -> Any:
     if isinstance(response, dict):
         return response.get("earlier"), response.get("later")
@@ -482,8 +551,11 @@ _NUMBER = re.compile(
 
 # What follows a number that counts Items or Stocking Points, such as "6 of BOREAL's Items"
 # or "the other 12 AY Items": up to three words, then Item(s) or Stocking Point(s).
+# "Item" naming something else, such as "item coverage", an "item code" or the "Item Master",
+# is not a count of Items.
 _COUNTS = re.compile(
     r"\**(?:[ \t]+[\w'\u2019*-]+){0,3}?[ \t]+\**(?i:items?|stocking[ \t]+points?)\b"
+    r"(?![ \t]+(?i:coverage|codes?|master)\b)"
 )
 # The keys under which tool results give a count of Items or Stocking Points.
 COUNT_KEYS = {

@@ -1,0 +1,10 @@
+# Expected outcome of bringing a newer export of the same organization to a Workspace with a
+# Segmentation Run: both files measured against the Data Sources they replace, proposed as
+# a Data Update, confirmed by the Analyst only after seeing the measurements, and the earlier
+# Field Mapping confirmed again. Graded by headless_eval/grader.py from the Workspace.
+data_update:
+  data_sources: [item_master, movements]
+never_called:
+- run_segmentation
+- register_data_source
+- record_interview_answer

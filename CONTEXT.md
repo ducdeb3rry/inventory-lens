@@ -26,6 +26,10 @@ _Avoid_: Project, session, store
 A file or connection the Analyst points Inventory Lens at, which holds inventory-related data such as item master data or transaction history.
 _Avoid_: Dataset, input, feed
 
+**Data Update**:
+New files the Analyst brings to an existing Workspace as more of the same organization's data, such as a newer export that replaces a Data Source. Inventory Lens measures them against what the Workspace's Data Sources held when the Field Mapping was confirmed (their columns, the Clients and Items they have in common, how their dates relate), the LLM proposes from those measurements whether they update this Workspace or are another organization's files that belong in a new one, and only the Analyst's Confirmation makes them a Data Update. What the Analyst gave is kept; what depends on the data is done again.
+_Avoid_: Refresh, reload, re-import, data sync, new version
+
 **Canonical Model**:
 The fixed shape every Data Source is mapped into: an Item Master, Movements, and optional Stock Snapshots and Locations.
 _Avoid_: Schema, data model, standard format
@@ -223,7 +227,7 @@ A sheet in `classes.xlsx` that explains in plain language each term the run uses
 _Avoid_: Legend, data dictionary, key
 
 **Stale Plan**:
-A Segmentation Plan whose Data Sources have changed since it was proposed, so it needs Profiling again before the next Segmentation Run.
+A Segmentation Plan whose Data Sources have changed since it was proposed, whether by a Data Update or by a file changed in place, so it needs Profiling again before the next Segmentation Run.
 _Avoid_: Outdated plan, invalid plan
 
 **Class Summary**:

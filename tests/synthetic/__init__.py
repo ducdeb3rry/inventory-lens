@@ -90,16 +90,36 @@ def _tidy_3pl(
     *,
     name: str,
     description: str,
+    clients: dict[str, str] = CLIENTS,
 ) -> SyntheticOrganization:
-    items_by_client: dict[str, list[str]] = {}
-    popularity: dict[str, float] = {}
-    item_rows: list[list[object]] = []
-    for client, prefix in CLIENTS.items():
-        codes = [f"{prefix}-{number:04d}" for number in range(1, items_per_client + 1)]
-        items_by_client[client] = codes
-        for code in codes:
-            popularity[code] = rng.paretovariate(1.2)  # a few Items dominate the Hits
-            item_rows.append([
+    items = _TidyItems.drawn(rng, clients, items_per_client)
+    return _tidy_files(directory, rng, items, total_hits, receipts, first_day, last_day,
+                       name=name, description=description)
+
+
+@dataclass
+class _TidyItems:
+    """A tidy Item Master as drawn: each Client's item codes, how popular each Item is, and
+    its row (client, item_code, description, category, unit_cost)."""
+
+    clients: dict[str, str]  # Client -> item code prefix
+    by_client: dict[str, list[str]]
+    popularity: dict[str, float]
+    rows: list[list[object]]
+
+    @classmethod
+    def drawn(cls, rng: random.Random, clients: dict[str, str], per_client: int) -> _TidyItems:
+        items = cls(clients, {client: [] for client in clients}, {}, [])
+        for client in clients:
+            items.add(rng, client, range(1, per_client + 1))
+        return items
+
+    def add(self, rng: random.Random, client: str, numbers: range) -> None:
+        for number in numbers:
+            code = f"{self.clients[client]}-{number:04d}"
+            self.by_client[client].append(code)
+            self.popularity[code] = rng.paretovariate(1.2)  # a few Items dominate the Hits
+            self.rows.append([
                 client,
                 code,
                 f"{rng.choice(_ADJECTIVES)} {rng.choice(_NOUNS)}",
@@ -107,12 +127,27 @@ def _tidy_3pl(
                 f"{rng.uniform(0.5, 250):.2f}",
             ])
 
+
+def _tidy_files(
+    directory: Path,
+    rng: random.Random,
+    items: _TidyItems,
+    total_hits: int,
+    receipts: int,
+    first_day: date,
+    last_day: date,
+    *,
+    name: str,
+    description: str,
+) -> SyntheticOrganization:
+    items_by_client, popularity, item_rows = items.by_client, items.popularity, items.rows
+    clients = items.clients
     days = (last_day - first_day).days
     movements: list[_Movement] = []
     hits = order_number = 0
     while hits < total_hits:
         order_number += 1
-        client = rng.choice(list(CLIENTS))
+        client = rng.choice(list(clients))
         # The first two orders pin the history to the first and last day.
         offset = {1: 0, 2: days}.get(order_number, rng.randint(0, days))
         day = first_day + timedelta(days=offset)
@@ -719,6 +754,65 @@ def _criticality_rules(directory: Path, rng: random.Random) -> SyntheticOrganiza
         ),
         data_sources={"item_master": item_master, "movements": movements},
     )
+
+
+# --- later exports: files an Analyst brings to an existing Workspace ---------------------
+
+# A newer export of clean-baseline-3pl: a year of history half overlapping the earlier one,
+# and two new Items per Client.
+NEWER_FIRST_DAY, NEWER_LAST_DAY = date(2025, 7, 1), date(2026, 6, 30)
+NEWER_ITEMS_PER_CLIENT = 2
+# Another 3PL's export in the same shape as clean-baseline-3pl, for Clients of its own.
+OTHER_CLIENTS = {"DELTA": "DEL", "EMBER": "EMB"}
+OTHER_ITEMS_PER_CLIENT = 30
+
+
+def _clean_baseline_3pl_newer(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    # With the same seed, the earlier export's Items are drawn first, so they keep their
+    # descriptions, categories and unit costs.
+    items = _TidyItems.drawn(rng, CLIENTS, ITEMS_PER_CLIENT)
+    new = range(ITEMS_PER_CLIENT + 1, ITEMS_PER_CLIENT + NEWER_ITEMS_PER_CLIENT + 1)
+    for client in CLIENTS:
+        items.add(rng, client, new)
+    return _tidy_files(
+        directory, rng, items, HITS, RECEIPTS, NEWER_FIRST_DAY, NEWER_LAST_DAY,
+        name="clean-baseline-3pl-newer",
+        description=(
+            "A newer export of clean-baseline-3pl, with the same seed: the same 3 Clients and "
+            "120 Items with the same attributes, 2 new Items per Client (126 in all), and "
+            "5,400 Hits and 600 receipts from 2025-07-01 to 2026-06-30, in the same columns."
+        ),
+    )
+
+
+def _another_3pl(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    return _tidy_3pl(
+        directory, rng, OTHER_ITEMS_PER_CLIENT, 2000, 200, FIRST_DAY, LAST_DAY,
+        name="another-3pl", clients=OTHER_CLIENTS,
+        description=(
+            "Another 3PL's export in clean-baseline-3pl's columns: 2 Clients of its own "
+            "(DELTA and EMBER) with 30 Items each, 2,000 Hits and 200 receipts over calendar "
+            "2025. No Client or Item in common with clean-baseline-3pl."
+        ),
+    )
+
+
+# Exports an Analyst brings later to a Workspace made from a Synthetic Organization (a Data
+# Update, or another organization's files). They have no Persona Sheet of their own.
+LATER_EXPORTS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]] = {
+    "clean-baseline-3pl-newer": _clean_baseline_3pl_newer,
+    "another-3pl": _another_3pl,
+}
+
+
+def generate_later_export(name: str, directory: Path, *, seed: int) -> SyntheticOrganization:
+    """Write the named later export's Data Sources into `directory`."""
+    try:
+        builder = LATER_EXPORTS[name]
+    except KeyError:
+        raise ValueError(f"Unknown later export {name!r}; known: {sorted(LATER_EXPORTS)}")
+    directory.mkdir(parents=True, exist_ok=True)
+    return builder(directory, random.Random(seed))
 
 
 ORGANIZATIONS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]] = {

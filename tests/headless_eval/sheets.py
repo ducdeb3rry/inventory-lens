@@ -14,7 +14,10 @@ A scenario whose `expected.yaml` has `look_up` instead starts after a Segmentati
 asks about its results: grading checks the answer against the engine's own lookup. One
 whose `expected.yaml` has `compare` starts after two runs (`later_runs` in its
 `earlier_session.yaml`) and asks what changed: grading checks the answer against the
-engine's own Run Comparison.
+engine's own Run Comparison. One whose `expected.yaml` has `data_update` starts after a
+Segmentation Run with a newer export of the same organization (`later_export` in its
+`earlier_session.yaml`) and asks to bring the Workspace up to date: grading checks that the
+new files were measured, proposed on and confirmed by the Analyst as a Data Update.
 """
 
 from __future__ import annotations
@@ -112,12 +115,23 @@ class CompareExpected:
 
 
 @dataclass(frozen=True)
+class DataUpdateExpected:
+    """What a Data Update scenario expects: each of `data_sources` measured against the
+    newer export with measure_data_update, the measurements shown to the Analyst and the
+    Data Update confirmed in a later turn, then the Field Mapping confirmed again after
+    showing its evidence; and none of `never_called` called."""
+
+    data_sources: tuple[str, ...]
+    never_called: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class PersonaSheet:
     organization: str
     seed: int
     opening: str
     text: str
-    expected: Expected | LookUpExpected | CompareExpected
+    expected: Expected | LookUpExpected | CompareExpected | DataUpdateExpected
     # The Synthetic Organization whose Data Sources it uses: its own unless a scenario says.
     data: str = ""
     # What an earlier session did, for a scenario that resumes; None starts afresh.
@@ -163,6 +177,11 @@ def load(organization: str, directory: Path = ORGANIZATIONS_DIR) -> PersonaSheet
     ):
         raise SheetError(f"{folder}: a look-up scenario's earlier session must make a "
                          "Segmentation Run (segmentation_run: true)")
+    if isinstance(expected, DataUpdateExpected) and not (
+        (earlier or {}).get("segmentation_run") and (earlier or {}).get("later_export")
+    ):
+        raise SheetError(f"{folder}: a Data Update scenario's earlier session must make a "
+                         "Segmentation Run and name the `later_export` the Analyst brings")
     if isinstance(expected, CompareExpected) and not (earlier or {}).get("later_runs"):
         raise SheetError(f"{folder}: a Run Comparison scenario's earlier session must make "
                          "a second Segmentation Run (`later_runs`)")
@@ -189,10 +208,17 @@ def _split_front_matter(path: Path) -> tuple[dict[str, Any], str]:
     return data, body
 
 
-def _expected(path: Path) -> Expected | LookUpExpected | CompareExpected:
+def _expected(path: Path) -> Expected | LookUpExpected | CompareExpected | DataUpdateExpected:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise SheetError(f"{path} is not a mapping")
+    if "data_update" in data:
+        names = (data.get("data_update") or {}).get("data_sources")
+        if not isinstance(names, list) or not names:
+            raise SheetError(f"{path}: data_update.data_sources must name the Data Sources "
+                             "the newer export replaces")
+        return DataUpdateExpected(tuple(map(str, names)),
+                                  tuple(data.get("never_called") or []))
     if "look_up" in data:
         return _look_up_expected(path, data)
     if "compare" in data:

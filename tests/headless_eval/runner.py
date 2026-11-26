@@ -22,7 +22,8 @@ from headless_eval.plugin import (
     PLUGIN_ROOT, SKILL, ClaudeCode, TurnResult, Usage, clean_environment)
 from headless_eval.report import RunOutcome
 from headless_eval.resume import log_length, replay_earlier_session
-from headless_eval.sheets import CompareExpected, LookUpExpected, PersonaSheet
+from headless_eval.sheets import (
+    CompareExpected, DataUpdateExpected, LookUpExpected, PersonaSheet)
 from synthetic import generate
 
 
@@ -84,7 +85,13 @@ def run_organization(
                 # Such as a usage limit: the Analyst must never be handed it as a reply.
                 ended = f"error: plugin: {result.reply or 'the turn failed'}"[:300]
                 break
-            if isinstance(sheet.expected, (LookUpExpected, CompareExpected)):
+            if isinstance(sheet.expected, DataUpdateExpected):
+                # The Workspace starts with a confirmed plan: the scenario ends once the
+                # Field Mapping is confirmed again on the updated data.
+                if _remapped(project_dir, resumed):
+                    ended = "Field Mapping confirmed again"
+                    break
+            elif isinstance(sheet.expected, (LookUpExpected, CompareExpected)):
                 if _answered(project_dir, resumed, ANSWERING_TOOL[type(sheet.expected)]):
                     ended = "question answered"
                     break
@@ -194,6 +201,18 @@ def _answered(project_dir: Path, resumed: Resumed | None, tool: str) -> bool:
         return False
     start = resumed.log_entries if resumed else 0
     return any(e.ok and e.tool == tool for e in read_log(workspace, [])[start:])
+
+
+def _remapped(project_dir: Path, resumed: Resumed | None) -> bool:
+    """Whether the Field Mapping was confirmed again after a Data Update in this
+    conversation."""
+    workspace = find_workspace(project_dir)
+    if workspace is None:
+        return False
+    start = resumed.log_entries if resumed else 0
+    done = [e.tool for e in read_log(workspace, [])[start:] if e.ok]
+    return ("confirm_data_update" in done
+            and "confirm_field_mapping" in done[done.index("confirm_data_update"):])
 
 
 def _log_length(project_dir: Path) -> int:

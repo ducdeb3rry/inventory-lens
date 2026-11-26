@@ -104,6 +104,10 @@ If you keep one Workspace per organization in the same folder, Claude lists them
 
 Each Segmentation Run is kept in its own folder under `runs/` in the Workspace, together with the plan it used, so you can ask Claude about past runs at any time: what a run found, which Items (or Stocking Points) are in a class or a Combined Segmentation cell, such as BOREAL's AY Items, what class an Item is in, the New or Obsolete Items, and what to do with them. Every count and every list of Items comes from the engine, a page of 50 at a time with the total; Claude's own suggestions are labelled as Advice.
 
+### Bringing newer files
+
+When you have a newer export, say for the same warehouse, give Claude the new files and ask it to bring your Workspace up to date. Before anything changes, the engine measures each new file against the Data Source it would replace: whether the columns are the same, how many Clients and Items the two have in common, and whether the dates are the same, overlapping or newer. From those measurements Claude proposes either a Data Update of this organization's data or, when the files look like another organization's, a new Workspace of their own; you decide. A Data Update keeps what you told Inventory Lens (the Interview, Criticality Rules, Discrepancy resolutions, the VED classes you confirmed, your own choices in the Segmentation Plan) and every past Segmentation Run, which stays readable and comparable. What depends on the data is done again: Profiling of the new files, your Confirmation of the Field Mapping (the earlier one is proposed again when the columns are the same), VED classes for new Items, the Data Landscape, and the plan. This works whether the newer export is in a file of its own or was written over the old file: when you confirm the Field Mapping, the Workspace keeps a compact record of what each mapped Data Source held, and the new file is measured against that. A Workspace whose Field Mapping was confirmed with version 0.2.0 or earlier has no such record, so a file overwritten there cannot be measured: Claude tells you so and offers a fresh round of Profiling instead.
+
 The Segmentation Level sets what is ranked together: Items warehouse-wide (the default, with the Class Summary broken down by Client), Items within each Client, or Stocking Points (each Item at each Site, which needs Movements that name their Site).
 
 The starting values come from the versioned [Defaults](src/inventory_lens/defaults/base.yaml); each one cites a source or says it is a convention (see [the research](docs/research/3pl-defaults.md)).
@@ -125,8 +129,12 @@ Everything is in your Workspace folder (by default `inventory-lens/` in the fold
 
 | File | Holds |
 | --- | --- |
-| `workspace.yaml` | Format version, the organization it is for (when you named it), whether the notice was acknowledged, and whether Discovery is complete |
+| `workspace.yaml` | Format version, the organization it is for (when you named it), whether the notice was acknowledged, whether Discovery is complete, and any Data Update in progress |
 | `data_sources.yaml` | Registered Data Sources with their fingerprints |
+| `snapshots/<name>/` | What each mapped Data Source held when the Field Mapping was confirmed, to measure a newer export against: `snapshot.yaml` (its file, fingerprint, rows, columns, and per part of the Canonical Model its Clients and first and last dates) and `<part>.items.csv.gz` (its Items, one Client and item code per row; `<part>.locations.csv.gz` for Locations) |
+| `data_updates.yaml` | Each Data Update you confirmed: the Data Source, the file it replaced and the file it reads now, with the measurements |
+| `proposals/data_updates.yaml` | The last measurement of a new file for each Data Source, waiting for your Confirmation |
+| `proposals/plan_before_data_update.yaml` | The Segmentation Plan as it was before a Data Update, until a plan is drafted from the new data, which carries your choices over |
 | `profiles/<name>.yaml` | The latest Profiling result for each Data Source |
 | `proposals/field_mapping.yaml` | The last validated Field Mapping, waiting for your Confirmation |
 | `proposals/data_landscape.yaml` | The last Data Landscape Summary, waiting for your Confirmation |

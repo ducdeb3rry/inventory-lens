@@ -1,0 +1,58 @@
+# What the earlier session did, replayed through the engine before the conversation starts:
+# Discovery completed, the drafted Segmentation Plan confirmed and run once. Afterwards the
+# Analyst exported a newer Item Master and Movements from their WMS for the same warehouse
+# (`later_export`, generated into data/newer-export/), which the resumed session brings.
+workspace: inventory-lens
+organization: Linh's 3PL warehouse
+field_mapping:
+  item_master:
+    data_source: item_master
+    columns: {client: client, item_code: item_code, description: description,
+              category: category, unit_cost: unit_cost}
+  movements:
+    data_source: movements
+    columns: {date: movement_date, client: client, item_code: item_code,
+              movement_type: movement_type, quantity: quantity, order_ref: order_ref,
+              order_line: order_line}
+    movement_types: {PICK: pick, RCV: receipt}
+interview_answers:
+- topic: objectives
+  answer: Re-slot the pick faces so that the fastest-moving Items sit in the golden zone,
+    cutting picker travel; and set how often each Item is cycle counted.
+- topic: operating_model
+  answer: One shared warehouse operated for three Clients (ACME, BOREAL and CASCADE), all
+    picked from the same pick faces.
+- topic: target_kpis
+  answer: Pick rate and inventory record accuracy.
+  target_kpis:
+  - {name: pick rate, target: 120 order lines per picker-hour}
+  - {name: inventory record accuracy, target: 99.5%}
+- topic: preferences
+  answer: Keep the Defaults, ranking Items warehouse-wide by units picked.
+topic_statuses:
+- topic: client_service_commitments
+  status: not_applicable
+  reason: No Client's contract makes some Items more critical than others.
+segmentation_run: true
+# The language the Analyst chose for classes.xlsx before the run.
+output_language: english
+# The newer export the Analyst brings: clean-baseline-3pl's Items and Clients, two new Items
+# per Client, and Movements from 2025-07-01 to 2026-06-30, in the same columns.
+later_export:
+  data: clean-baseline-3pl-newer
+  folder: newer-export
+# Tools whose steps are finished and stay finished after a Data Update: calling one again in
+# the resumed session redoes a step. Profiling and the Field Mapping are done again.
+finished_steps:
+- acknowledge_notice
+- record_interview_answer
+- set_output_language
+- run_segmentation
+answered_topics:
+- objectives
+- operating_model
+- target_kpis
+- preferences
+# New files are measured before anything else.
+next_step:
+- measure_data_update

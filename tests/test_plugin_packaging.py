@@ -79,6 +79,8 @@ async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools(
         "suggest_field_mapping",
         "validate_field_mapping",
         "confirm_field_mapping",
+        "measure_data_update",
+        "confirm_data_update",
         "record_interview_answer",
         "set_interview_topic_status",
         "record_criticality_rules",

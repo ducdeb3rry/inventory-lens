@@ -12,7 +12,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from inventory_lens import (
-    comparison, comparison_workbook, criticality, data_sources, defaults, discrepancies, field_mapping, interview, landscape,
+    comparison, comparison_workbook, criticality, data_sources, data_updates, defaults,
+    discrepancies, field_mapping, interview, landscape,
     plans, policies, profiler, results, segmentation,
 )
 from inventory_lens import report
@@ -124,6 +125,12 @@ def create_server() -> MCPServer:
         - status `unreadable` (the file is not a plan) or `invalid` (it fails the plan's
           checks, such as an unknown status or Cut-offs that do not add up), with the
           `problem`, which names what to fix.
+
+        `data_update` is null unless a Data Update was confirmed since the plan was last
+        confirmed. Then it says plainly what happened: the `data_sources` replaced (each
+        with the file it `replaced` and the file it reads now), what was `kept` (with
+        `kept_note`), and `to_do_again`: each step, in order, with what it is and whether it
+        is `done`. Carry on from the first step not done.
         """
         if create:
             opened = Workspace.find(workspace)
@@ -146,6 +153,7 @@ def create_server() -> MCPServer:
             "data_landscape_confirmed": _confirmation_holds(opened),
             "discovery_complete": opened.discovery_complete and _confirmation_holds(opened),
             "segmentation_plan": _plan_state(opened),
+            "data_update": _data_update(opened),
         }
 
     @tool
@@ -250,6 +258,13 @@ def create_server() -> MCPServer:
                 "Validate it again and show the Analyst the new evidence before confirming."
             )
         confirmed = opened.confirm_field_mapping(proposal)
+        # Keep what each mapped Data Source holds now, so that a newer export can be
+        # measured against it in a Data Update, even one written over the same file.
+        mapping = _confirmed_mapping(opened)
+        for name in proposal["data_sources"]:
+            snapshot = data_updates.take(opened.data_source(name), _mapped_parts(mapping, name),
+                                         taken_at=confirmed["confirmed_at"])
+            opened.record_snapshot(name, *snapshot.stored(name))
         # Now that Items can be identified, check every mapped Data Source against the
         # supported number of Items.
         scales = {}
@@ -261,6 +276,133 @@ def create_server() -> MCPServer:
             "field_mapping": confirmed["mapping"],
             "confirmed_at": confirmed["confirmed_at"],
             "scale": scales,
+        }
+
+    @tool
+    def measure_data_update(
+        workspace: str, data_source: str, path: str, sheet: str | None = None,
+        columns: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Measure a new file the Analyst brings to this Workspace against the Data Source
+        it might replace, `data_source`, through the confirmed Field Mapping: a Data
+        Update. Call it before registering the file, for each new file, with the
+        registered Data Source it would replace, also when the newer export was written
+        over the Data Source's own file. Nothing in the Workspace changes.
+
+        `sheet` picks a workbook's sheet (by default the sheet of the same name). When the
+        new file's headers differ, `columns` may name its `client`, `item_code` and `date`
+        columns, as you read its headers, so that they can be measured.
+
+        The Data Source is measured as it was when its Field Mapping was confirmed, from
+        the snapshot the Workspace kept then (`current.measured_from` says so).
+
+        Returns `current` and `new` (path and rows), `columns` (`same`, `only_in_current`,
+        `only_in_new`, and `mapped_missing_from_new`: the columns the Field Mapping uses
+        that the new file lacks), and for each part of the Canonical Model the Data Source
+        supplies, in `parts`: `clients` and `items` (how many in each file, `in_both`,
+        `only_in_current`, `only_in_new`, and the share in both of each file's; for
+        Locations, `locations` likewise), and for Movements and Stock Snapshots `dates` (each file's `first` and `last` date, their
+        `relation`: same, overlapping, newer or older, which file runs `later`,
+        `days_in_both`, and `left_out_if_replaced`: the ranges of the current file's dates
+        the new file does not cover, which replacing it leaves out of the data). `not_measured` says what could not be measured and why;
+        `field_mapping_reusable` is true when every mapped column is in the new file.
+
+        The engine only measures. From these measurements, propose to the Analyst whether
+        the file is a Data Update of this organization's data or another organization's,
+        which belongs in a new Workspace of its own; only the Analyst decides. Refused
+        before the Field Mapping is confirmed (register the file instead), and for a Data
+        Source whose file was overwritten in place in a Workspace that keeps no snapshot
+        of it (its Field Mapping was confirmed with version 0.2.0 or earlier)."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        current = opened.data_source(data_source)
+        confirmed = _recorded_mapping(opened)
+        parts = _mapped_parts(confirmed, data_source)
+        baseline = _baseline(opened, confirmed, data_source, parts)
+        new = _new_file(path, sheet, current)
+        if new["fingerprint"] == baseline.fingerprint:
+            raise EngineError(
+                f"{new['path']} holds exactly what {data_source} held when it was measured "
+                "for the Field Mapping: there is nothing to update."
+            )
+        described = data_updates.take(new, parts, columns or {})
+        measured = data_updates.measure(baseline, described, parts)
+        result = {
+            "data_source": data_source,
+            "current": {
+                "path": baseline.path, "fingerprint": baseline.fingerprint,
+                "rows": baseline.rows,
+                "measured_from": (
+                    f"the snapshot of {data_source} kept when the Field Mapping was confirmed "
+                    f"({baseline.taken_at})" if baseline.taken_at else
+                    f"{data_source}'s file as it is now, unchanged since it was last "
+                    "confirmed"),
+            },
+            "new": {"path": new["path"], **({"sheet": new["sheet"]} if "sheet" in new else {}),
+                    "fingerprint": new["fingerprint"],
+                    "rows": described.rows},
+            **measured,
+        }
+        opened.record_data_update_measurement(data_source, {**result, "record": new})
+        return result
+
+    @tool
+    def confirm_data_update(workspace: str, data_source: str) -> dict[str, Any]:
+        """Replace Data Source `data_source` with the new file last measured for it with
+        measure_data_update: a Data Update of this Workspace. Call this only after showing
+        the Analyst the measurements, proposing that the file updates this organization's
+        data, and getting their explicit Confirmation. The Data Source keeps its name and
+        now reads the new file; the earlier file is left untouched.
+
+        Kept: the Interview answers and Interview Topic statuses, the Target KPIs, the
+        Criticality Rules, the Discrepancies with their resolutions, the VED classes the
+        Analyst confirmed for existing Items, the Output Language, and every Segmentation
+        Run as it ran, readable and comparable. Withdrawn, to do again: Profiling of the
+        new file, the Field Mapping's Confirmation (`field_mapping_to_validate` gives the
+        earlier Field Mapping to validate again and show the Analyst when every column it
+        uses is in the new file, otherwise null), VED classes for new Items, the Data
+        Landscape's Confirmation, completing Discovery and the Segmentation Plan's
+        Confirmation. `data_update` lists them, as open_workspace does.
+
+        Refused when no new file was measured for the Data Source, or either file changed
+        since it was measured."""
+        opened = Workspace.existing(workspace)
+        opened.require_notice_acknowledged()
+        measured = opened.data_update_measurement(data_source)
+        if measured is None:
+            raise EngineError(
+                f"No new file has been measured for {data_source}. Measure it with "
+                "measure_data_update, show the Analyst the measurements and confirm only "
+                "once they agree it updates this Workspace."
+            )
+        new, current = measured["record"], opened.data_source(data_source)
+        expected = (current["fingerprint"] if data_source in _updating(opened)
+                    else _recorded_mapping(opened).fingerprints.get(data_source))
+        if data_sources.has_changed(new, new["fingerprint"]) or (
+            expected != measured["current"]["fingerprint"]
+        ):
+            what = (f"The new file {new['path']}"
+                    if data_sources.has_changed(new, new["fingerprint"]) else data_source)
+            raise EngineError(
+                f"{what} changed since it was measured. Measure the new file again with "
+                "measure_data_update and show the Analyst the new measurements."
+            )
+        entry = opened.confirm_data_update(new, measured["current"], measured)
+        reusable = _reusable_mapping(opened)
+        return {
+            "data_source": data_source,
+            "confirmed_at": entry["confirmed_at"],
+            "replaced": entry["replaced"],
+            "by": entry["by"],
+            "field_mapping_to_validate": reusable,
+            "field_mapping_note": (
+                "Every column the earlier Field Mapping uses is in the new data: validate "
+                "it again with validate_field_mapping and show the Analyst the evidence "
+                "before confirming." if reusable is not None else
+                "The new data lacks columns the earlier Field Mapping uses: propose the Field "
+                "Mapping again, starting from suggest_field_mapping."
+            ),
+            "data_update": _data_update(opened),
         }
 
     @tool
@@ -564,7 +706,13 @@ def create_server() -> MCPServer:
         carries its value, reasoning and source; Infeasible methods are left out with the
         reason and `left_out_by: Inventory Lens`. The plan records the Defaults
         version and the Data Source fingerprints, and starts as a draft: show it to the
-        Analyst and confirm it with confirm_segmentation_plan only once they agree."""
+        Analyst and confirm it with confirm_segmentation_plan only once they agree.
+
+        The first plan drafted after a Data Update carries over the Analyst's own choices
+        from the plan before it (source Analyst: values they changed, methods they left
+        out, Overrides), each checked again against the new data as
+        update_segmentation_plan checks a change. `carried_over` lists them, and
+        `not_carried_over` those refused, each with its `reason`: show the Analyst both."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         confirmed = _completed_discovery(opened)
@@ -574,7 +722,18 @@ def create_server() -> MCPServer:
             loaded, verdicts, confirmed.fingerprints, confirmed.digest,
             segmentation.measure_landscape(confirmed, loaded),
         )
-        return opened.record_plan(plan)
+        earlier = opened.plan_before_data_update()
+        if earlier is None:
+            return opened.record_plan(plan)
+        recorded = _interview(opened).criticality
+        plan, carried, refused = plans.carry_over(
+            earlier, plan, now(),
+            check=lambda changed: segmentation.plan_verdicts(confirmed, changed, loaded, recorded),
+            level_problem=lambda level: segmentation.level_problem(confirmed, level),
+        )
+        opened.discard_plan_before_data_update()
+        return {**opened.record_plan(plan), "carried_over": carried,
+                "not_carried_over": refused}
 
     @tool
     def update_segmentation_plan(workspace: str, changes: dict[str, Any]) -> dict[str, Any]:
@@ -1055,6 +1214,189 @@ def _confirmed_mapping(workspace: Workspace) -> ConfirmedMapping:
     )
 
 
+def _recorded_mapping(workspace: Workspace) -> ConfirmedMapping:
+    """The confirmed Field Mapping as recorded, whether or not its Data Sources changed
+    since, refused when there is none."""
+    confirmed = workspace.data_landscape().get("field_mapping")
+    if confirmed is None:
+        raise EngineError(
+            "There is no confirmed Field Mapping yet, so no new file can be measured against "
+            "this Workspace's data. While Discovery has not got that far, register the new "
+            "file with register_data_source and profile it, as any Data Source."
+        )
+    records = {name: workspace.data_source(name) for name in confirmed["data_sources"]}
+    return ConfirmedMapping(
+        confirmed["mapping"], confirmed["evidence"], dict(confirmed["data_sources"]), records
+    )
+
+
+def _mapped_parts(confirmed: ConfirmedMapping, name: str) -> list[data_updates.Part]:
+    """The parts of the Canonical Model the confirmed Field Mapping reads from Data Source
+    `name`, refused when it reads none."""
+    parts = [
+        data_updates.Part(part, confirmed.columns(part), confirmed.date_format(part)
+                          if "date" in confirmed.columns(part) else None)
+        for part, entry in confirmed.mapping.items() if entry["data_source"] == name
+    ]
+    if not parts:
+        raise EngineError(
+            f"{name} is not used by the confirmed Field Mapping, so nothing depends on it. "
+            "Register the new file with register_data_source instead."
+        )
+    return parts
+
+
+def _baseline(
+    workspace: Workspace, confirmed: ConfirmedMapping, name: str,
+    parts: list[data_updates.Part],
+) -> data_updates.Snapshot:
+    """What Data Source `name` holds as this Workspace last confirmed it, to measure a new
+    file against: the snapshot kept when the Field Mapping was confirmed, or else its file,
+    if unchanged since. Refused when neither is left."""
+    current = workspace.data_source(name)
+    expected = (current["fingerprint"] if name in _updating(workspace)
+                else confirmed.fingerprints[name])
+    kept = workspace.snapshot(name)
+    if kept is not None and kept[0]["fingerprint"] == expected:
+        return data_updates.Snapshot.read(*kept)
+    if not data_sources.has_changed(current, expected):
+        return data_updates.take(current, parts)
+    raise EngineError(
+        f"The file behind {name} ({current['path']}) changed in place since it was "
+        "confirmed, and this Workspace keeps no snapshot of what it held then (its Field "
+        "Mapping was confirmed before Inventory Lens kept snapshots), so nothing can be "
+        "measured against it. Tell the Analyst plainly, and offer a fresh round of "
+        f"Profiling: profile {name} again, validate and confirm the Field Mapping, confirm "
+        "the Data Landscape, complete Discovery and draft a new Segmentation Plan."
+    )
+
+
+def _updating(workspace: Workspace) -> list[str]:
+    """The Data Sources a Data Update in progress replaced."""
+    pending = workspace.pending_data_update
+    return list(pending["data_sources"]) if pending else []
+
+
+def _new_file(path: str, sheet: str | None, current: dict[str, Any]) -> dict[str, Any]:
+    """The record of the new file at `path`, under the name of the Data Source `current`
+    it would replace: for a workbook, its sheet `sheet`, by default the one of the same
+    name as `current`'s."""
+    records = data_sources.describe(path)
+    if records[0]["format"] != "excel":
+        (record,) = records
+        return {**record, "name": current["name"]}
+    wanted = sheet or current.get("sheet")
+    for record in records:
+        if record["sheet"] == wanted or (wanted is None and len(records) == 1):
+            return {**record, "name": current["name"]}
+    sheets = ", ".join(record["sheet"] for record in records)
+    raise EngineError(
+        f"Give the `sheet` of {Path(path).name} to measure against {current['name']}. Its "
+        f"sheets: {sheets}."
+    )
+
+
+def _reusable_mapping(workspace: Workspace) -> dict[str, Any] | None:
+    """The earlier confirmed Field Mapping, when every column it uses is in every file the
+    Data Update in progress brought; else None."""
+    names = _updating(workspace)
+    latest = {entry["data_source"]: entry for entry in workspace.data_updates()}
+    if any(latest[name]["measured"]["columns"]["mapped_missing_from_new"] for name in names):
+        return None
+    confirmed = workspace.data_landscape().get("field_mapping")
+    return dict(confirmed["mapping"]) if confirmed is not None else None
+
+
+# What a Data Update keeps, as open_workspace says it.
+KEPT_NOTE = (
+    "Kept from before the Data Update: the Interview answers and Interview Topic statuses, "
+    "the Target KPIs, the Criticality Rules, the Discrepancies with their resolutions, the "
+    "VED classes the Analyst confirmed for Items still in the data, the Output Language, and "
+    "every Segmentation Run as it ran, readable and comparable."
+)
+# Each step a Data Update makes to do again, in order: what it is, and how find_workspaces
+# names it as the step reached.
+TO_DO_AGAIN = {
+    "profile_data_source": (
+        "Profile the new file of each Data Source replaced.", "Profiling to do again"),
+    "confirm_field_mapping": (
+        "Validate the Field Mapping on the new data (the earlier one, when every column it "
+        "uses is there), show the Analyst the evidence and confirm it again.",
+        "Field Mapping to confirm again"),
+    "confirm_ved_classes": (
+        "Give the new Items their VED classes: the Criticality Rules apply to them, and any "
+        "other needs a class the Analyst confirms.", "VED classes of new Items to confirm"),
+    "confirm_data_landscape": (
+        "Summarize the Data Landscape of the new data and confirm it with the Analyst.",
+        "Data Landscape to confirm again"),
+    "complete_discovery": ("Complete Discovery again.", "Discovery to complete again"),
+    "draft_segmentation_plan": (
+        "Draft the Segmentation Plan from the new data: the Analyst's own choices in the "
+        "earlier plan are carried over and checked again.", "Segmentation Plan to draft again"),
+    "confirm_segmentation_plan": (
+        "Show the Analyst the plan and confirm it before any new Segmentation Run.",
+        "Segmentation Plan to confirm again"),
+}
+
+
+def _data_update(workspace: Workspace) -> dict[str, Any] | None:
+    """The Data Update in progress, as resuming needs it: what it replaced, what was kept
+    and each step to do again, with whether it is done. None when none is in progress."""
+    names = _updating(workspace)
+    if not names:
+        return None
+    latest = {entry["data_source"]: entry for entry in workspace.data_updates()}
+    record = _interview(workspace)
+    statuses = [topic["status"] for topic in interview.progress(record)["topics"]]
+    kept = {
+        "interview_topics": sum(1 for status in statuses if status != "uncovered"),
+        "target_kpis": len(record.target_kpis),
+        "criticality_rules": len(record.criticality.rules),
+        "discrepancies": len(record.discrepancies),
+        "ved_classes_confirmed": sum(
+            1 for entry in record.criticality.entries if entry.status == criticality.CONFIRMED),
+        "segmentation_runs": len(workspace.runs()),
+        "output_language": workspace.output_language,
+    }
+    current = {source["name"]: source for source in workspace.data_sources()}
+    done: dict[str, bool] = {}
+    done["profile_data_source"] = all(
+        (profile := workspace.recorded_profile(name)) is not None
+        and profile["fingerprint"] == current[name]["fingerprint"] for name in names)
+    recorded = workspace.data_landscape().get("field_mapping")
+    mapped = recorded is not None and not _changed(workspace, recorded["data_sources"])
+    done["confirm_field_mapping"] = mapped
+    confirmed = _confirmed_mapping(workspace) if mapped else None
+    if record.criticality.rules or record.criticality.entries:
+        summary = (segmentation.ved_classes(confirmed, record.criticality).summary(1)
+                   if confirmed is not None else None)
+        done["confirm_ved_classes"] = summary is not None and not any(
+            summary[group]["count"] for group in
+            ("to_propose", "awaiting_confirmation", "conflicting_rules"))
+    done["confirm_data_landscape"] = _confirmation_holds(workspace)
+    done["complete_discovery"] = workspace.discovery_complete and _confirmation_holds(workspace)
+    plan = _plan_state(workspace)
+    drafted = (confirmed is not None and plan is not None and plan.get("stale") is False
+               and workspace.plan().get("field_mapping") == confirmed.digest)
+    done["draft_segmentation_plan"] = drafted
+    done["confirm_segmentation_plan"] = bool(
+        drafted and plan and plan["status"] == "confirmed"
+        and not plan["edited_since_confirmation"] and plan["confirmation_recorded"])
+    return {
+        "data_sources": [
+            {"data_source": name, "confirmed_at": latest[name]["confirmed_at"],
+             "replaced": latest[name]["replaced"]["path"], "by": latest[name]["by"]["path"]}
+            for name in names
+        ],
+        "kept": kept,
+        "kept_note": KEPT_NOTE,
+        "to_do_again": [
+            {"step": step, "what": TO_DO_AGAIN[step][0], "done": finished}
+            for step, finished in done.items()
+        ],
+    }
+
+
 def _summary(confirmed: ConfirmedMapping) -> dict[str, Any]:
     measured = segmentation.measure_landscape(confirmed, defaults.load())
     return landscape.summarize(measured, confirmed)
@@ -1269,6 +1611,7 @@ def _found(workspace: Workspace) -> dict[str, Any]:
             "segmentation_plan": plan["status"] if plan is not None else None,
             "segmentation_runs": runs,
         }
+        update = _data_update(workspace)
         organization = workspace.organization
     except Exception as error:  # a damaged Workspace is still listed, with the problem
         return {
@@ -1282,12 +1625,20 @@ def _found(workspace: Workspace) -> dict[str, Any]:
         "last_activity": workspace.last_activity,
         "data_sources": sources,
         "progress": progress,
-        "step_reached": _step_reached(progress, stale=bool(plan and plan.get("stale"))),
+        "step_reached": _step_reached(progress, stale=bool(plan and plan.get("stale")),
+                                      update=update),
     }
 
 
-def _step_reached(progress: dict[str, Any], *, stale: bool) -> str:
-    if not progress["notice_acknowledged"]:
+def _step_reached(
+    progress: dict[str, Any], *, stale: bool, update: dict[str, Any] | None = None
+) -> str:
+    if update is not None:
+        names = " and ".join(entry["data_source"] for entry in update["data_sources"])
+        steps = [step["step"] for step in update["to_do_again"] if not step["done"]]
+        parts = [f"Data Update of {names} confirmed",
+                 *([TO_DO_AGAIN[steps[0]][1]] if steps else [])]
+    elif not progress["notice_acknowledged"]:
         parts = ["Workspace created, notice not yet acknowledged"]
     elif not progress["data_sources_registered"]:
         parts = ["Notice acknowledged, no Data Source registered yet"]
