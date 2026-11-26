@@ -4,9 +4,9 @@ Inventory Lens is an inventory-segmentation consultant for Analysts at third-par
 
 It runs inside [Claude Code](https://claude.com/claude-code) as a plugin: you talk to Claude, and Claude uses the Inventory Lens engine to measure your data.
 
-> **Status:** version 0.2.0. You can run Discovery end to end and run ABC (by units picked, Hits, cube moved or value), XYZ, VED, FSN and HML, with Combined Segmentations such as ABC-XYZ, at the Segmentation Level you choose. The other Segmentation Methods are still to come.
+> **Status:** version 0.3.0. You can run Discovery end to end and run ABC (by units picked, Hits, cube moved or value), XYZ, VED, FSN and HML, with Combined Segmentations such as ABC-XYZ, at the Segmentation Level you choose. The other Segmentation Methods are still to come.
 >
-> New in 0.2.0: your results are easier to use and to check. `classes.xlsx` now comes in English or Vietnamese, as you choose, with readable headers and a Glossary Sheet that explains each column and class. You can come back later and ask about a past Segmentation Run: Claude reads it back and looks up particular Items, quoting every number exactly as the engine gave it, and labels its own recommendations as Advice. You can also compare two Segmentation Runs to see which Items changed class and whether the plan or the data caused it; the changes are saved as files you can open.
+> New in 0.3.0: you can bring newer files to a Workspace you already have. Give Claude the new files and it measures them against what the Workspace holds, then proposes what to do; nothing changes until you confirm. What you told Inventory Lens and every past Segmentation Run are kept, and what depends on the data is done again. You can also add the next month's Movements or Stock Snapshots to the ones you already have. See [Bringing newer files](#bringing-newer-files).
 
 ## Install
 
