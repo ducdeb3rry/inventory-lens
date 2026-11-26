@@ -15,9 +15,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from headless_eval.limits import backoff
+
 KEY_VARIABLE = "INVENTORY_LENS_EVAL_GEMINI_API_KEY"
 API = "https://generativelanguage.googleapis.com/v1beta/models"
 END = "[END]"
+MAX_BACKOFF_SECONDS = 120  # the longest wait before retrying a rate-limit or overload error
 
 INSTRUCTIONS = """\
 You are role-playing the Analyst described in the Persona Sheet below, in a conversation
@@ -96,12 +99,12 @@ class SimulatedAnalyst:
             except urllib.error.HTTPError as error:
                 detail = error.read().decode(errors="replace")[:500]
                 if error.code in (429, 500, 503) and attempt < 3:
-                    time.sleep(30 * (attempt + 1))
+                    time.sleep(backoff(attempt, MAX_BACKOFF_SECONDS))
                     continue
                 raise AnalystError(f"Gemini returned {error.code}: {detail}") from error
             except (urllib.error.URLError, TimeoutError) as error:
                 if attempt < 3:
-                    time.sleep(30 * (attempt + 1))
+                    time.sleep(backoff(attempt, MAX_BACKOFF_SECONDS))
                     continue
                 raise AnalystError(f"Gemini could not be reached: {error}") from error
         candidates = data.get("candidates") or []

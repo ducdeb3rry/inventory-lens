@@ -31,9 +31,11 @@ class RunOutcome:
         return self.organization if self.attempt == 1 else f"{self.organization} (retry)"
 
 
-def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> dict[str, Any]:
+def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any],
+            not_started: Sequence[str] = ()) -> dict[str, Any]:
     return {
         "settings": settings,
+        "not_started": list(not_started),
         "organizations": [
             {
                 "organization": o.organization,
@@ -64,7 +66,8 @@ def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> dict[st
     }
 
 
-def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str:
+def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any],
+                not_started: Sequence[str] = ()) -> str:
     criteria = _criteria(outcomes)
     header = ["Organization", "Ended", "Turns", "Minutes", "Plugin s/turn", "Analyst s/call",
               "Plugin turns", "Cost (list $)", "Tokens in/out/cache",
@@ -98,6 +101,9 @@ def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any]) -> str
     if len(outcomes) > 1:
         lines += ["", f"Total usage: {total.plugin_turns} plugin turns, ${total.cost_usd:.2f} "
                   "list-price equivalent."]
+    if not_started:
+        lines += ["", "Not started (a usage limit was hit; none of these is a failure or in "
+                  "the ledger): " + ", ".join(f"`{name}`" for name in not_started)]
     for o in outcomes:
         lines += ["", f"## {o.label}", "", f"Transcript: `{o.transcript}`", ""]
         failures = o.score.failures

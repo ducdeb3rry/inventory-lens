@@ -13,17 +13,24 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import asdict, astuple, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from headless_eval.limits import TRANSIENT, backoff, classify
+
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 TOKEN_VARIABLE = "INVENTORY_LENS_EVAL_CLAUDE_OAUTH_TOKEN"
 # The engine's tools, as Claude Code names a plugin's MCP server tools.
 ENGINE_TOOLS = "mcp__plugin_inventory-lens_inventory-lens__*"
 SKILL = "/inventory-lens:discovery"
+# A transient rate-limit or overload error is retried up to RETRIES times, each after a
+# wait of at most MAX_BACKOFF_SECONDS; a usage limit is never retried.
+RETRIES = 4
+MAX_BACKOFF_SECONDS = 120
 
 # Variables passed through unchanged: locale, temp dir, proxies and trust stores. All else
 # is dropped.
@@ -152,7 +159,24 @@ class ClaudeCode:
     executable: str = "claude"
 
     def send(self, message: str, timeout: float) -> TurnResult:
-        """Send the Analyst's message and wait for the plugin's reply."""
+        """Send the Analyst's message and wait for the plugin's reply. A transient
+        rate-limit or overload error backs off and tries again within `timeout`, so it
+        never counts as a failed run; the last error is returned if it does not clear."""
+        deadline = time.monotonic() + timeout
+        for attempt in range(RETRIES + 1):
+            first_turn = self.turns == 0
+            result = self._send_once(message, deadline - time.monotonic())
+            wait = backoff(attempt, MAX_BACKOFF_SECONDS)
+            if (not result.is_error or classify(result.reply) != TRANSIENT
+                    or attempt == RETRIES or deadline - time.monotonic() <= wait):
+                return result
+            if first_turn:  # no session was started: begin again under a new id
+                self.turns = 0
+                self.session_id = str(uuid.uuid4())
+            time.sleep(wait)
+        raise AssertionError("unreachable")
+
+    def _send_once(self, message: str, timeout: float) -> TurnResult:
         claude = shutil.which(self.executable, path=self.env.get("PATH"))
         if claude is None:
             raise PluginError(f"{self.executable!r} is not on PATH")
