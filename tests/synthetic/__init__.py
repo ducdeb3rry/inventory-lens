@@ -797,11 +797,37 @@ def _another_3pl(directory: Path, rng: random.Random) -> SyntheticOrganization:
     )
 
 
+# The next month's Movements of clean-baseline-3pl, exported on their own: January 2026.
+NEXT_MONTH_FIRST_DAY, NEXT_MONTH_LAST_DAY = date(2026, 1, 1), date(2026, 1, 31)
+NEXT_MONTH_HITS, NEXT_MONTH_RECEIPTS = 450, 50
+
+
+def _clean_baseline_3pl_next_month(directory: Path, rng: random.Random) -> SyntheticOrganization:
+    # With the same seed, the same Items are drawn, so the month's Movements are of the
+    # earlier export's Items. Only the Movements are exported, under the month's name.
+    items = _TidyItems.drawn(rng, CLIENTS, ITEMS_PER_CLIENT)
+    written = _tidy_files(
+        directory, rng, items, NEXT_MONTH_HITS, NEXT_MONTH_RECEIPTS, NEXT_MONTH_FIRST_DAY,
+        NEXT_MONTH_LAST_DAY, name="clean-baseline-3pl-next-month", description="")
+    written.data_sources["item_master"].unlink()
+    movements = written.data_sources["movements"].replace(directory / "movements_2026_01.csv")
+    return SyntheticOrganization(
+        name="clean-baseline-3pl-next-month",
+        description=(
+            "The next month's Movements of clean-baseline-3pl, with the same seed, as a file "
+            "of their own: the same 3 Clients and their Items, 450 Hits and 50 receipts from "
+            "2026-01-01 to 2026-01-31, in the same columns, sharing no day with calendar 2025."
+        ),
+        data_sources={"movements": movements},
+    )
+
+
 # Exports an Analyst brings later to a Workspace made from a Synthetic Organization (a Data
 # Update, or another organization's files). They have no Persona Sheet of their own.
 LATER_EXPORTS: dict[str, Callable[[Path, random.Random], SyntheticOrganization]] = {
     "clean-baseline-3pl-newer": _clean_baseline_3pl_newer,
     "another-3pl": _another_3pl,
+    "clean-baseline-3pl-next-month": _clean_baseline_3pl_next_month,
 }
 
 

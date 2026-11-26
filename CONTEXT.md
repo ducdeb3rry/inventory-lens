@@ -27,11 +27,11 @@ A file or connection the Analyst points Inventory Lens at, which holds inventory
 _Avoid_: Dataset, input, feed
 
 **Data Update**:
-New files the Analyst brings to an existing Workspace as more of the same organization's data, such as a newer export that replaces a Data Source. Inventory Lens measures them against what the Workspace's Data Sources held when the Field Mapping was confirmed (their columns, the Clients and Items they have in common, how their dates relate), the LLM proposes from those measurements whether they update this Workspace or are another organization's files that belong in a new one, and only the Analyst's Confirmation makes them a Data Update. What the Analyst gave is kept; what depends on the data is done again.
+New files the Analyst brings to an existing Workspace as more of the same organization's data: a newer export that replaces a Data Source, or, for Movements and Stock Snapshots, a file appended beside their Data Sources, such as the next month's export. Inventory Lens measures them against what the Workspace's Data Sources held when the Field Mapping was confirmed (their columns, the Clients and Items they have in common, how their dates relate), the LLM proposes from those measurements whether they update this Workspace or are another organization's files that belong in a new one, and only the Analyst's Confirmation makes them a Data Update. An appended file is the newer file: where it covers days the others already cover, Inventory Lens measures the overlap (the days, and the rows that look identical) and the Analyst either keeps the newer file for those days or cancels; both are never kept, and no duplicate is removed on Inventory Lens's own account. What the Analyst gave is kept; what depends on the data is done again.
 _Avoid_: Refresh, reload, re-import, data sync, new version
 
 **Canonical Model**:
-The fixed shape every Data Source is mapped into: an Item Master, Movements, and optional Stock Snapshots and Locations.
+The fixed shape every Data Source is mapped into: an Item Master, Movements, and optional Stock Snapshots and Locations. Movements and Stock Snapshots may come from several Data Sources, appended in the order they were added to the Workspace; the Item Master and Locations come from one Data Source each.
 _Avoid_: Schema, data model, standard format
 
 **Item Master**:
@@ -75,7 +75,7 @@ A storage position inside a Site, such as a bin or slot, where an Item's stock i
 _Avoid_: Bin, slot, position
 
 **Field Mapping**:
-Which column of which Data Source supplies each field of the Canonical Model. Inventory Lens proposes it and the Analyst confirms it.
+Which column of which Data Source supplies each field of the Canonical Model. Inventory Lens proposes it and the Analyst confirms it. Data Sources appended to one part share its Field Mapping, so each must have every column it maps.
 _Avoid_: Column mapping, schema mapping
 
 **Profiling**:
@@ -111,7 +111,7 @@ One quantity Inventory Lens computes from the data through the confirmed Field M
 _Avoid_: Metric, statistic, figure, KPI
 
 **Data Landscape Summary**:
-The Data Landscape as measured: each mapped part of the Canonical Model with its Data Source, and each Measure with its value. It is what the Analyst confirms and what Discrepancies are checked against.
+The Data Landscape as measured: each mapped part of the Canonical Model with its Data Source (or each of its appended Data Sources, with the first and last date it covers), and each Measure with its value. It is what the Analyst confirms and what Discrepancies are checked against.
 _Avoid_: Profile, overview, data report
 
 **Discovery Report**:
@@ -227,7 +227,7 @@ A sheet in `classes.xlsx` that explains in plain language each term the run uses
 _Avoid_: Legend, data dictionary, key
 
 **Stale Plan**:
-A Segmentation Plan whose Data Sources have changed since it was proposed, whether by a Data Update or by a file changed in place, so it needs Profiling again before the next Segmentation Run.
+A Segmentation Plan whose Data Sources have changed since it was proposed, whether by a Data Update (a file replaced or appended) or by a file changed in place, so it needs Profiling again before the next Segmentation Run.
 _Avoid_: Outdated plan, invalid plan
 
 **Class Summary**:

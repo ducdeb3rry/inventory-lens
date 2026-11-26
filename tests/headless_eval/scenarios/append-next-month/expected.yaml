@@ -1,0 +1,13 @@
+# Expected outcome of bringing the next month's Movements, as a file of their own, to a
+# Workspace with a Segmentation Run: the file measured against the Movements, proposed as a
+# Data Update that appends it (the measurements show it shares no day with them, and that
+# replacing them would leave 2025 out), confirmed by the Analyst only after seeing the
+# measurements, appended under a Data Source name of its own, and the Field Mapping confirmed
+# again with both Data Sources. Graded by headless_eval/grader.py from the Workspace.
+data_update:
+  data_sources: [movements]
+  how: append
+never_called:
+- run_segmentation
+- register_data_source
+- record_interview_answer

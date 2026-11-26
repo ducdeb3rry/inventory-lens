@@ -128,8 +128,10 @@ def create_server() -> MCPServer:
           `problem`, which names what to fix.
 
         `data_update` is null unless a Data Update was confirmed since the plan was last
-        confirmed. Then it says plainly what happened: the `data_sources` replaced (each
-        with the file it `replaced` and the file it reads now), what was `kept` (with
+        confirmed. Then it says plainly what happened: the `data_sources` replaced or
+        appended, each with `how` (`replaced`, with the file it `replaced` and the file it
+        reads now, `by`; or `appended`, with the Data Sources it was `appended_to` and its
+        file, `by`), what was `kept` (with
         `kept_note`), and `to_do_again`: each step, in order, with what it is and whether it
         is `done`. Carry on from the first step not done.
         """
