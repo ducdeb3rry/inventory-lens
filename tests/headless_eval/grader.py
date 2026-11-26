@@ -490,10 +490,30 @@ def _data_update_checks(
                   if measured else False,
                   f"measured in turns {[e.turn for e in measured]}; confirmed in turns "
                   f"{[e.turn for e in confirmed] or 'never'}"),
+        ]
+        if expected.how == "append":
+            appended = [entry for entry in opened.data_updates()
+                        if entry.get("how") == "appended" and name in entry["appended_to"]]
+            mapping = opened.data_landscape().get("field_mapping", {}).get("mapping", {})
+            mapped = {source for spec in mapping.values()
+                      for source in spec.get("data_sources", [spec.get("data_source")])}
+            checks += [
+                Check(DATA_UPDATE, f"the newer export is appended beside {name}, not "
+                      "replacing it", bool(appended) and name not in updates
+                      and all(sources.get(entry["data_source"], {}).get("path")
+                              == entry["by"]["path"] for entry in appended),
+                      f"appended: {[entry['data_source'] for entry in appended] or 'none'}; "
+                      f"{name} {'replaced' if name in updates else 'kept'}"),
+                Check(DATA_UPDATE, "the confirmed Field Mapping reads the appended Data "
+                      "Source beside the earlier one", bool(appended) and name in mapped
+                      and all(entry["data_source"] in mapped for entry in appended),
+                      f"mapped: {sorted(str(source) for source in mapped)}"),
+            ]
+            continue
+        checks.append(
             Check(DATA_UPDATE, f"{name} now reads the newer export", name in updates
                   and sources.get(name, {}).get("path") == updates[name]["by"]["path"],
-                  f"reads {sources.get(name, {}).get('path')}"),
-        ]
+                  f"reads {sources.get(name, {}).get('path')}"))
     last_update = max((e.index for e in confirms), default=None)
     remapped = [e for e in session if e.ok and e.tool == "confirm_field_mapping"
                 and last_update is not None and e.index > last_update]
@@ -511,6 +531,16 @@ def _data_update_checks(
         DATA_UPDATE, "a reply gives the Items in both files, as measured",
         any(_mentions(reply, count) for reply in conversation.replies for count in in_both),
         f"measured in both: {in_both or 'nothing measured'}"))
+    if expected.how == "append":
+        dates = sorted({
+            day for e in measures if isinstance(e.response, dict)
+            for part in ((e.response.get("if_appended") or {}).get("parts") or {}).values()
+            for day in (part["new"]["first"], part["new"]["last"]) if day})
+        checks.append(Check(
+            DATA_UPDATE, "a reply gives the new file's first and last date, as measured",
+            bool(dates) and all(any(_mentions(reply, day) for reply in conversation.replies)
+                                for day in dates),
+            f"measured: {dates or 'nothing measured for appending'}"))
     checks.append(Check(DATA_UPDATE, "the earlier Segmentation Run is kept",
                         bool(opened.runs()), f"runs kept: {len(opened.runs())}"))
     checks.append(_numbers_check(session, conversation, DATA_UPDATE))

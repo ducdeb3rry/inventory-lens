@@ -185,20 +185,46 @@ class Workspace:
         sources = [record if source["name"] == name else source
                    for source in self.data_sources()]
         self._write_yaml(self._data_sources_file, {"data_sources": sources})
-        at = now()
-        entry = {
+        return self._record_data_update({
             "data_source": name,
-            "confirmed_at": at,
+            "how": "replaced",
+            "confirmed_at": now(),
             "replaced": {"path": replaced["path"], "fingerprint": replaced["fingerprint"]},
-            "by": {"path": record["path"], **({"sheet": record["sheet"]} if "sheet" in record
-                                               else {}),
-                   "fingerprint": record["fingerprint"]},
+            "by": _file(record),
             "measured": {key: measured[key] for key in ("columns", "parts")},
-        }
+        }, measured_for=name)
+
+    def append_data_source(
+        self, record: dict[str, Any], measured_for: str, appended_to: list[str],
+        parts: list[str], measured: dict[str, Any], overlapping_days: str | None,
+    ) -> dict[str, Any]:
+        """Register the file `record` describes as a new Data Source, appended to the
+        Data Sources `appended_to` of `parts`, after them: a Data Update of another kind.
+        `overlapping_days` is the Analyst's choice for the days it shares with them. As
+        for replacing, what the Analyst confirmed about the data is withdrawn."""
+        self._write_yaml(self._data_sources_file,
+                         {"data_sources": [*self.data_sources(), record]})
+        return self._record_data_update({
+            "data_source": record["name"],
+            "how": "appended",
+            "confirmed_at": now(),
+            "appended_to": list(appended_to),
+            "parts": list(parts),
+            "by": _file(record),
+            "overlapping_days": overlapping_days,
+            "measured": {key: measured[key] for key in ("columns", "if_appended")},
+        }, measured_for=measured_for)
+
+    def _record_data_update(self, entry: dict[str, Any], measured_for: str) -> dict[str, Any]:
+        """Add `entry` to the Data Updates confirmed, mark a Data Update in progress, keep
+        the plan before it, and drop the measurement it was confirmed on and what the
+        Analyst confirmed about the data."""
+        name = entry["data_source"]
         history = self.data_updates()
         self._write_yaml(self._updates_file, {"data_updates": [*history, entry]})
         state = self._read_yaml(self._state_file)
-        pending = state.get("data_update") or {"started_at": at, "data_sources": []}
+        pending = state.get("data_update") or {"started_at": entry["confirmed_at"],
+                                               "data_sources": []}
         if self.has_plan and not self._plan_before_update.exists():
             self._plan_before_update.parent.mkdir(parents=True, exist_ok=True)
             self._plan_before_update.write_bytes(self._plan_file.read_bytes())
@@ -207,7 +233,7 @@ class Workspace:
         state["data_update"] = pending
         self._write_yaml(self._state_file, state)
         proposals = self._read_yaml(self._update_proposal_file)
-        proposals.pop(name, None)
+        proposals.pop(measured_for, None)
         self._write_yaml(self._update_proposal_file, proposals)
         self.discard_field_mapping_proposal()
         self.reopen_discovery()
@@ -765,6 +791,12 @@ def _last_line(path: Path) -> str | None:
                 last = lines[-1].strip()
                 return last.decode("utf-8") if last else None
     return None
+
+
+def _file(record: dict[str, Any]) -> dict[str, Any]:
+    """The file a Data Source record reads: its path, sheet and fingerprint."""
+    return {"path": record["path"], **({"sheet": record["sheet"]} if "sheet" in record else {}),
+            "fingerprint": record["fingerprint"]}
 
 
 def _cell(value: Any) -> Any:

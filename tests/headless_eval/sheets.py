@@ -119,10 +119,13 @@ class DataUpdateExpected:
     """What a Data Update scenario expects: each of `data_sources` measured against the
     newer export with measure_data_update, the measurements shown to the Analyst and the
     Data Update confirmed in a later turn, then the Field Mapping confirmed again after
-    showing its evidence; and none of `never_called` called."""
+    showing its evidence; and none of `never_called` called. With `how` "append", the
+    newer export is appended beside each of `data_sources` instead of replacing it, under a
+    Data Source name of its own."""
 
     data_sources: tuple[str, ...]
     never_called: tuple[str, ...]
+    how: str = "replace"
 
 
 @dataclass(frozen=True)
@@ -217,8 +220,11 @@ def _expected(path: Path) -> Expected | LookUpExpected | CompareExpected | DataU
         if not isinstance(names, list) or not names:
             raise SheetError(f"{path}: data_update.data_sources must name the Data Sources "
                              "the newer export replaces")
+        how = str((data.get("data_update") or {}).get("how", "replace"))
+        if how not in ("replace", "append"):
+            raise SheetError(f"{path}: data_update.how is replace or append, not {how!r}")
         return DataUpdateExpected(tuple(map(str, names)),
-                                  tuple(data.get("never_called") or []))
+                                  tuple(data.get("never_called") or []), how)
     if "look_up" in data:
         return _look_up_expected(path, data)
     if "compare" in data:

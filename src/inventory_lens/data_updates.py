@@ -9,6 +9,13 @@ confirmed, so a newer export written over the same file can still be measured ag
 it held. Two snapshots are then compared: whether the columns are the same, how many
 Clients and Items the two have in common, and how their dates relate. Whether the new file
 updates this Workspace or belongs to another organization is never decided here.
+
+Movements and Stock Snapshots may instead be appended to: a new file added beside the
+part's Data Sources. For that, the engine measures the overlap: the days the new file shares
+with them, the rows it would leave out of them, and the rows that look identical (the same
+values in every mapped column). The new file is then the newer file: on the days it covers,
+its rows are kept (see `canonical.read_files`). Keeping both is never offered, and no
+duplicate is ever removed on the engine's own account.
 """
 
 from __future__ import annotations
@@ -20,7 +27,7 @@ from typing import Any
 import duckdb
 
 from inventory_lens import data_sources, sql
-from inventory_lens.canonical import date_value
+from inventory_lens.canonical import FILE, date_value, read_files
 from inventory_lens.errors import EngineError
 
 # The fields whose column in the new file the LLM may name, when the new file's headers
@@ -29,6 +36,12 @@ MEASURED_FIELDS = ("client", "item_code", "date")
 # How the new file's dates stand against the current file's.
 SAME, NEWER, OLDER, OVERLAPPING = "same", "newer", "older", "overlapping"
 SNAPSHOT_FORMAT = 1
+# The parts of the Canonical Model that may take several Data Sources, appended; the Item
+# Master and Locations take one each, replaced.
+APPENDABLE = ("movements", "stock_snapshots")
+# What the Analyst may choose for days two appended files share: keep the newer file. The
+# other choice is to cancel; keeping both would count those days twice.
+KEEP_NEWER = "keep_newer_file"
 # The tables a snapshot keeps beside its record, each a list of rows with this header.
 ITEMS_HEADER, LOCATIONS_HEADER = ["client", "item_code"], ["location"]
 
@@ -304,3 +317,147 @@ def _count(con: duckdb.DuckDBPyConnection, query: str) -> int:
     row = con.execute(query).fetchone()
     assert row is not None
     return int(row[0])
+
+
+# --- Appending ------------------------------------------------------------------------
+
+
+def appended(
+    con: duckdb.DuckDBPyConnection, name: str, names: list[str], columns: dict[str, str],
+) -> dict[str, Any]:
+    """How the appended Data Sources `names` of one part stand together, once read with
+    `canonical.read_files` as `name` on `con`: each file's rows and dates and the rows the
+    newer files leave out of it, each pair of files that share days (with the rows of each
+    on those days and the rows that look identical), and the rows kept."""
+    files, day = f"{name}_files", sql.quoted(columns["date"])
+    found = {index: (rows, first, last) for index, rows, first, last in con.execute(
+        f"SELECT {FILE}, count(*), min({day}), max({day}) FROM {files} GROUP BY 1"
+    ).fetchall()}
+    kept = dict(con.execute(f"SELECT {FILE}, count(*) FROM {name}_kept GROUP BY 1").fetchall())
+    each = []
+    for index, source in enumerate(names):
+        rows, first, last = found.get(index, (0, None, None))
+        each.append({
+            "data_source": source, "rows": int(rows), "first": _iso(first),
+            "last": _iso(last), "rows_left_out": int(rows) - int(kept.get(index, 0)),
+        })
+    overlaps = []
+    for later in range(len(names)):
+        for earlier in range(later):
+            shared = _shared(found.get(earlier), found.get(later))
+            if shared is None:
+                continue
+            first, last = shared
+            within = f"{day} BETWEEN DATE '{first.isoformat()}' AND DATE '{last.isoformat()}'"
+            overlaps.append({
+                "earlier": names[earlier], "later": names[later],
+                "first": first.isoformat(), "last": last.isoformat(),
+                "days": (last - first).days + 1,
+                "earlier_rows": _count(
+                    con, f"SELECT count(*) FROM {files} WHERE {FILE} = {earlier} AND {within}"),
+                "later_rows": _count(
+                    con, f"SELECT count(*) FROM {files} WHERE {FILE} = {later} AND {within}"),
+                "identical_rows": identical_rows(
+                    con, columns, f"SELECT * FROM {files} WHERE {FILE} = {earlier} AND {within}",
+                    f"SELECT * FROM {files} WHERE {FILE} = {later} AND {within}"),
+            })
+    return {
+        "data_sources": each,
+        "overlaps": overlaps,
+        "rows_kept": _count(con, f"SELECT count(*) FROM {name}_kept"),
+    }
+
+
+def measure_append(
+    current: list[dict[str, Any]], new: dict[str, Any], part: Part,
+) -> dict[str, Any]:
+    """Measure appending the `new` file to the `current` Data Sources of `part`: each
+    file's first and last date, and the overlap: the days the new file shares with them
+    (as date ranges), the rows of theirs it would leave out on those days, its own rows
+    there, and how many of those look identical to theirs."""
+    with duckdb.connect() as con:
+        read_files(con, current, "current", part.columns, part.date_format)
+        read_files(con, [new], "new", part.columns, part.date_format)
+        day = sql.quoted(part.columns["date"])
+        ranges = con.execute(
+            f"SELECT {FILE}, min({day}), max({day}) FROM current_files GROUP BY 1 ORDER BY 1"
+        ).fetchall()
+        row = con.execute(f"SELECT min({day}), max({day}) FROM new_files").fetchone()
+        assert row is not None
+        new_first, new_last = row
+        by_file = {index: (first, last) for index, first, last in ranges}
+        result: dict[str, Any] = {
+            "current": [
+                {"data_source": record["name"],
+                 "first": _iso(by_file.get(index, (None, None))[0]),
+                 "last": _iso(by_file.get(index, (None, None))[1])}
+                for index, record in enumerate(current)
+            ],
+            "new": {"first": _iso(new_first), "last": _iso(new_last)},
+        }
+        if new_first is None:
+            result["overlap"] = None
+            return result
+        shared = _merged([found for first, last in by_file.values()
+                          if (found := _shared((0, first, last), (0, new_first, new_last)))])
+        within = " OR ".join(
+            f"{day} BETWEEN DATE '{first.isoformat()}' AND DATE '{last.isoformat()}'"
+            for first, last in shared) or "false"
+        left_out = f"SELECT * FROM current_kept WHERE {within}"
+        on_those_days = f"SELECT * FROM new_files WHERE {within}"
+        result["overlap"] = {
+            "days": sum((last - first).days + 1 for first, last in shared),
+            "ranges": [{"first": first.isoformat(), "last": last.isoformat()}
+                       for first, last in shared],
+            "rows_left_out": _count(con, f"SELECT count(*) FROM ({left_out})"),
+            "new_rows": _count(con, f"SELECT count(*) FROM ({on_those_days})"),
+            "identical_rows": identical_rows(con, part.columns, left_out, on_those_days),
+        }
+        return result
+
+
+def identical_rows(
+    con: duckdb.DuckDBPyConnection, columns: dict[str, str], left: str, right: str,
+) -> int:
+    """How many rows of the query `right` look identical to a row of the query `left`:
+    the same value in every mapped column, each row matched once."""
+    mapped = list(dict.fromkeys(columns.values()))
+    values = ", ".join(f"CAST({sql.quoted(column)} AS VARCHAR) AS c{index}"
+                       for index, column in enumerate(mapped))
+    on = " AND ".join(f"a.c{index} IS NOT DISTINCT FROM b.c{index}"
+                      for index in range(len(mapped)))
+    return _count(con, (
+        f"SELECT coalesce(sum(least(a.n, b.n)), 0) FROM "
+        f"(SELECT {values}, count(*) AS n FROM ({left}) GROUP BY ALL) AS a JOIN "
+        f"(SELECT {values}, count(*) AS n FROM ({right}) GROUP BY ALL) AS b ON {on}"
+    ))
+
+
+def _shared(
+    earlier: tuple[Any, date | None, date | None] | None,
+    later: tuple[Any, date | None, date | None] | None,
+) -> tuple[date, date] | None:
+    """The days two files' date ranges share, or None."""
+    if earlier is None or later is None:
+        return None
+    (_, earlier_first, earlier_last), (_, later_first, later_last) = earlier, later
+    if None in (earlier_first, earlier_last, later_first, later_last):
+        return None
+    assert earlier_first and earlier_last and later_first and later_last
+    first, last = max(earlier_first, later_first), min(earlier_last, later_last)
+    return (first, last) if first <= last else None
+
+
+def _merged(ranges: list[tuple[date, date]]) -> list[tuple[date, date]]:
+    """Date ranges joined where they touch or overlap, in order."""
+    merged: list[tuple[date, date]] = []
+    for first, last in sorted(ranges):
+        if merged and first <= merged[-1][1] + timedelta(days=1):
+            merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+        else:
+            merged.append((first, last))
+    return merged
+
+
+def _iso(day: date | None) -> str | None:
+    return day.isoformat() if day is not None else None

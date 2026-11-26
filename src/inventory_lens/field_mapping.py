@@ -15,7 +15,7 @@ from typing import Any, TypeVar, cast
 
 import duckdb
 
-from inventory_lens import data_sources, sql
+from inventory_lens import canonical, data_sources, data_updates, sql
 from inventory_lens.canonical_model import (
     DATE,
     FIELDS,
@@ -83,27 +83,51 @@ class DateReading:
 
 
 class _Source:
-    """One Data Source loaded into DuckDB as the view `view`, with its column checks."""
+    """One Data Source loaded into DuckDB as the view `view`, with its column checks; or
+    the several Data Sources of one part, appended, read together as one view."""
 
-    def __init__(self, con: duckdb.DuckDBPyConnection, record: dict[str, Any], view: str):
-        self.con, self.record, self.view = con, record, view
+    def __init__(
+        self, con: duckdb.DuckDBPyConnection, record: dict[str, Any] | list[dict[str, Any]],
+        view: str,
+    ):
+        self.records = record if isinstance(record, list) else [record]
+        self.con, self.record, self.view = con, self.records[0], view
         self._memo: dict[tuple[Any, ...], Any] = {}
-        self.fingerprint = data_sources.fingerprint(Path(record["path"]))
-        try:
-            relation = data_sources.read(con, record, f"{view}_sheet")
-        except duckdb.Error as error:
-            raise data_sources.unreadable(record, error) from error
-        self.types: dict[str, str] = {}
-        if relation is not None:
-            relation.create_view(view)
-            self.types = {
-                str(name): column_type(str(duckdb_type))
-                for name, duckdb_type, *_ in con.execute(f"DESCRIBE {view}").fetchall()
-            }
+        self.fingerprints = {str(one["name"]): data_sources.fingerprint(Path(one["path"]))
+                             for one in self.records}
+        self.fingerprint = self.fingerprints[str(self.record["name"])]
+        # Each file's own columns and their types; one file is read as `view` itself.
+        self.file_types: list[dict[str, str]] = []
+        self._views: list[str] = []
+        for index, one in enumerate(self.records):
+            name = view if len(self.records) == 1 else f"{view}_{index}"
+            try:
+                relation = data_sources.read(con, one, f"{name}_sheet")
+            except duckdb.Error as error:
+                raise data_sources.unreadable(one, error) from error
+            types: dict[str, str] = {}
+            if relation is not None:
+                relation.create_view(name)
+                types = {
+                    str(column): column_type(str(duckdb_type))
+                    for column, duckdb_type, *_ in con.execute(f"DESCRIBE {name}").fetchall()
+                }
+                self._views.append(name)
+            self.file_types.append(types)
+        self.types: dict[str, str] = self.file_types[0]
+        if len(self.records) > 1:
+            self.types = {}
+            if self._views:
+                con.execute(f"CREATE TEMP VIEW {view} AS " + " UNION ALL BY NAME ".join(
+                    f"SELECT * FROM {name}" for name in self._views))
+                self.types = {
+                    str(column): column_type(str(duckdb_type))
+                    for column, duckdb_type, *_ in con.execute(f"DESCRIBE {view}").fetchall()
+                }
 
     @property
     def name(self) -> str:
-        return str(self.record["name"])
+        return ", ".join(str(one["name"]) for one in self.records)
 
     def row(self, query: str, parameters: list[Any] | None = None) -> tuple[Any, ...]:
         """The one row `query` returns, fetched in full so the connection is free for the
@@ -156,7 +180,7 @@ class _Source:
         if type_ == "boolean":
             return DateReading(0.0, None)
         native = type_ in ("date", "datetime")
-        if native and self.record["format"] != "csv":
+        if native and all(one["format"] != "csv" for one in self.records):
             # Parquet and Excel store real dates, so there is no text to read a format from.
             if date_format:
                 raise FieldMappingError(
@@ -193,9 +217,24 @@ class _Source:
     @_memoized
     def _csv_text_view(self) -> str:
         view = f"{self.view}_text"
-        self.con.read_csv(
-            self.record["path"], header=True, all_varchar=True, sample_size=-1
-        ).create_view(view)
+        if len(self.records) == 1:
+            self.con.read_csv(
+                self.record["path"], header=True, all_varchar=True, sample_size=-1
+            ).create_view(view)
+            return view
+        texts = []
+        for index, one in enumerate(self.records):
+            if not self.file_types[index]:
+                continue
+            name = f"{self.view}_{index}"
+            if one["format"] == "csv":
+                self.con.read_csv(
+                    one["path"], header=True, all_varchar=True, sample_size=-1
+                ).create_view(f"{name}_text")
+                texts.append(f"SELECT * FROM {name}_text")
+            else:
+                texts.append(f"SELECT COLUMNS(*)::VARCHAR FROM {name}")
+        self.con.execute(f"CREATE TEMP VIEW {view} AS " + " UNION ALL BY NAME ".join(texts))
         return view
 
     @_memoized
@@ -311,10 +350,19 @@ def _likely_part(fields: set[str]) -> str | None:
 @dataclass(frozen=True)
 class PartMapping:
     part: str
-    data_source: str
+    data_sources: tuple[str, ...]  # one, or several appended (Movements, Stock Snapshots)
     columns: dict[str, str]  # Canonical Model field -> column
     movement_types: dict[str, str]  # movement code -> Movement Type (Movements only)
     date_format: str | None  # how a text date column is read; None picks the best fit
+    overlapping_days: str | None = None  # the Analyst's choice for days files share
+
+    @property
+    def data_source(self) -> str:
+        return self.data_sources[0]
+
+    @property
+    def appended(self) -> bool:
+        return len(self.data_sources) > 1
 
 
 def parse(mapping: dict[str, Any]) -> list[PartMapping]:
@@ -335,8 +383,7 @@ def parse(mapping: dict[str, Any]) -> list[PartMapping]:
         raise FieldMappingError("A Field Mapping must say which Data Source holds the Movements.")
     parsed = []
     for part, spec in mapping.items():
-        if not isinstance(spec, dict) or not isinstance(spec.get("data_source"), str):
-            raise FieldMappingError(f"{part} needs a `data_source` and its `columns`.")
+        names = _names(part, spec)
         columns = spec.get("columns") or {}
         if not isinstance(columns, dict) or not all(
             isinstance(key, str) and isinstance(value, str) for key, value in columns.items()
@@ -379,12 +426,61 @@ def parse(mapping: dict[str, Any]) -> list[PartMapping]:
                 f"{part}.date_format must be a strptime format such as '%d/%m/%Y', and "
                 "only parts with a date field take one."
             )
+        overlapping = spec.get("overlapping_days")
+        if overlapping is not None and overlapping != data_updates.KEEP_NEWER:
+            raise FieldMappingError(
+                f"{part}.overlapping_days {overlapping!r} cannot be used. For days that two "
+                f"appended Data Sources share, the only choice is {data_updates.KEEP_NEWER!r}: "
+                "keep the newer file (the one added later) for those days. Both are never "
+                "kept, since that would count those days twice; otherwise cancel by leaving a "
+                "file out of the Field Mapping."
+            )
         parsed.append(PartMapping(
-            part, spec["data_source"], dict(columns),
+            part, names, dict(columns),
             {str(code): str(type_) for code, type_ in movement_types.items()},
-            date_format or None,
+            date_format or None, overlapping,
         ))
     return parsed
+
+
+def _names(part: str, spec: Any) -> tuple[str, ...]:
+    """The Data Sources a part names: its `data_source`, or for Movements and Stock
+    Snapshots the `data_sources` appended."""
+    if not isinstance(spec, dict) or ("data_source" in spec) == ("data_sources" in spec):
+        raise FieldMappingError(
+            f"{part} needs its `columns` and either a `data_source` or, for Movements and Stock "
+            "Snapshots appended from several files, a list of `data_sources`, not both."
+        )
+    if "data_source" in spec:
+        if not isinstance(spec["data_source"], str):
+            raise FieldMappingError(f"{part}.data_source must name one Data Source.")
+        return (spec["data_source"],)
+    if part not in data_updates.APPENDABLE:
+        raise FieldMappingError(
+            f"{part} takes one Data Source, as `data_source`: only Movements and Stock "
+            "Snapshots can be appended from several. A newer file of it replaces the one it "
+            "has."
+        )
+    names = spec["data_sources"]
+    if (not isinstance(names, list) or not names
+            or not all(isinstance(name, str) for name in names)
+            or len(set(names)) != len(names)):
+        raise FieldMappingError(f"{part}.data_sources must list distinct Data Source names.")
+    return tuple(names)
+
+
+def in_registered_order(mapping: dict[str, Any], registered: list[str]) -> dict[str, Any]:
+    """`mapping` with each part's appended `data_sources` in the order they were added to
+    the Workspace, which is the order the Canonical Model reads them in: the file added
+    later is the newer file. Names not registered keep their place at the end."""
+    ordered = dict(mapping)
+    for part, spec in mapping.items():
+        if isinstance(spec, dict) and isinstance(spec.get("data_sources"), list):
+            names = spec["data_sources"]
+            ordered[part] = {**spec, "data_sources": sorted(
+                names, key=lambda name: (registered.index(name) if name in registered
+                                         else len(registered), names.index(name)))}
+    return ordered
 
 
 def validate(parts: list[PartMapping], records: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -392,34 +488,81 @@ def validate(parts: list[PartMapping], records: dict[str, dict[str, Any]]) -> di
     Data Source as it was read. `records` holds the registered record of every Data Source
     the mapping names."""
     with duckdb.connect() as con:
-        sources: dict[str, _Source] = {}
-        for index, name in enumerate(dict.fromkeys(part.data_source for part in parts)):
-            sources[name] = _Source(con, records[name], f"source_{index}")
+        sources: dict[tuple[str, ...], _Source] = {}
+        for index, names in enumerate(dict.fromkeys(part.data_sources for part in parts)):
+            sources[names] = _Source(con, [records[name] for name in names], f"source_{index}")
         for part in parts:
-            source = sources[part.data_source]
-            absent = [column for column in part.columns.values() if column not in source.types]
-            if absent:
-                raise FieldMappingError(
-                    f"{source.name} has no column(s) {', '.join(map(repr, absent))}. Its "
-                    "columns are: " + (", ".join(map(repr, source.types)) or "none") + "."
-                )
+            source = sources[part.data_sources]
+            for name, types in zip(part.data_sources, source.file_types):
+                absent = [column for column in part.columns.values() if column not in types]
+                if absent:
+                    same = (" Files appended to one part must have the same columns for every "
+                            "field the Field Mapping maps." if part.appended else "")
+                    raise FieldMappingError(
+                        f"{name} has no column(s) {', '.join(map(repr, absent))}. Its columns "
+                        "are: " + (", ".join(map(repr, types)) or "none") + "." + same
+                    )
         evidence = {
-            "parts": {part.part: _part_evidence(part, sources[part.data_source]) for part in parts},
+            "parts": {part.part: _part_evidence(part, sources[part.data_sources])
+                      for part in parts},
         }
+        for part in parts:
+            if part.appended:
+                evidence["parts"][part.part]["appended"] = _appended_evidence(
+                    con, part, records, evidence["parts"][part.part])
         evidence.update(_item_evidence(con, parts, sources))
-        fingerprints = {name: source.fingerprint for name, source in sources.items()}
+        fingerprints = {name: fingerprint for source in sources.values()
+                        for name, fingerprint in source.fingerprints.items()}
         return {"data_sources": fingerprints, "evidence": evidence}
 
 
+def _appended_evidence(
+    con: duckdb.DuckDBPyConnection, part: PartMapping, records: dict[str, dict[str, Any]],
+    evidence: dict[str, Any],
+) -> dict[str, Any]:
+    """How a part's appended Data Sources stand together, read as the Canonical Model reads
+    them: each with its rows, first and last date and the rows left out of it, and each pair
+    sharing days, measured."""
+    date_format = part.date_format or evidence["fields"]["date"].get("date_format")
+    name = f"appended_{part.part}"
+    canonical.read_files(con, [records[one] for one in part.data_sources], name,
+                         part.columns, date_format)
+    measured = data_updates.appended(con, name, list(part.data_sources), part.columns)
+    return {**measured, "overlapping_days": part.overlapping_days}
+
+
+def require_overlap_chosen(evidence: dict[str, Any]) -> None:
+    """Refuse a Field Mapping whose appended Data Sources share days the Analyst has not
+    chosen for: the newer file is kept only on their Confirmation."""
+    for part, found in evidence["parts"].items():
+        appended = found.get("appended")
+        if not appended or not appended["overlaps"] or appended["overlapping_days"]:
+            continue
+        shared = "; ".join(
+            f"{overlap['earlier']} and {overlap['later']} both cover {overlap['first']} to "
+            f"{overlap['last']} ({overlap['days']} days: {overlap['earlier_rows']} and "
+            f"{overlap['later_rows']} rows, {overlap['identical_rows']} of them identical)"
+            for overlap in appended["overlaps"])
+        raise FieldMappingError(
+            f"The {part} Data Sources share days: {shared}. Show the Analyst these "
+            "measurements and ask them to choose: for those days, keep the newer file (the one "
+            f"added later: {appended['overlaps'][-1]['later']}), or cancel by leaving a file "
+            f"out of the Field Mapping. Both are never kept. If they choose the newer file, "
+            f"validate the Field Mapping again with {part}.overlapping_days "
+            f"{data_updates.KEEP_NEWER!r} and confirm."
+        )
+
+
 def _item_evidence(
-    con: duckdb.DuckDBPyConnection, parts: list[PartMapping], sources: dict[str, _Source]
+    con: duckdb.DuckDBPyConnection, parts: list[PartMapping],
+    sources: dict[tuple[str, ...], _Source],
 ) -> dict[str, Any]:
     """Join coverage, item codes shared across Clients, and the number of Items, all with
     an Item identified by its Client together with its item code."""
     with_items = [part for part in parts if set(ITEM_IDENTITY) <= set(part.columns)]
     for part in with_items:
         client, item_code = (part.columns[field] for field in ITEM_IDENTITY)
-        items = sql.items(sources[part.data_source].view, client, item_code)
+        items = sql.items(sources[part.data_sources].view, client, item_code)
         con.execute(f"CREATE TEMP TABLE items_{part.part} AS {items}")
     union = " UNION ".join(f"SELECT client, item_code FROM items_{part.part}" for part in with_items)
     con.execute(f"CREATE TEMP TABLE all_items AS {union}")
@@ -427,7 +570,7 @@ def _item_evidence(
     join_coverage: dict[str, Any] | None = None
     if any(part.part == "item_master" for part in with_items):
         join_coverage = {
-            part.part: _join_coverage(con, part.part, sources[part.data_source].rows)
+            part.part: _join_coverage(con, part.part, sources[part.data_sources].rows)
             for part in with_items
             if part.part != "item_master"
         }
@@ -476,8 +619,10 @@ def _join_coverage(con: duckdb.DuckDBPyConnection, part: str, rows: int) -> dict
 
 
 def _part_evidence(part: PartMapping, source: _Source) -> dict[str, Any]:
+    named: dict[str, Any] = ({"data_sources": list(part.data_sources)} if part.appended
+                             else {"data_source": source.name})
     evidence = {
-        "data_source": source.name,
+        **named,
         "rows": source.rows,
         "fields": {
             field: _field_evidence(source, column, FIELDS[field].kind, part.date_format)

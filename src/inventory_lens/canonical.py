@@ -6,6 +6,13 @@ Item Master is mapped, `item_master` (client, item_code, unit_price, unit_cost, 
 width, height, unit_of_measure, description, category). Optional fields the Field Mapping
 does not map are NULL, and so are values that cannot be read as their field's type, so
 every later computation sees the same, measured data.
+
+Movements (and Stock Snapshots) may come from several Data Sources, appended: they are read
+together, each file in the order the Field Mapping lists them, which is the order they were
+added to the Workspace. On the days a later file covers, from its first date to its last,
+only the later file's rows are kept: the newer file is kept, and both are never counted
+(`read_files`). The Field Mapping is confirmed only once the Analyst chose this for any
+days two files share.
 """
 
 from __future__ import annotations
@@ -44,7 +51,15 @@ class ConfirmedMapping:
         return dict(self.mapping[part]["columns"])
 
     def record(self, part: str) -> dict[str, Any]:
-        return self.records[self.mapping[part]["data_source"]]
+        """The record of the one Data Source of `part`, or its first."""
+        return self.records[self.sources(part)[0]]
+
+    def sources(self, part: str) -> list[str]:
+        """The Data Sources of `part`, in the order they are read."""
+        return sources(self.mapping[part])
+
+    def part_records(self, part: str) -> list[dict[str, Any]]:
+        return [self.records[name] for name in self.sources(part)]
 
     def date_format(self, part: str) -> str | None:
         """The format text dates are read with: the one the Analyst settled, else the one
@@ -60,10 +75,22 @@ class ConfirmedMapping:
         return dict(self.mapping["movements"].get("movement_types") or {})
 
 
+def sources(spec: dict[str, Any]) -> list[str]:
+    """The Data Sources a part of a Field Mapping names: its `data_source`, or each of its
+    `data_sources`, appended, in order."""
+    if "data_sources" in spec:
+        return [str(name) for name in spec["data_sources"]]
+    return [str(spec["data_source"])]
+
+
 def load(con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping) -> None:
     columns = confirmed.columns("movements")
     date_format = confirmed.date_format("movements")
-    source = _read(con, confirmed, "movements", [columns["date"]] if date_format else [])
+    if len(confirmed.sources("movements")) > 1:
+        source = read_files(con, confirmed.part_records("movements"), "movements", columns,
+                            date_format)
+    else:
+        source = _read(con, confirmed, "movements", [columns["date"]] if date_format else [])
     con.execute("CREATE TEMP TABLE movement_type_codes (code VARCHAR, movement_type VARCHAR)")
     con.executemany(
         "INSERT INTO movement_type_codes VALUES (?, ?)", sorted(confirmed.movement_types.items())
@@ -112,23 +139,70 @@ class _Read:
 def _read(
     con: duckdb.DuckDBPyConnection, confirmed: ConfirmedMapping, part: str, text: list[str]
 ) -> _Read:
-    record = confirmed.record(part)
-    view = f"{part}_source"
+    return _read_one(con, confirmed.record(part), f"{part}_source", f"{part}_sheet", text,
+                     list(confirmed.columns(part).values()))
+
+
+def _read_one(
+    con: duckdb.DuckDBPyConnection, record: dict[str, Any], view: str, sheet: str,
+    text: list[str], mapped: list[str],
+) -> _Read:
     try:
-        relation = data_sources.read(con, record, f"{part}_sheet", text)
+        relation = data_sources.read(con, record, sheet, text)
     except duckdb.Error as error:
         raise data_sources.unreadable(record, error) from error
     if relation is None:
         raise EngineError(f"{record['name']} is now empty. Register it again and validate.")
     relation.create_view(view)
     types = {str(name): str(type_) for name, type_, *_ in con.execute(f"DESCRIBE {view}").fetchall()}
-    missing = [column for column in confirmed.columns(part).values() if column not in types]
+    missing = [column for column in mapped if column not in types]
     if missing:
         raise EngineError(
             f"{record['name']} no longer has column(s) {missing}. Validate the Field Mapping "
             "again."
         )
     return _Read(view, types)
+
+
+# The columns `read_files` adds: which file a row comes from, by its position in the part.
+FILE = "__inventory_lens_file"
+
+
+def read_files(
+    con: duckdb.DuckDBPyConnection, records: list[dict[str, Any]], name: str,
+    columns: dict[str, str], date_format: str | None,
+) -> _Read:
+    """Read the appended Data Sources `records` of one part, mapped by `columns`, as the
+    views `<name>_files` (every row of every file, with FILE its position), `<name>_kept`
+    (the rows the Canonical Model keeps, with FILE) and `<name>_source` (those rows as the
+    Canonical Model reads them), which is returned. Only the
+    mapped columns are read, the date column already as a date read with `date_format`.
+    A row is left out when a later file covers its date, from that file's first date to
+    its last: for those days the newer file is kept."""
+    date = columns["date"]
+    text = [date] if date_format else []
+    mapped = list(dict.fromkeys(columns.values()))
+    selects = []
+    for index, record in enumerate(records):
+        source = _read_one(con, record, f"{name}_file_{index}", f"{name}_sheet_{index}",
+                           text, mapped)
+        others = "".join(f", {sql.quoted(column)}" for column in mapped if column != date)
+        selects.append(
+            f"SELECT {index} AS {FILE}, {_date(source, date, date_format)} AS "
+            f"{sql.quoted(date)}{others} FROM {source.view}"
+        )
+    con.execute(f"CREATE TEMP VIEW {name}_files AS " + " UNION ALL BY NAME ".join(selects))
+    day = sql.quoted(date)
+    con.execute(
+        f"CREATE TEMP VIEW {name}_kept AS SELECT * FROM {name}_files AS f "
+        f"WHERE NOT EXISTS (SELECT 1 FROM (SELECT {FILE}, min({day}) AS first, "
+        f"max({day}) AS last FROM {name}_files GROUP BY {FILE}) AS later "
+        f"WHERE later.{FILE} > f.{FILE} AND f.{day} BETWEEN later.first AND later.last)"
+    )
+    con.execute(f"CREATE TEMP VIEW {name}_source AS SELECT * EXCLUDE ({FILE}) FROM {name}_kept")
+    types = {str(column): str(type_) for column, type_, *_ in
+             con.execute(f"DESCRIBE {name}_source").fetchall()}
+    return _Read(f"{name}_source", types)
 
 
 def date_value(types: dict[str, str], column: str, date_format: str | None) -> str:

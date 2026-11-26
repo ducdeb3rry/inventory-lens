@@ -110,7 +110,7 @@ class LandscapeConfirmation:
         return cls(
             confirmed_at=str(confirmation["confirmed_at"]),
             parts=tuple(
-                Part(name, str(part["data_source"]), int(part["rows"]),
+                Part(name, _named(part), int(part["rows"]),
                      tuple(str(field) for field in part["fields"]))
                 for name, part in confirmation["parts"].items()
             ),
@@ -121,6 +121,18 @@ class LandscapeConfirmation:
             field_mapping=str(confirmation["field_mapping"]),
             data_sources={str(k): str(v) for k, v in confirmation["data_sources"].items()},
         )
+
+
+def _named(part: dict[str, Any]) -> str:
+    """A confirmed part's Data Source, or its appended Data Sources, each with the dates it
+    covers."""
+    if "data_sources" not in part:
+        return str(part["data_source"])
+    return ", ".join(
+        f"{each['data_source']} ({each['first_date']} to {each['last_date']})"
+        + (f", {each['rows_left_out']} rows left out for a newer file"
+           if each["rows_left_out"] else "")
+        for each in part["data_sources"])
 
 
 @dataclass(frozen=True)
@@ -228,7 +240,8 @@ def _data_quality(discovered: Discovery) -> str:
     for part, found in evidence["parts"].items():
         lines += [
             "",
-            f"### {part} (Data Source {found['data_source']}, {_value(found['rows'])} rows)",
+            f"### {part} (Data Source {found.get('data_source') or ', '.join(found['data_sources'])}, "
+            f"{_value(found['rows'])} rows)",
             "",
             *_table(
                 ("Field", "Column", "Missing", "Type conformance", "Dates read"),

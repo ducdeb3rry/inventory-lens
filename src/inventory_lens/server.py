@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import functools
 import importlib.metadata
 from collections.abc import Callable
@@ -17,7 +18,7 @@ from inventory_lens import (
     plans, policies, profiler, results, segmentation,
 )
 from inventory_lens import report
-from inventory_lens.canonical import ConfirmedMapping
+from inventory_lens.canonical import ConfirmedMapping, sources
 from inventory_lens.canonical_model import ITEM_IDENTITY
 from inventory_lens.errors import EngineError
 from inventory_lens.methods import REGISTRY
@@ -127,8 +128,10 @@ def create_server() -> MCPServer:
           `problem`, which names what to fix.
 
         `data_update` is null unless a Data Update was confirmed since the plan was last
-        confirmed. Then it says plainly what happened: the `data_sources` replaced (each
-        with the file it `replaced` and the file it reads now), what was `kept` (with
+        confirmed. Then it says plainly what happened: the `data_sources` replaced or
+        appended, each with `how` (`replaced`, with the file it `replaced` and the file it
+        reads now, `by`; or `appended`, with the Data Sources it was `appended_to` and its
+        file, `by`), what was `kept` (with
         `kept_note`), and `to_do_again`: each step, in order, with what it is and whether it
         is `done`. Carry on from the first step not done.
         """
@@ -225,6 +228,18 @@ def create_server() -> MCPServer:
         settles an ambiguous reading; otherwise the best-fitting format is used and
         reported.
 
+        Movements and Stock Snapshots may be appended from several Data Sources, such as
+        one export per month: give `data_sources`, a list, instead of `data_source`. Each
+        must have every mapped column (the same columns for every field; a file with other
+        columns is refused, not mapped on its own). They are read in the order they were
+        registered, and the part's evidence lists them in that order, with `appended`:
+        each Data Source's `rows`, `first` and `last` date and `rows_left_out`, the
+        `overlaps` of any two sharing days (`days`, `first`, `last`, the `earlier_rows` and
+        `later_rows` on those days and how many are `identical_rows`), and `rows_kept`.
+        For days two of them share, the newer file (the one registered later) is kept,
+        and only once the Analyst chose it: give `overlapping_days: "keep_newer_file"` in
+        the part. Until then confirm_field_mapping is refused; both are never kept.
+
         The evidence is computed deterministically; report it as returned. Nothing is
         stored in the Data Landscape until the Analyst confirms with
         confirm_field_mapping."""
@@ -232,8 +247,11 @@ def create_server() -> MCPServer:
         opened.require_notice_acknowledged()
         # Whatever was validated before is superseded, even if this proposal is refused.
         opened.discard_field_mapping_proposal()
+        mapping = field_mapping.in_registered_order(
+            mapping, [source["name"] for source in opened.data_sources()])
         parts = field_mapping.parse(mapping)
-        records = {part.data_source: opened.data_source(part.data_source) for part in parts}
+        records = {name: opened.data_source(name)
+                   for part in parts for name in part.data_sources}
         validated = {"field_mapping": mapping, **field_mapping.validate(parts, records)}
         opened.record_field_mapping_proposal(validated)
         return validated
@@ -243,10 +261,13 @@ def create_server() -> MCPServer:
         """Store the most recently validated Field Mapping in the Data Landscape. Call this
         only after showing the Analyst the evidence from validate_field_mapping and getting
         their explicit agreement. To correct the mapping, validate the corrected one first.
-        Refused if a Data Source it uses has changed since it was validated."""
+        Refused if a Data Source it uses has changed since it was validated, and while
+        appended Data Sources share days the Analyst has not chosen for (the refusal gives
+        the measurements to show them)."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         proposal = opened.field_mapping_proposal()
+        field_mapping.require_overlap_chosen(proposal["evidence"])
         changed = [
             name
             for name, fingerprint in proposal["data_sources"].items()
@@ -307,6 +328,18 @@ def create_server() -> MCPServer:
         the new file does not cover, which replacing it leaves out of the data). `not_measured` says what could not be measured and why;
         `field_mapping_reusable` is true when every mapped column is in the new file.
 
+        For Movements and Stock Snapshots, `if_appended` measures adding the new file
+        beside the part's Data Sources instead of replacing `data_source`: `possible`
+        (false with the `reason` for the Item Master or Locations, which are only replaced;
+        for a file lacking a mapped column, since appended files share one Field Mapping;
+        for a Data Source's own file written over; or when one of them changed since), the
+        `data_sources` it would be appended to and, per part, each one's `first` and `last`
+        date as `current`, the new file's as `new`, and the `overlap`: the `days` the new
+        file shares with them and their `ranges`, the `rows_left_out` of theirs on those
+        days, the `new_rows` there and how many look `identical_rows` (the same value in
+        every mapped column). Appended, the new file is the newer file: added after them,
+        its rows are kept for those days and theirs left out.
+
         The engine only measures. From these measurements, propose to the Analyst whether
         the file is a Data Update of this organization's data or another organization's,
         which belongs in a new Workspace of its own; only the Analyst decides. Refused
@@ -327,6 +360,7 @@ def create_server() -> MCPServer:
             )
         described = data_updates.take(new, parts, columns or {})
         measured = data_updates.measure(baseline, described, parts)
+        appending, kept = _if_appended(opened, confirmed, data_source, parts, new, measured)
         result = {
             "data_source": data_source,
             "current": {
@@ -342,17 +376,30 @@ def create_server() -> MCPServer:
                     "fingerprint": new["fingerprint"],
                     "rows": described.rows},
             **measured,
+            "if_appended": appending,
         }
-        opened.record_data_update_measurement(data_source, {**result, "record": new})
+        opened.record_data_update_measurement(
+            data_source, {**result, "record": new, "appending": kept})
         return result
 
     @tool
-    def confirm_data_update(workspace: str, data_source: str) -> dict[str, Any]:
+    def confirm_data_update(
+        workspace: str, data_source: str, how: str = "replace", name: str | None = None,
+        overlapping_days: str | None = None,
+    ) -> dict[str, Any]:
         """Replace Data Source `data_source` with the new file last measured for it with
         measure_data_update: a Data Update of this Workspace. Call this only after showing
         the Analyst the measurements, proposing that the file updates this organization's
         data, and getting their explicit Confirmation. The Data Source keeps its name and
         now reads the new file; the earlier file is left untouched.
+
+        With `how` "append", the new file is instead added beside the Data Sources of
+        Movements (or Stock Snapshots) that `data_source` belongs to, as measured in
+        `if_appended`, under the Data Source name `name` (by default the file's name
+        without its extension). It is the newer file: when it shares days with them, the
+        Analyst chooses between keeping it for those days, `overlapping_days`
+        "keep_newer_file", and cancelling, by not calling this; keeping both is refused.
+        Refused while `if_appended` says it is not possible.
 
         Kept: the Interview answers and Interview Topic statuses, the Target KPIs, the
         Criticality Rules, the Discrepancies with their resolutions, the VED classes the
@@ -368,6 +415,8 @@ def create_server() -> MCPServer:
         since it was measured."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
+        if how not in ("replace", "append"):
+            raise EngineError(f"`how` is 'replace' or 'append', not {how!r}.")
         measured = opened.data_update_measurement(data_source)
         if measured is None:
             raise EngineError(
@@ -375,6 +424,8 @@ def create_server() -> MCPServer:
                 "measure_data_update, show the Analyst the measurements and confirm only "
                 "once they agree it updates this Workspace."
             )
+        if how == "append":
+            return _append(opened, data_source, measured, name, overlapping_days)
         new, current = measured["record"], opened.data_source(data_source)
         expected = (current["fingerprint"] if data_source in _updating(opened)
                     else _recorded_mapping(opened).fingerprints.get(data_source))
@@ -391,6 +442,7 @@ def create_server() -> MCPServer:
         reusable = _reusable_mapping(opened)
         return {
             "data_source": data_source,
+            "how": "replaced",
             "confirmed_at": entry["confirmed_at"],
             "replaced": entry["replaced"],
             "by": entry["by"],
@@ -1185,12 +1237,40 @@ def _ved_summary(
 
 def _changed(workspace: Workspace, fingerprints: dict[str, str]) -> list[str]:
     """The Data Sources whose files no longer have the recorded fingerprints, or that
-    are no longer registered, such as a sheet dropped from its workbook."""
+    are no longer registered, such as a sheet dropped from its workbook; and those a Data
+    Update in progress appended beside them (`_appended`)."""
     registered = {source["name"]: source for source in workspace.data_sources()}
     return [
         name for name, fingerprint in fingerprints.items()
         if name not in registered or data_sources.has_changed(registered[name], fingerprint)
+    ] + _appended(workspace, fingerprints)
+
+
+def _appended(workspace: Workspace, fingerprints: dict[str, str]) -> list[str]:
+    """The Data Sources a Data Update in progress appended to a part whose Data Sources
+    `fingerprints` names, while it does not name them: what was measured or drafted from
+    `fingerprints` no longer covers all the data."""
+    pending = set(_updating(workspace))
+    return [
+        entry["data_source"] for entry in workspace.data_updates()
+        if entry.get("how") == "appended" and entry["data_source"] in pending
+        and entry["data_source"] not in fingerprints
+        and any(name in fingerprints for name in entry["appended_to"])
     ]
+
+
+def _what_changed(workspace: Workspace, fingerprints: dict[str, str], since: str) -> str:
+    """What `_changed` finds for `fingerprints`, said plainly: which Data Sources changed,
+    and which a Data Update appended, `since` something."""
+    added = _appended(workspace, fingerprints)
+    changed = [name for name in _changed(workspace, fingerprints) if name not in added]
+    said = []
+    if changed:
+        said.append(f"{', '.join(changed)} changed since {since}")
+    if added:
+        said.append(f"{', '.join(added)} {'was' if len(added) == 1 else 'were'} appended to "
+                    f"its part by a Data Update since {since}")
+    return " and ".join(said)
 
 
 def _confirmed_mapping(workspace: Workspace) -> ConfirmedMapping:
@@ -1202,11 +1282,11 @@ def _confirmed_mapping(workspace: Workspace) -> ConfirmedMapping:
             "There is no confirmed Field Mapping yet. Propose one, validate it, show the "
             "Analyst the evidence and confirm it first."
         )
-    changed = _changed(workspace, confirmed["data_sources"])
-    if changed:
+    if _changed(workspace, confirmed["data_sources"]):
+        what = _what_changed(workspace, confirmed["data_sources"],
+                             "the Field Mapping was confirmed")
         raise EngineError(
-            f"{', '.join(changed)} changed since the Field Mapping was confirmed. Profile "
-            "it again, then validate and confirm the Field Mapping again."
+            f"{what}. Profile it again, then validate and confirm the Field Mapping again."
         )
     records = {name: workspace.data_source(name) for name in confirmed["data_sources"]}
     return ConfirmedMapping(
@@ -1224,10 +1304,35 @@ def _recorded_mapping(workspace: Workspace) -> ConfirmedMapping:
             "this Workspace's data. While Discovery has not got that far, register the new "
             "file with register_data_source and profile it, as any Data Source."
         )
-    records = {name: workspace.data_source(name) for name in confirmed["data_sources"]}
+    mapping = _mapping_with_appended(workspace) or confirmed["mapping"]
+    names = {name for spec in mapping.values() for name in sources(spec)}
+    records = {name: workspace.data_source(name) for name in names}
     return ConfirmedMapping(
-        confirmed["mapping"], confirmed["evidence"], dict(confirmed["data_sources"]), records
+        mapping, confirmed["evidence"], dict(confirmed["data_sources"]), records
     )
+
+
+def _mapping_with_appended(workspace: Workspace) -> dict[str, Any] | None:
+    """The confirmed Field Mapping as recorded, with the Data Sources a Data Update in
+    progress appended added to their parts, after the others, and the Analyst's choice
+    for the days they share; None when no Field Mapping was confirmed."""
+    confirmed = workspace.data_landscape().get("field_mapping")
+    if confirmed is None:
+        return None
+    mapping: dict[str, Any] = copy.deepcopy(confirmed["mapping"])
+    pending = set(_updating(workspace))
+    for entry in workspace.data_updates():
+        if entry.get("how") != "appended" or entry["data_source"] not in pending:
+            continue
+        for part in entry["parts"]:
+            spec = mapping[part]
+            names = sources(spec)
+            if entry["data_source"] not in names:
+                spec.pop("data_source", None)
+                spec["data_sources"] = [*names, entry["data_source"]]
+            if entry.get("overlapping_days"):
+                spec["overlapping_days"] = entry["overlapping_days"]
+    return mapping
 
 
 def _mapped_parts(confirmed: ConfirmedMapping, name: str) -> list[data_updates.Part]:
@@ -1236,7 +1341,7 @@ def _mapped_parts(confirmed: ConfirmedMapping, name: str) -> list[data_updates.P
     parts = [
         data_updates.Part(part, confirmed.columns(part), confirmed.date_format(part)
                           if "date" in confirmed.columns(part) else None)
-        for part, entry in confirmed.mapping.items() if entry["data_source"] == name
+        for part, entry in confirmed.mapping.items() if name in sources(entry)
     ]
     if not parts:
         raise EngineError(
@@ -1296,6 +1401,133 @@ def _new_file(path: str, sheet: str | None, current: dict[str, Any]) -> dict[str
     )
 
 
+def _if_appended(
+    workspace: Workspace, confirmed: ConfirmedMapping, name: str,
+    parts: list[data_updates.Part], new: dict[str, Any], measured: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Appending the `new` file beside the Data Sources of the part Data Source `name`
+    belongs to, measured: what measure_data_update returns as `if_appended`, and what
+    confirming it needs (the part, its Data Sources and their fingerprints), or None when
+    it is not possible."""
+    def refused(reason: str) -> tuple[dict[str, Any], None]:
+        return {"possible": False, "reason": reason}, None
+
+    fixed = [part.name for part in parts if part.name not in data_updates.APPENDABLE]
+    if fixed or len(parts) != 1:
+        words = " and ".join(PART_WORDS.get(part.name, part.name) for part in parts)
+        return refused(
+            f"{name} supplies the {words}, which takes one Data Source: only Movements and "
+            f"Stock Snapshots are appended to. A newer file of it replaces {name}.")
+    (part,) = parts
+    missing = measured["columns"]["mapped_missing_from_new"]
+    if missing:
+        return refused(
+            f"The new file has no column {', '.join(map(repr, missing))}, which the Field "
+            f"Mapping maps for the {PART_WORDS[part.name]}. Files appended to one part must "
+            "have the same columns for every field the Field Mapping maps, so this file can "
+            f"only replace {name}, or be exported again with those columns.")
+    names = confirmed.sources(part.name)
+    records = [workspace.data_source(one) for one in names]
+    if any(Path(record["path"]) == Path(new["path"]) and record.get("sheet") == new.get("sheet")
+           for record in records):
+        return refused(
+            "The new file is written over a Data Source's own file, so what that file held "
+            "is no longer there to append to: it can only replace it.")
+    updating = _updating(workspace)
+    expected = {one: (workspace.data_source(one)["fingerprint"] if one in updating
+                      else confirmed.fingerprints[one]) for one in names}
+    changed = [one for one, record in zip(names, records)
+               if data_sources.has_changed(record, expected[one])]
+    if changed:
+        return refused(
+            f"{', '.join(changed)} changed since its Field Mapping was confirmed, so the "
+            "new file cannot be measured against it for appending. Measure it as replacing, "
+            "or profile the changed file again first.")
+    appending = data_updates.measure_append(records, new, part)
+    result = {"possible": True, "data_sources": names, "parts": {part.name: appending}}
+    if appending["overlap"] is None:
+        return refused(
+            f"No date could be read from the new file's column {part.columns['date']!r} "
+            f"as the Field Mapping reads the {PART_WORDS[part.name]}' dates, so its overlap "
+            "with them cannot be measured and it cannot be appended.")
+    return result, {"part": part.name, "data_sources": names, "fingerprints": expected}
+
+
+PART_WORDS = {"item_master": "Item Master", "movements": "Movements",
+              "stock_snapshots": "Stock Snapshots", "locations": "Locations"}
+
+
+def _append(
+    workspace: Workspace, data_source: str, measured: dict[str, Any], name: str | None,
+    overlapping_days: str | None,
+) -> dict[str, Any]:
+    """Confirm appending the new file last measured for `data_source`, as the Analyst
+    confirmed it: see confirm_data_update."""
+    appending, kept = measured["if_appended"], measured.get("appending")
+    if not appending["possible"] or kept is None:
+        raise EngineError(
+            f"The new file cannot be appended: {appending.get('reason', '')} Show the Analyst "
+            "why, and offer to replace instead, if the measurements say it updates this "
+            "Workspace.")
+    overlap = appending["parts"][kept["part"]]["overlap"]
+    if overlapping_days is not None and overlapping_days != data_updates.KEEP_NEWER:
+        raise EngineError(
+            f"`overlapping_days` {overlapping_days!r} cannot be used: for the days the new "
+            f"file shares with {', '.join(kept['data_sources'])}, the Analyst either keeps "
+            f"the newer file ({data_updates.KEEP_NEWER!r}) or cancels. Both are never kept, "
+            "since that would count those days twice.")
+    if overlap["days"] and overlapping_days is None:
+        ranges = ", ".join(f"{each['first']} to {each['last']}" for each in overlap["ranges"])
+        raise EngineError(
+            f"The new file shares {overlap['days']} days ({ranges}) with "
+            f"{', '.join(kept['data_sources'])}: appended, it would leave out "
+            f"{overlap['rows_left_out']} of their rows on those days, beside its own "
+            f"{overlap['new_rows']}, of which {overlap['identical_rows']} look identical. Show "
+            "the Analyst these measurements and ask them to choose: keep the newer file for "
+            f"those days (confirm with overlapping_days {data_updates.KEEP_NEWER!r}), or "
+            "cancel (nothing changes). Both are never kept.")
+    new = measured["record"]
+    if data_sources.has_changed(new, new["fingerprint"]):
+        raise EngineError(
+            f"The new file {new['path']} changed since it was measured. Measure it again with "
+            "measure_data_update and show the Analyst the new measurements.")
+    changed = [one for one, fingerprint in kept["fingerprints"].items()
+               if data_sources.has_changed(workspace.data_source(one), fingerprint)]
+    if changed:
+        raise EngineError(
+            f"{', '.join(changed)} changed since the new file was measured. Measure it again "
+            "with measure_data_update and show the Analyst the new measurements.")
+    # Named as registering it would name it: `name`, by default the file's name, and for a
+    # workbook's sheet `<name>.<sheet>`.
+    described = data_sources.describe(new["path"], name or Path(new["path"]).stem)
+    record = {**new, "name": next(one["name"] for one in described
+                                  if one.get("sheet") == new.get("sheet"))}
+    registered = {source["name"]: source for source in workspace.data_sources()}
+    if record["name"] in registered:
+        raise EngineError(
+            f"A Data Source named {record['name']!r} is already registered. Give the new file "
+            "another `name`, such as one naming the period it covers.")
+    entry = workspace.append_data_source(
+        record, data_source, kept["data_sources"], [kept["part"]],
+        {key: measured[key] for key in ("columns", "if_appended")},
+        data_updates.KEEP_NEWER if overlap["days"] else None,
+    )
+    reusable = _reusable_mapping(workspace)
+    return {
+        "data_source": record["name"],
+        "how": "appended",
+        "confirmed_at": entry["confirmed_at"],
+        "appended_to": entry["appended_to"],
+        "by": entry["by"],
+        "overlapping_days": entry["overlapping_days"],
+        "field_mapping_to_validate": reusable,
+        "field_mapping_note": (
+            f"Validate this Field Mapping, with {record['name']} appended, with "
+            "validate_field_mapping and show the Analyst the evidence before confirming."),
+        "data_update": _data_update(workspace),
+    }
+
+
 def _reusable_mapping(workspace: Workspace) -> dict[str, Any] | None:
     """The earlier confirmed Field Mapping, when every column it uses is in every file the
     Data Update in progress brought; else None."""
@@ -1303,8 +1535,7 @@ def _reusable_mapping(workspace: Workspace) -> dict[str, Any] | None:
     latest = {entry["data_source"]: entry for entry in workspace.data_updates()}
     if any(latest[name]["measured"]["columns"]["mapped_missing_from_new"] for name in names):
         return None
-    confirmed = workspace.data_landscape().get("field_mapping")
-    return dict(confirmed["mapping"]) if confirmed is not None else None
+    return _mapping_with_appended(workspace)
 
 
 # What a Data Update keeps, as open_workspace says it.
@@ -1383,11 +1614,7 @@ def _data_update(workspace: Workspace) -> dict[str, Any] | None:
         drafted and plan and plan["status"] == "confirmed"
         and not plan["edited_since_confirmation"] and plan["confirmation_recorded"])
     return {
-        "data_sources": [
-            {"data_source": name, "confirmed_at": latest[name]["confirmed_at"],
-             "replaced": latest[name]["replaced"]["path"], "by": latest[name]["by"]["path"]}
-            for name in names
-        ],
+        "data_sources": [_update_entry(latest[name]) for name in names],
         "kept": kept,
         "kept_note": KEPT_NOTE,
         "to_do_again": [
@@ -1395,6 +1622,17 @@ def _data_update(workspace: Workspace) -> dict[str, Any] | None:
             for step, finished in done.items()
         ],
     }
+
+
+def _update_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """A confirmed Data Update as resuming needs it: the Data Source, how it was updated,
+    when, and the files."""
+    common = {"data_source": entry["data_source"], "confirmed_at": entry["confirmed_at"]}
+    if entry.get("how") == "appended":
+        return {**common, "how": "appended", "appended_to": entry["appended_to"],
+                "by": entry["by"]["path"]}
+    return {**common, "how": "replaced", "replaced": entry["replaced"]["path"],
+            "by": entry["by"]["path"]}
 
 
 def _summary(confirmed: ConfirmedMapping) -> dict[str, Any]:
@@ -1491,10 +1729,12 @@ def _require_not_stale(workspace: Workspace, plan: dict[str, Any]) -> None:
     changed = _changed(workspace, plan["data_sources"])
     if changed:
         names = ", ".join(changed)
+        what = _what_changed(workspace, plan["data_sources"],
+                             "the Segmentation Plan was drafted")
         raise EngineError(
-            f"The Segmentation Plan is a Stale Plan: {names} changed since the Segmentation "
-            "Plan was drafted, so its choices and Feasibility Verdicts may no longer fit "
-            "the data. Offer the Analyst a fresh round of Profiling: register and profile "
+            f"The Segmentation Plan is a Stale Plan: {what}, so its choices and Feasibility "
+            "Verdicts may no longer fit the data. Offer the Analyst a fresh round of "
+            "Profiling: register and profile "
             f"{names} again with register_data_source and profile_data_source, validate "
             "and confirm the Field Mapping again, confirm the Data Landscape, complete "
             "Discovery, then draft a new Segmentation Plan with draft_segmentation_plan "
@@ -1534,15 +1774,20 @@ def _profiled(workspace: Workspace, name: str) -> dict[str, Any]:
     the supported scale."""
     profile = profiler.profile(workspace.data_source(name), _item_identity(workspace, name))
     confirmed = workspace.data_landscape().get("field_mapping")
+    movements = sources(confirmed["mapping"]["movements"]) if confirmed is not None else []
     if (
         confirmed is not None
-        and confirmed["mapping"]["movements"]["data_source"] == name
+        and name in movements
         and not _changed(workspace, confirmed["data_sources"])
         and "report" not in profile["scale"]
     ):
         measured = segmentation.measure_landscape(_confirmed_mapping(workspace), defaults.load())
         assert measured.data_issues is not None
         profile["data_issues"] = measured.data_issues.profile()
+        if len(movements) > 1:
+            # Counted over all the Movements' Data Sources together, as the Canonical Model
+            # reads them, not over this file alone.
+            profile["data_issues_cover"] = movements
     return profile
 
 
@@ -1555,7 +1800,7 @@ def _item_identity(workspace: Workspace, name: str) -> tuple[str, str] | None:
     mapping = confirmed["mapping"]
     for part in sorted(mapping, key=lambda part: part != "item_master"):
         columns = mapping[part].get("columns", {})
-        if mapping[part]["data_source"] == name and set(ITEM_IDENTITY) <= set(columns):
+        if name in sources(mapping[part]) and set(ITEM_IDENTITY) <= set(columns):
             client, item_code = (columns[field] for field in ITEM_IDENTITY)
             return client, item_code
     return None
