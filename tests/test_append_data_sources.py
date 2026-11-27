@@ -487,7 +487,7 @@ async def test_a_plan_is_stale_when_one_appended_file_changes(
     await complete_discovery(engine, workspace)
     await engine.call("draft_segmentation_plan", workspace=workspace)
     await engine.call("confirm_segmentation_plan", workspace=workspace)
-    with second.open("a", encoding="utf-8") as stream:
+    with second.open("a", encoding="utf-8", newline="") as stream:
         stream.write("2025-12-31,ACME,ACM-0001,PICK,1,SO-999999,1\n")
 
     opened = await engine.call("open_workspace", workspace=workspace)
