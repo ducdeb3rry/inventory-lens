@@ -99,8 +99,16 @@ A conflict between what Profiling measured and what the Analyst stated, for exam
 _Avoid_: Conflict, mismatch, inconsistency
 
 **Confirmation**:
-The Analyst explicitly agreeing, or correcting, what Inventory Lens has inferred about their data and situation.
+The Analyst explicitly agreeing, or correcting, what Inventory Lens has inferred about their data and situation. Only the Analyst gives it, never the LLM on their behalf.
 _Avoid_: Validation, approval, sign-off
+
+**Weekly Check**:
+The scheduled job that looks in a Workspace's Export Folder for a newer export and measures it as a Data Update waiting for the Analyst's Confirmation. It involves no LLM and changes nothing in the Workspace.
+_Avoid_: Sync, refresh, auto-update, scheduled run
+
+**Export Folder**:
+The folder a Workspace's newer exports arrive in, such as one a mail rule saves attachments to, which the Weekly Check looks in. Each Workspace has at most one, and it is not the Workspace folder itself.
+_Avoid_: Inbox, drop folder, watched folder
 
 **Data Landscape**:
 Inventory Lens's confirmed understanding of what data an organization has, how it is structured, and how complete and reliable it is.
