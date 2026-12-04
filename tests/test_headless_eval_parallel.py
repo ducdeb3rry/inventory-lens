@@ -22,7 +22,7 @@ from headless_eval.fingerprint import Run
 from headless_eval.grader import Check, OrganizationScore
 from headless_eval.limits import TRANSIENT, USAGE_LIMIT, classify
 from headless_eval.parallel import attempt_folder, evaluate, jobs_argument
-from headless_eval.plugin import ClaudeCode, Usage
+from headless_eval.plugin import ClaudeCode, TurnResult, Usage
 from headless_eval.report import RunOutcome
 from headless_eval.runner import Caps, make_plugin
 
@@ -288,6 +288,20 @@ def test_each_turn_is_costed_by_its_increase_in_the_sessions_running_total(
     costs = [claude.send("hi", timeout=10_000).usage.cost_usd for _ in range(3)]
 
     assert [round(cost, 4) for cost in costs] == [0.10, 0.15, 0.35]
+
+
+def test_a_turn_without_a_result_leaves_the_sessions_running_total_as_it_was(
+        tmp_path: Path) -> None:
+    claude = ClaudeCode(project_dir=tmp_path, home=tmp_path, model="m", env={},
+                        max_agent_turns=1)
+    streams: list[list[dict[str, Any]]] = [
+        [{"type": "result", "total_cost_usd": 0.10}], [{"type": "assistant"}],
+        [{"type": "result", "total_cost_usd": 0.25}]]
+
+    costs = [claude._costed(TurnResult("", False, stream, "")).usage.cost_usd
+             for stream in streams]
+
+    assert [round(cost, 4) for cost in costs] == [0.10, 0.0, 0.15]
 
 
 def test_a_first_turn_retried_under_a_new_session_does_not_inherit_the_failed_total(

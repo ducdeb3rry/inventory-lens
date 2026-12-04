@@ -189,10 +189,11 @@ class ClaudeCode:
         raise AssertionError("unreachable")
 
     def _costed(self, result: TurnResult) -> TurnResult:
-        """Stamp the turn with the session's total before it, and advance that total."""
-        total = total_cost_of(result.stream)
+        """Stamp the turn with the session's total before it, and advance that total when the
+        turn reported one: a stream with no result leaves it as it was."""
         result.previous_cost = self.session_cost
-        self.session_cost = total
+        if any(event.get("type") == "result" for event in result.stream):
+            self.session_cost = total_cost_of(result.stream)
         return result
 
     def _send_once(self, message: str, timeout: float) -> TurnResult:
