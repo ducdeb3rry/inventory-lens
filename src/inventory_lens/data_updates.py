@@ -193,6 +193,8 @@ def measure(current: Snapshot, new: Snapshot, parts: list[Part]) -> dict[str, An
     return {
         "columns": {
             "same": set(current.columns) == set(new.columns),
+            "count_in_current": len(current.columns),
+            "count_in_new": len(new.columns),
             "only_in_current": [c for c in current.columns if c not in new.columns],
             "only_in_new": [c for c in new.columns if c not in current.columns],
             "mapped_missing_from_new": missing,

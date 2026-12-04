@@ -234,7 +234,8 @@ def create_server() -> MCPServer:
 
     @tool
     def profile_data_source(workspace: str, name: str) -> dict[str, Any]:
-        """Profile a registered Data Source: row count, and for each column its inferred
+        """Profile a registered Data Source: row count, `column_count` (the number of
+        columns), and for each column its inferred
         type, missing-value rate and (for date columns) date range. `scale` says whether
         the Data Source is within the supported scale; when it is not, its `report` must be
         shown to the Analyst. Items can only be counted once a confirmed Field Mapping
@@ -363,7 +364,8 @@ def create_server() -> MCPServer:
         The Data Source is measured as it was when its Field Mapping was confirmed, from
         the snapshot the Workspace kept then (`current.measured_from` says so).
 
-        Returns `current` and `new` (path and rows), `columns` (`same`, `only_in_current`,
+        Returns `current` and `new` (path and rows), `columns` (`same`, the number of
+        columns in each file as `count_in_current` and `count_in_new`, `only_in_current`,
         `only_in_new`, and `mapped_missing_from_new`: the columns the Field Mapping uses
         that the new file lacks), and for each part of the Canonical Model the Data Source
         supplies, in `parts`: `clients` and `items` (how many in each file, `in_both`,

@@ -121,6 +121,7 @@ def profile(
         "fingerprint": fingerprint,
         "row_count": row_count,
         "scale": data_sources.scale(record, row_count, item_count),
+        "column_count": len(described),
         "columns": described,
     }
 

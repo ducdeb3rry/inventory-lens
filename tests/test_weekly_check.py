@@ -587,3 +587,54 @@ async def test_every_new_export_not_yet_confirmed_is_reported_with_its_dates(
         "new_exports_not_confirmed"]
     assert [f["file"] for f in left["files"]] == ["movements_2026_01_b.csv"]
     assert left["more_than_one"] is False
+
+
+# --- the number of columns, as the engine counts them ----------------------------------------
+
+
+async def test_a_profile_gives_the_number_of_columns_of_a_csv_and_of_a_sheet(
+    engine: Engine, tmp_path: Path
+) -> None:
+    import openpyxl
+
+    workspace = str(tmp_path / "inventory-lens")
+    await engine.call("open_workspace", workspace=workspace, create=True)
+    await engine.call("acknowledge_notice", workspace=workspace)
+    csv = tmp_path / "moves.csv"
+    csv.write_text("date,client,item,qty\n2026-01-01,A,X,1\n", encoding="utf-8")
+    book = openpyxl.Workbook()
+    sheet = book.active
+    assert sheet is not None
+    sheet.title = "items"
+    sheet.append(["client", "item", "description"])
+    sheet.append(["A", "X", "Kettle"])
+    book.save(tmp_path / "master.xlsx")
+    await engine.call("register_data_source", workspace=workspace, path=str(csv))
+    await engine.call("register_data_source", workspace=workspace,
+                      path=str(tmp_path / "master.xlsx"))
+
+    moves = await engine.call("profile_data_source", workspace=workspace, name="moves")
+    items = await engine.call("profile_data_source", workspace=workspace,
+                              name="master.items")
+
+    assert moves["column_count"] == len(moves["columns"]) == 4
+    assert items["column_count"] == len(items["columns"]) == 3
+
+
+async def test_a_data_updates_measurement_gives_each_files_number_of_columns(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier
+) -> None:
+    workspace, exports = await _with_weekly_check(engine, tmp_path)
+    month = generate_later_export("clean-baseline-3pl-next-month", tmp_path / "month", seed=1)
+    _save_attachment(month.data_sources["movements"], exports)
+    weekly_check([workspace])
+
+    (waiting,) = (await engine.call("open_workspace", workspace=workspace))[
+        "data_updates_waiting"]
+    measured = await engine.call("measure_data_update", workspace=workspace,
+                                 data_source="movements",
+                                 path=str(exports / "movements_2026_01.csv"))
+
+    for result in (waiting, measured):
+        assert result["columns"]["count_in_current"] == 7
+        assert result["columns"]["count_in_new"] == 7

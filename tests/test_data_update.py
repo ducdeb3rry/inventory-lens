@@ -85,7 +85,8 @@ async def test_a_newer_export_of_the_same_organization_is_measured_against_the_c
     assert movements["new"]["path"] == str(newer["movements"].resolve())
     assert movements["current"]["rows"] == 6000
     assert movements["columns"] == {
-        "same": True, "only_in_current": [], "only_in_new": [], "mapped_missing_from_new": [],
+        "same": True, "count_in_current": 7, "count_in_new": 7, "only_in_current": [],
+        "only_in_new": [], "mapped_missing_from_new": [],
     }
     measured = movements["parts"]["movements"]
     assert measured["clients"] == {
@@ -155,6 +156,8 @@ async def test_changed_columns_are_named_and_the_field_mapping_is_not_reusable(
 
     assert measured["columns"] == {
         "same": False,
+        "count_in_current": 7,
+        "count_in_new": 7,
         "only_in_current": ["movement_date", "quantity"],
         "only_in_new": ["posting_date", "qty"],
         "mapped_missing_from_new": ["movement_date", "quantity"],
