@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from headless_eval import base, fingerprint, ledger, selection, sheets
+from headless_eval.agent_sdk import AgentSdk
 from headless_eval.analyst import SimulatedAnalyst, api_key
 from headless_eval.config import ANALYST_MODEL, PLUGIN_MODEL
 from headless_eval.fingerprint import Run
@@ -146,8 +147,12 @@ def main(argv: list[str] | None = None) -> int:
                              caps, shared["plugin"], driver=args.driver,
                              answer_dialog=analyst.answer_dialog)
         note("running" if number == 1 else "running (retry)")
-        outcome = replace(run_organization(sheet, folder, plugin, analyst, caps, project),
-                          attempt=number)
+        try:
+            outcome = replace(run_organization(sheet, folder, plugin, analyst, caps, project),
+                              attempt=number)
+        finally:
+            if isinstance(plugin, AgentSdk):
+                plugin.close()  # the launcher exists only for the run's lifetime
         note(f"{outcome.ended} after {outcome.analyst_turns} Analyst turns, "
              f"overall {outcome.score.overall:.0%}, {outcome.usage.plugin_turns} plugin turns, "
              f"{len(outcome.score.dialogs)} dialogs, ${outcome.usage.cost_usd:.2f}")

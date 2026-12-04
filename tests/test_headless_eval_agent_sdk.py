@@ -461,3 +461,126 @@ def test_the_agent_sdk_is_the_default_driver_and_claude_p_stays_behind_a_flag(
     assert "CLAUDE_CODE_OAUTH_TOKEN" in sdk.launcher.read_text()
     assert "ANTHROPIC_API_KEY" not in sdk.launcher.read_text()
     assert sdk.answer_dialog(Dialog("s", "Confirm?")) == DialogAnswer("decline")
+
+
+# --- The wrapper alone, over a scripted CLI -------------------------------------------
+
+
+class ScriptedCli(Transport):
+    """A CLI that sends the given messages, and records what is written back to it."""
+
+    def __init__(self, messages: list[dict[str, Any]]) -> None:
+        self.messages = messages
+        self.written: list[dict[str, Any]] = []
+
+    async def connect(self) -> None:
+        return None
+
+    def is_ready(self) -> bool:
+        return True
+
+    async def end_input(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+    async def write(self, data: str) -> None:
+        self.written += [json.loads(line) for line in data.splitlines() if line.strip()]
+
+    async def read_messages(self) -> AsyncIterator[dict[str, Any]]:
+        for message in self.messages:
+            yield message
+
+
+def _elicitation(**request: Any) -> dict[str, Any]:
+    return {"type": "control_request", "request_id": "e1", "request": {
+        "subtype": "elicitation", "mcp_server_name": "inventory-lens", "message": QUESTION,
+        "mode": "form", "requested_schema": SiteCount.model_json_schema(), **request}}
+
+
+async def _through(cli: ScriptedCli, answer: Callable[[Dialog], DialogAnswer]
+                   ) -> tuple[agent_sdk.DialogAnsweringTransport, list[dict[str, Any]]]:
+    wrapper = agent_sdk.DialogAnsweringTransport(cli, answer)
+    passed = [message async for message in wrapper.read_messages()]
+    return wrapper, passed
+
+
+@pytest.mark.parametrize("answer", [
+    DialogAnswer("accept", {"confirmed": False, "correction": CORRECTION}),
+    DialogAnswer("decline"),
+    DialogAnswer("cancel"),
+])
+def test_the_wrapper_returns_each_answer_to_the_cli_and_nothing_to_the_sdk(
+        answer: DialogAnswer) -> None:
+    cli = ScriptedCli([_elicitation(), _result("ok", 0.1)])
+
+    wrapper, passed = anyio.run(_through, cli, lambda dialog: answer)
+
+    assert cli.written == [{"type": "control_response", "response": {
+        "subtype": "success", "request_id": "e1", "response": answer.as_response()}}]
+    assert [m["type"] for m in passed] == ["result"]  # the SDK never sees the dialog
+    assert [d.answer for d in wrapper.dialogs] == [answer]
+
+
+@pytest.mark.parametrize("request_change", [
+    {"mode": "url", "url": "https://example.com/confirm"},
+    {"message": None},
+    {"mcp_server_name": None},
+    {"requested_schema": "confirmed: bool"},
+    {"requested_schema": {"type": "array"}},
+])
+def test_a_dialog_the_harness_does_not_recognise_fails_the_turn_loudly(
+        request_change: dict[str, Any]) -> None:
+    cli = ScriptedCli([_elicitation(**request_change), _result("ok", 0.1)])
+    asked: list[Dialog] = []
+
+    def answer(dialog: Dialog) -> DialogAnswer:
+        asked.append(dialog)
+        return DialogAnswer("accept")
+
+    with pytest.raises(agent_sdk.DialogError, match="does not recognise"):
+        anyio.run(_through, cli, answer)
+
+    assert asked == [] and cli.written == []  # never answered, never silently cancelled
+
+
+def test_a_dialog_without_a_request_id_fails_the_turn_loudly() -> None:
+    message = _elicitation()
+    del message["request_id"]
+
+    with pytest.raises(agent_sdk.DialogError, match="request id"):
+        anyio.run(_through, ScriptedCli([message]), lambda dialog: DialogAnswer("decline"))
+
+
+def test_an_analyst_that_cannot_answer_fails_the_turn_loudly(tmp_path: Path) -> None:
+    def broken(dialog: Dialog) -> DialogAnswer:
+        raise RuntimeError("Gemini returned 400")
+
+    async def turn(cli: FakeCli, text: str) -> None:
+        cli.emit(_elicitation())
+        await asyncio.sleep(30)  # a CLI waiting on the answer
+
+    plugin = _sdk(tmp_path, turn)
+    plugin.answer_dialog = broken
+
+    with pytest.raises(agent_sdk.DialogError, match="Gemini returned 400"):
+        plugin.send("hi", timeout=60)
+
+
+def test_a_reply_that_is_not_an_answer_fails_the_turn_loudly() -> None:
+    cli = ScriptedCli([_elicitation()])
+
+    with pytest.raises(agent_sdk.DialogError, match="not an answer"):
+        anyio.run(_through, cli, lambda dialog: DialogAnswer("maybe"))
+    assert cli.written == []
+
+
+def test_the_launcher_lives_in_the_runs_folder_only_until_the_run_ends(tmp_path: Path) -> None:
+    plugin = make_plugin(tmp_path / "project", tmp_path / "run", "m", {"PATH": "/usr/bin"},
+                         "token", None, Caps(1, 1, 60))
+
+    assert isinstance(plugin, AgentSdk) and plugin.launcher is not None
+    assert plugin.launcher.parent == tmp_path / "run" and plugin.launcher.is_file()
+    plugin.close()
+    assert not plugin.launcher.exists()

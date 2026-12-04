@@ -434,7 +434,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "claude-agent-sdk", specifier = ">=0.2.189" },
+    { name = "claude-agent-sdk", specifier = "==0.2.189" },
     { name = "mypy", specifier = ">=1.11" },
     { name = "pytest", specifier = ">=8" },
     { name = "types-openpyxl", specifier = ">=3.1.5.20261017" },
