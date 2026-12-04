@@ -24,6 +24,7 @@ from headless_eval.limits import TRANSIENT, USAGE_LIMIT, classify
 from headless_eval.parallel import attempt_folder, evaluate, jobs_argument
 from headless_eval.plugin import ClaudeCode, TurnResult, Usage
 from headless_eval.report import RunOutcome
+from headless_eval import runner
 from headless_eval.runner import Caps, make_plugin
 
 CAPS = Caps(max_analyst_turns=1, max_agent_turns=1, timeout_seconds=60)
@@ -44,7 +45,9 @@ def test_jobs_are_between_one_and_four() -> None:
             jobs_argument(text)
 
 
-def test_each_run_and_retry_gets_its_own_folders(tmp_path: Path) -> None:
+def test_each_run_and_retry_gets_its_own_folders(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "bundled_cli", lambda: str(tmp_path / "fake-claude"))
     runs = [Run("alpha", "organizations"), Run("beta", "scenarios")]
     folders = {attempt_folder(tmp_path, run, number) for run in runs for number in (1, 2)}
     assert len(folders) == 4
