@@ -18,7 +18,8 @@ from conftest import (
     Engine, accept, acknowledged_workspace, cancel, complete_discovery, decline, new_session,
 )
 from synthetic import generate, generate_later_export
-from test_segmentation import BASELINE_MAPPING
+from test_plan_editing import NEGATIVE_PICKS, OVERRIDE
+from test_segmentation import BASELINE_MAPPING, _hand_made
 from test_ved import MAPPING as VED_MAPPING, MEDICAL_IS_VITAL, PROPOSALS
 
 pytestmark = pytest.mark.anyio
@@ -345,6 +346,27 @@ async def test_the_plan_dialog_shows_each_choice_and_method(
     assert "segmentation_level: items_warehouse_wide" in message
     assert "abc.cut_offs: A 80, B 95" in message
     assert "VED: left out by Inventory Lens" in message
+
+
+async def test_the_plan_and_run_dialogs_list_every_override_with_both_reasons(
+    engine: Engine, tmp_path: Path
+) -> None:
+    workspace = await _hand_made(engine, tmp_path, NEGATIVE_PICKS)
+    await engine.call("draft_segmentation_plan", workspace=workspace)
+    plan = await engine.call("update_segmentation_plan", workspace=workspace,
+                             changes={"methods": {"ABC": {"override": OVERRIDE}}})
+    override = plan["methods"]["ABC"]["override"]
+
+    await engine.call("confirm_segmentation_plan", workspace=workspace)
+    await engine.call("run_segmentation", workspace=workspace)
+
+    confirmed, ran = (dialog.message for dialog in engine.dialogs[-2:])
+    assert "- ABC: included (infeasible), under your Override" in confirmed
+    assert f"- ABC: Infeasible because {override['verdict_reason']}" in confirmed
+    assert OVERRIDE in confirmed
+    assert "- Plan status: confirmed" in ran
+    assert "- Methods: ABC" in ran
+    assert "Run under your Override of an Infeasible verdict: ABC" in ran
 
 
 async def test_the_data_update_dialog_shows_both_files(

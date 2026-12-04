@@ -255,13 +255,20 @@ def segmentation_plan(root: str, plan: dict[str, Any]) -> str:
         if method["included"]:
             line = f"- {name}: included ({method.get('verdict')})"
             if method.get("override"):
-                line += f", under your override: {method['override']}"
+                line += ", under your Override (below)"
             lines.append(line)
             lines += [f"  - {parameter}: {_value(entry['value'])}"
                       for parameter, entry in (method.get("parameters") or {}).items()]
         else:
             lines.append(f"- {name}: left out by {method.get('left_out_by')} "
                          f"({method.get('verdict')})")
+    overrides = [(name, method["override"]) for name, method in plan["methods"].items()
+                 if method["included"] and isinstance(method.get("override"), dict)]
+    if overrides:
+        lines += ["", "Overrides: methods included although they are Infeasible:"]
+        lines += [f"- {name}: Infeasible because {override.get('verdict_reason')} Your "
+                  f"reason for including it: {override.get('reason')}"
+                  for name, override in overrides]
     lines += ["", "Data Treatments:"]
     lines += [f"- {name}: {_value(entry['value'])}"
               for name, entry in (plan.get("data_treatments") or {}).items()]
@@ -276,10 +283,17 @@ def segmentation_run(root: str, plan: dict[str, Any], language: str) -> str:
     combined = plan["choices"].get("combined_segmentations", {}).get("value") or []
     lines = [f"Inventory Lens: run a Segmentation Run now, for the Workspace at {root}, with "
              f"the Segmentation Plan you confirmed at {plan.get('confirmed_at')}.", "",
+             f"- Plan status: {plan['status']}",
              f"- Segmentation Level: {_value(plan['choices']['segmentation_level']['value'])}",
              f"- Methods: {', '.join(included) or 'none'}",
              f"- Combined Segmentations: {', '.join(combined) or 'none'}",
-             f"- classes.xlsx in {language}", "",
+             f"- classes.xlsx in {language}"]
+    overridden = [name for name, method in plan["methods"].items()
+                  if method["included"] and method.get("override")]
+    if overridden:
+        lines.append(f"- Run under your Override of an Infeasible verdict: "
+                     f"{', '.join(overridden)}")
+    lines += ["",
              "It writes a new run folder under runs/; earlier runs are kept."]
     return "\n".join(lines)
 
