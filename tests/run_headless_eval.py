@@ -37,12 +37,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from headless_eval import base, fingerprint, ledger, selection, sheets
-from headless_eval.agent_sdk import AgentSdk
+from headless_eval.agent_sdk import AgentSdk, require_posix
 from headless_eval.analyst import SimulatedAnalyst, api_key
 from headless_eval.config import ANALYST_MODEL, PLUGIN_MODEL
 from headless_eval.fingerprint import Run
 from headless_eval.parallel import Say, attempt_folder, evaluate, jobs_argument, print_line
-from headless_eval.plugin import PLUGIN_ROOT, Usage, default_uv_cache, oauth_token, plugin_from_checkout
+from headless_eval.plugin import PLUGIN_ROOT, PluginError, Usage, default_uv_cache, oauth_token, plugin_from_checkout
 from headless_eval.report import RunOutcome, as_dict, as_markdown
 from headless_eval.runner import (
     AGENT_SDK, DRIVERS, Caps, make_plugin, prepare_project, run_organization)
@@ -112,6 +112,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run or not chosen.run:
         return 0
 
+    if args.driver == AGENT_SDK:
+        try:
+            require_posix()
+        except PluginError as error:
+            parser.error(str(error))
     token, key = oauth_token(os.environ), api_key(os.environ)
     uv_cache = default_uv_cache(os.environ)
     caps = Caps(args.max_analyst_turns, args.max_agent_turns, args.timeout_minutes * 60)

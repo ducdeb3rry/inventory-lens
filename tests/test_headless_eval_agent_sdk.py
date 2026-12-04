@@ -14,6 +14,8 @@ import json
 import os
 import stat
 import subprocess
+import sys
+import shutil
 import time
 import urllib.request
 from collections.abc import AsyncIterator, Callable, Coroutine
@@ -21,6 +23,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import anyio
+import claude_agent_sdk
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, Transport
 from mcp import Client
@@ -31,10 +34,10 @@ from mcp.types import ElicitRequestParams, ElicitResult
 from pydantic import BaseModel
 
 from headless_eval import agent_sdk, sheets
-from headless_eval.agent_sdk import AgentSdk, write_launcher
+from headless_eval.agent_sdk import AgentSdk, bundled_cli, require_posix, write_launcher
 from headless_eval.analyst import END, SimulatedAnalyst
 from headless_eval.dialogs import AnsweredDialog, Dialog, DialogAnswer, fit_to_schema
-from headless_eval.plugin import ClaudeCode, TurnResult
+from headless_eval.plugin import ClaudeCode, PluginError, TurnResult
 from headless_eval.report import as_dict, as_markdown
 from headless_eval.runner import CLAUDE_P, Caps, make_plugin, run_organization
 
@@ -319,6 +322,7 @@ def test_a_turn_that_runs_past_its_time_raises_a_timeout(tmp_path: Path) -> None
 # --- The clean environment ------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the launcher is a POSIX shell script; the headless eval runs on Linux or macOS")
 def test_the_launcher_gives_claude_only_the_clean_environment(tmp_path: Path) -> None:
     """The SDK passes the calling process's whole environment to the CLI; the launcher
     keeps only the clean environment's names and the SDK's own."""
@@ -589,3 +593,32 @@ def test_the_launcher_lives_in_the_runs_folder_only_until_the_run_ends(tmp_path:
     assert plugin.launcher.parent == tmp_path / "run" and plugin.launcher.is_file()
     plugin.close()
     assert not plugin.launcher.exists()
+
+
+@pytest.mark.parametrize(("platform", "name"), [("linux", "claude"), ("darwin", "claude"),
+                                                ("win32", "claude.exe")])
+def test_the_bundled_cli_is_found_under_the_name_the_sdk_gives_it_on_each_platform(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, name: str) -> None:
+    bundled = tmp_path / "_bundled"
+    bundled.mkdir()
+    (bundled / name).write_text("")
+    monkeypatch.setattr(claude_agent_sdk, "__file__", str(tmp_path / "__init__.py"))
+
+    assert bundled_cli(platform) == str(bundled / name)
+
+
+def test_the_bundled_cli_falls_back_to_path_and_then_fails_plainly(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(claude_agent_sdk, "__file__", str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(shutil, "which", lambda name: "/bin/claude")
+    assert bundled_cli("win32") == "/bin/claude"
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(PluginError, match="no Claude Code CLI"):
+        bundled_cli("win32")
+
+
+def test_the_agent_sdk_driver_refuses_plainly_on_windows() -> None:
+    with pytest.raises(PluginError, match="Linux or macOS"):
+        require_posix("win32")
+    require_posix("linux")
+    require_posix("darwin")

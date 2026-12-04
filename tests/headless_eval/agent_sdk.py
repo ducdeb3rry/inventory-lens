@@ -15,7 +15,7 @@ The SDK starts the CLI with the calling process's whole environment under the op
 variables, and has no way to remove one. The CLI is therefore started through a small
 generated launcher that keeps only the clean environment's names and the SDK's own, so
 nothing else leaks in, as with `claude -p`. The launcher is a POSIX shell script: the SDK
-driver runs on Linux and macOS.
+driver runs on Linux and macOS, and `require_posix` refuses it elsewhere.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import json
 import re
 import shlex
 import shutil
+import sys
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -41,7 +42,7 @@ from headless_eval.plugin import (
     ENGINE_TOOLS, PLUGIN_ROOT, PluginError, Session, TurnResult, reply_of)
 
 __all__ = ["ENGINE_TOOLS", "SDK_ENVIRONMENT", "AgentSdk", "DialogAnsweringTransport",
-           "DialogError", "write_launcher"]
+           "DialogError", "bundled_cli", "require_posix", "write_launcher"]
 
 # Settings for the CLI under the SDK. It connects MCP servers without waiting for them, so
 # a first turn could start before uvx has the engine running and find no engine tools;
@@ -60,10 +61,12 @@ AnswerDialog = Callable[[Dialog], DialogAnswer]
 MakeTransport = Callable[[ClaudeAgentOptions], Transport]
 
 
-def bundled_cli() -> str:
+def bundled_cli(platform: str = sys.platform) -> str:
     """The Claude Code CLI the SDK ships with (its version is locked with the SDK in
-    uv.lock), else the one on PATH."""
-    bundled = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
+    uv.lock), else the one on PATH. The SDK's wheels name it `_bundled/claude.exe` on
+    Windows and `_bundled/claude` elsewhere (its `_find_bundled_cli`)."""
+    name = "claude.exe" if platform == "win32" else "claude"
+    bundled = Path(claude_agent_sdk.__file__).parent / "_bundled" / name
     if bundled.is_file():
         return str(bundled)
     found = shutil.which("claude")
@@ -71,6 +74,13 @@ def bundled_cli() -> str:
         raise PluginError("no Claude Code CLI: the Agent SDK has none bundled and "
                           "`claude` is not on PATH")
     return found
+
+
+def require_posix(platform: str = sys.platform) -> None:
+    """Refuse plainly where the launcher (a shell script) cannot run: the headless eval
+    runs on Linux or macOS."""
+    if platform == "win32":
+        raise PluginError("the headless eval runs on Linux or macOS, not Windows")
 
 
 def write_launcher(folder: Path, claude: str, names: list[str]) -> Path:
