@@ -98,8 +98,10 @@ def oauth_token(parent: Mapping[str, str]) -> str:
 
 @dataclass(frozen=True)
 class Usage:
-    """What plugin turns cost: `cost_usd` is the list-price equivalent Claude Code reports
-    in each turn's `result` event, not a charge against an API key."""
+    """What plugin turns cost: `cost_usd` is the list-price equivalent Claude Code reports,
+    not a charge against an API key. The `result` event's `total_cost_usd` runs on across
+    `--resume`, so a turn's own cost is its increase over the session's previous total;
+    the token counts in `usage` are already per turn."""
 
     plugin_turns: int = 0
     cost_usd: float = 0.0
@@ -116,15 +118,22 @@ class Usage:
         return {**asdict(self), "cost_usd": round(self.cost_usd, 4)}
 
 
-def usage_of(stream: list[dict[str, Any]]) -> Usage:
-    """The usage of one plugin turn, from the stream's `result` event."""
+def total_cost_of(stream: list[dict[str, Any]]) -> float:
+    """The session's running `total_cost_usd` after this turn, 0 if it has no result."""
+    results = [event for event in stream if event.get("type") == "result"]
+    return float(results[-1].get("total_cost_usd") or 0) if results else 0.0
+
+
+def usage_of(stream: list[dict[str, Any]], previous_cost: float = 0.0) -> Usage:
+    """The usage of one plugin turn, from the stream's `result` event; `previous_cost` is
+    the session's running total before this turn."""
     results = [event for event in stream if event.get("type") == "result"]
     if not results:
         return Usage()
     result = results[-1]
     tokens = result.get("usage") or {}
     return Usage(
-        plugin_turns=1, cost_usd=float(result.get("total_cost_usd") or 0),
+        plugin_turns=1, cost_usd=total_cost_of(stream) - previous_cost,
         input_tokens=int(tokens.get("input_tokens") or 0),
         output_tokens=int(tokens.get("output_tokens") or 0),
         cache_creation_tokens=int(tokens.get("cache_creation_input_tokens") or 0),
@@ -138,10 +147,11 @@ class TurnResult:
     is_error: bool
     stream: list[dict[str, Any]]
     stderr: str
+    previous_cost: float = 0.0  # the session's running total before this turn
 
     @property
     def usage(self) -> Usage:
-        return usage_of(self.stream)
+        return usage_of(self.stream, self.previous_cost)
 
 
 @dataclass
@@ -156,6 +166,7 @@ class ClaudeCode:
     plugin_dir: Path = PLUGIN_ROOT
     session_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     turns: int = 0
+    session_cost: float = 0.0  # `total_cost_usd` after the last turn of this session
     executable: str = "claude"
 
     def send(self, message: str, timeout: float) -> TurnResult:
@@ -169,12 +180,20 @@ class ClaudeCode:
             wait = backoff(attempt, MAX_BACKOFF_SECONDS)
             if (not result.is_error or classify(result.reply) != TRANSIENT
                     or attempt == RETRIES or deadline - time.monotonic() <= wait):
-                return result
+                return self._costed(result)
             if first_turn:  # no session was started: begin again under a new id
                 self.turns = 0
+                self.session_cost = 0.0
                 self.session_id = str(uuid.uuid4())
             time.sleep(wait)
         raise AssertionError("unreachable")
+
+    def _costed(self, result: TurnResult) -> TurnResult:
+        """Stamp the turn with the session's total before it, and advance that total."""
+        total = total_cost_of(result.stream)
+        result.previous_cost = self.session_cost
+        self.session_cost = total
+        return result
 
     def _send_once(self, message: str, timeout: float) -> TurnResult:
         claude = shutil.which(self.executable, path=self.env.get("PATH"))

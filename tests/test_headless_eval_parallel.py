@@ -275,6 +275,39 @@ def test_a_rate_limit_error_from_claude_backs_off_and_is_retried(
     assert len({command[command.index("--session-id") + 1] for command in commands}) == 3
 
 
+def test_each_turn_is_costed_by_its_increase_in_the_sessions_running_total(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    claude, _ = _claude(tmp_path, [("a", False), ("b", False), ("c", False)], monkeypatch, [])
+    totals = iter([0.10, 0.25, 0.60])
+    def cumulative(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        event = {"type": "result", "result": "ok", "is_error": False,
+                 "total_cost_usd": next(totals)}
+        return subprocess.CompletedProcess(command, 0, json.dumps(event) + "\n", "")
+
+    monkeypatch.setattr(subprocess, "run", cumulative)
+    costs = [claude.send("hi", timeout=10_000).usage.cost_usd for _ in range(3)]
+
+    assert [round(cost, 4) for cost in costs] == [0.10, 0.15, 0.35]
+
+
+def test_a_first_turn_retried_under_a_new_session_does_not_inherit_the_failed_total(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    claude, _ = _claude(tmp_path, [('API Error: 429 rate_limit_error', True), ("ok", False)],
+                        monkeypatch, [])
+    totals = iter([0.30, 0.20])
+
+    def cumulative(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        total = next(totals)
+        event = {"type": "result", "result": "ok" if total == 0.20 else
+                 "API Error: 429 rate_limit_error", "is_error": total == 0.30,
+                 "total_cost_usd": total}
+        return subprocess.CompletedProcess(command, 0, json.dumps(event) + "\n", "")
+
+    monkeypatch.setattr(subprocess, "run", cumulative)
+
+    assert claude.send("hi", timeout=10_000).usage.cost_usd == 0.20
+
+
 def test_a_rate_limit_that_never_clears_is_returned_as_an_error_after_a_bounded_wait(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sleeps: list[float] = []

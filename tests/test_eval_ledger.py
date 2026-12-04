@@ -274,6 +274,21 @@ def test_usage_comes_from_the_result_events_of_the_stream() -> None:
     assert usage_of([]) == Usage()
 
 
+def _result(total: float, output: int = 5) -> dict[str, Any]:
+    return {"type": "result", "total_cost_usd": total, "usage": {"output_tokens": output}}
+
+
+def test_a_turn_costs_its_increase_over_the_sessions_previous_total() -> None:
+    totals = [0.10, 0.25, 0.60]  # cumulative across `--resume`, as Claude Code reports it
+    previous = [0.0, *totals[:-1]]
+    turns = [usage_of([_result(total)], previous_cost=before)
+             for total, before in zip(totals, previous, strict=True)]
+    assert [round(turn.cost_usd, 4) for turn in turns] == [0.10, 0.15, 0.35]
+    assert round(sum(turn.cost_usd for turn in turns), 4) == 0.60
+    # Tokens are already per turn in the result's `usage`, so they are not differenced.
+    assert sum(turn.output_tokens for turn in turns) == 15
+
+
 def test_runs_changed_since_the_base_are_those_whose_own_folder_differs(tmp_path: Path) -> None:
     from headless_eval import base
 
