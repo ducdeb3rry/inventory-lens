@@ -15,6 +15,7 @@ import os
 import stat
 import subprocess
 import sys
+import shutil
 import time
 import urllib.request
 from collections.abc import AsyncIterator, Callable, Coroutine
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import anyio
+import claude_agent_sdk
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, Transport
 from mcp import Client
@@ -600,17 +602,17 @@ def test_the_bundled_cli_is_found_under_the_name_the_sdk_gives_it_on_each_platfo
     bundled = tmp_path / "_bundled"
     bundled.mkdir()
     (bundled / name).write_text("")
-    monkeypatch.setattr(agent_sdk.claude_agent_sdk, "__file__", str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(claude_agent_sdk, "__file__", str(tmp_path / "__init__.py"))
 
     assert bundled_cli(platform) == str(bundled / name)
 
 
 def test_the_bundled_cli_falls_back_to_path_and_then_fails_plainly(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(agent_sdk.claude_agent_sdk, "__file__", str(tmp_path / "__init__.py"))
-    monkeypatch.setattr(agent_sdk.shutil, "which", lambda name: "/bin/claude")
+    monkeypatch.setattr(claude_agent_sdk, "__file__", str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(shutil, "which", lambda name: "/bin/claude")
     assert bundled_cli("win32") == "/bin/claude"
-    monkeypatch.setattr(agent_sdk.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
     with pytest.raises(PluginError, match="no Claude Code CLI"):
         bundled_cli("win32")
 
