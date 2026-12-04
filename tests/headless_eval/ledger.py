@@ -30,6 +30,7 @@ class Entry:
     retried: bool = False
     plugin_model: str = ""
     analyst_model: str = ""
+    driver: str = ""  # agent-sdk or claude-p; empty in passes recorded before it was kept
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)

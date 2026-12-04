@@ -48,6 +48,7 @@ def as_dict(outcomes: Sequence[RunOutcome], settings: dict[str, Any],
                 "analyst_seconds_per_call": _stats(o.analyst_seconds),
                 "usage": o.usage.as_dict(),
                 "transcript": o.transcript,
+                "dialogs": [answered.as_dict() for answered in o.score.dialogs],
                 "overall": round(o.score.overall, 3),
                 "criteria": {name: round(value, 3) for name, value in o.score.scores.items()},
                 "checks": [
@@ -106,13 +107,20 @@ def as_markdown(outcomes: Sequence[RunOutcome], settings: dict[str, Any],
         lines += ["", "Not started (a usage limit was hit; none of these is a failure or in "
                   "the ledger): " + ", ".join(f"`{name}`" for name in not_started)]
     for o in outcomes:
-        lines += ["", f"## {o.label}", "", f"Transcript: `{o.transcript}`", ""]
+        lines += ["", f"## {o.label}", "", f"Transcript: `{o.transcript}`", "",
+                  f"Dialogs answered: {len(o.score.dialogs)}",
+                  *(f"- {_first_line(a.dialog.message)} → {a.answer.describe()}"
+                    for a in o.score.dialogs), ""]
         failures = o.score.failures
         if not failures:
             lines.append("Every check passed.")
         for check in failures:
             lines.append(f"- FAILED [{_title(check.criterion)}] {check.name}: {check.detail}")
     return "\n".join(lines) + "\n"
+
+
+def _first_line(text: str) -> str:
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
 
 def _total(outcomes: Sequence[RunOutcome]) -> Usage:

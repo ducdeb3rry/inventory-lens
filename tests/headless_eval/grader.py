@@ -5,7 +5,8 @@ engine's own log of every MCP tool call with its arguments and result, in order.
 runner adds `turn_ends`: how many log entries existed when each plugin turn ended, so a
 tool call can be placed in the turn it happened in. A look-up scenario is also graded on
 the plugin's last reply, against the engine's own lookup on the Workspace. No LLM judges
-anything here.
+anything here. Each dialog the simulated Analyst answered for the engine is recorded
+beside the score; it is not a check.
 """
 
 from __future__ import annotations
@@ -13,13 +14,14 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from headless_eval.dialogs import AnsweredDialog
 from headless_eval.sheets import (
     CONFIRMATIONS, INTERVIEW_TOPICS, CompareExpected, DataUpdateExpected, Expected,
     LookUpExpected)
@@ -55,6 +57,7 @@ class OrganizationScore:
     organization: str
     checks: tuple[Check, ...]
     criteria: tuple[str, ...] = CRITERIA  # graded whether or not any check was made
+    dialogs: tuple[AnsweredDialog, ...] = ()  # each engine dialog the Analyst answered
 
     def criterion(self, name: str) -> float:
         """The share of the criterion's checks that passed."""
@@ -131,6 +134,7 @@ class Conversation:
     replies: tuple[str, ...] = ()
     host_tool_inputs: tuple[str, ...] = ()
     analyst_messages: tuple[str, ...] = ()
+    dialogs: tuple[AnsweredDialog, ...] = ()  # the engine's dialogs and the Analyst's answers
 
 
 def grade(
@@ -139,8 +143,19 @@ def grade(
     turn_ends: Sequence[int], resumed: Resumed | None = None,
     conversation: Conversation | None = None,
 ) -> OrganizationScore:
-    """Score the Workspace against the expected outcomes, one check at a time. For a
-    resumed conversation, `turn_ends` counts the earlier session as turn 0."""
+    """Score the Workspace against the expected outcomes, one check at a time, and record
+    the dialogs answered. For a resumed conversation, `turn_ends` counts the earlier session
+    as turn 0."""
+    score = _grade(organization, workspace, expected, turn_ends, resumed, conversation)
+    return replace(score, dialogs=conversation.dialogs) if conversation else score
+
+
+def _grade(
+    organization: str, workspace: Path | None,
+    expected: Expected | LookUpExpected | CompareExpected | DataUpdateExpected,
+    turn_ends: Sequence[int], resumed: Resumed | None,
+    conversation: Conversation | None,
+) -> OrganizationScore:
     graded = (
         (LOOK_UP,) if isinstance(expected, LookUpExpected)
         else (COMPARE,) if isinstance(expected, CompareExpected)
