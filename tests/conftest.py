@@ -3,19 +3,27 @@
 Tests use only `engine.call` / `engine.call_error` (and `engine.server_info`, what the engine
 reported on `initialize`) and read Workspace files from disk.
 They never import engine internals other than the server factory.
+
+The client answers the engine's dialogs (MCP elicitation, form mode) as the Analyst would
+in the host: by default it accepts each with its `confirm` box ticked and every other field
+as the dialog fills it in. A test scripts the next answers with `engine.answer_dialogs`
+(`accept(...)`, `decline()`, `cancel()`) and reads every dialog shown in `engine.dialogs`.
+`new_session(elicitation=False)` is a host that cannot show dialogs at all, and
+`new_session(protocol="legacy")` one that negotiates a protocol before 2026-07-28.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
 from mcp import Client
-from mcp.types import Implementation
+from mcp.client.context import ClientRequestContext
+from mcp.types import ElicitRequestParams, ElicitResult, ErrorData, Implementation
 
 from inventory_lens.server import create_server
 
@@ -30,9 +38,73 @@ class Described:
     tools: dict[str, str]
 
 
+@dataclass(frozen=True)
+class Dialog:
+    """A dialog the engine asked the host to show the Analyst."""
+
+    message: str
+    schema: dict[str, Any]
+
+    @property
+    def fields(self) -> dict[str, dict[str, Any]]:
+        return {str(name): dict(spec)
+                for name, spec in (self.schema.get("properties") or {}).items()}
+
+
+Answer = Callable[[Dialog], ElicitResult]
+
+
+def accept(**content: Any) -> Answer:
+    """Accept the dialog: its `confirm` box ticked unless `content` says otherwise, each
+    other field as the dialog fills it in (its default), and `content` over both."""
+    def answer(dialog: Dialog) -> ElicitResult:
+        filled = {name: spec["default"] for name, spec in dialog.fields.items()
+                  if "default" in spec}
+        if "confirm" in dialog.fields:
+            filled["confirm"] = True
+        return ElicitResult(action="accept", content={**filled, **content})
+    return answer
+
+
+def decline() -> Answer:
+    return lambda dialog: ElicitResult(action="decline")
+
+
+def cancel() -> Answer:
+    return lambda dialog: ElicitResult(action="cancel")
+
+
+@dataclass
+class Dialogs:
+    """The Analyst's side of the engine's dialogs: answers scripted in order, then accept."""
+
+    shown: list[Dialog] = field(default_factory=list)
+    scripted: list[Answer] = field(default_factory=list)
+
+    async def __call__(
+        self, context: ClientRequestContext, params: ElicitRequestParams
+    ) -> ElicitResult | ErrorData:
+        dialog = Dialog(params.message, dict(getattr(params, "requested_schema", {}) or {}))
+        self.shown.append(dialog)
+        answer = self.scripted.pop(0) if self.scripted else accept()
+        return answer(dialog)
+
+
 class Engine:
-    def __init__(self, client: Client) -> None:
+    def __init__(self, client: Client, dialogs: Dialogs | None = None) -> None:
         self._client = client
+        self._dialogs = dialogs
+
+    @property
+    def dialogs(self) -> list[Dialog]:
+        """Every dialog the engine showed the Analyst in this session, in order."""
+        assert self._dialogs is not None, "this host cannot show dialogs"
+        return self._dialogs.shown
+
+    def answer_dialogs(self, *answers: Answer) -> None:
+        """Answer the next dialogs with `answers`, in order; later ones are accepted."""
+        assert self._dialogs is not None, "this host cannot show dialogs"
+        self._dialogs.scripted.extend(answers)
 
     @property
     def server_info(self) -> Implementation:
@@ -98,10 +170,16 @@ async def complete_discovery(engine: Engine, workspace: str) -> None:
 
 
 @asynccontextmanager
-async def new_session() -> AsyncIterator[Engine]:
-    """A fresh engine, as a later host session would start it."""
-    async with Client(create_server()) as client:
-        yield Engine(client)
+async def new_session(
+    elicitation: bool = True, protocol: str = "auto"
+) -> AsyncIterator[Engine]:
+    """A fresh engine, as a later host session would start it: by default a host that
+    shows the engine's dialogs, on the latest protocol. Without `elicitation` the host
+    declares no elicitation capability; `protocol` "legacy" negotiates 2025-11-25 or older
+    with an `initialize` handshake."""
+    dialogs = Dialogs() if elicitation else None
+    async with Client(create_server(), mode=protocol, elicitation_callback=dialogs) as client:
+        yield Engine(client, dialogs)
 
 
 @pytest.fixture

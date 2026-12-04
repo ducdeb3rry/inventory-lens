@@ -37,15 +37,19 @@ def record(
 
 
 def resolve(
-    interview: dict[str, Any], discrepancy_id: int, resolution: str, at: str
+    interview: dict[str, Any], discrepancy_id: int, resolution: str, at: str,
+    confirmed_via: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Record how the Analyst resolved the Discrepancy numbered `discrepancy_id`. Returns
-    the new record and the Discrepancy."""
+    """Record how the Analyst resolved the Discrepancy numbered `discrepancy_id`, and how
+    they confirmed it (`confirmed_via`; checking only, when None). Returns the new record
+    and the Discrepancy."""
     resolution = required_text(resolution, "The resolution")
     updated = copy.deepcopy(interview)
     for entry in updated.get("discrepancies", []):
         if entry["id"] == discrepancy_id:
             entry.update({"status": RESOLVED, "resolution": resolution, "resolved_at": at})
+            if confirmed_via is not None:
+                entry["confirmed_via"] = confirmed_via
             return updated, dict(entry)
     known = ", ".join(str(d["id"]) for d in recorded(interview)) or "none"
     raise EngineError(f"There is no Discrepancy {discrepancy_id}. Recorded: {known}.")

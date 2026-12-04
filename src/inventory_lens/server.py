@@ -7,19 +7,22 @@ import functools
 import importlib.metadata
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, TypeVar
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.elicitation import ElicitationResult
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.resolve import Elicit, Resolve
 
 from inventory_lens import (
-    comparison, comparison_workbook, criticality, data_sources, data_updates, defaults,
-    discrepancies, field_mapping, interview, landscape,
+    comparison, comparison_workbook, confirmation, criticality, data_sources, data_updates,
+    defaults, discrepancies, field_mapping, interview, landscape,
     plans, policies, profiler, results, segmentation,
 )
 from inventory_lens import report
 from inventory_lens.canonical import ConfirmedMapping, sources
 from inventory_lens.canonical_model import ITEM_IDENTITY
+from inventory_lens.confirmation import VIA_DIALOG, Confirm
 from inventory_lens.errors import EngineError
 from inventory_lens.methods import REGISTRY
 from inventory_lens.notice import NOTICE
@@ -28,6 +31,12 @@ from inventory_lens.workspace import Workspace, now
 
 
 ToolFn = Callable[..., dict[str, Any]]
+DialogFn = TypeVar("DialogFn", bound=Callable[..., Any])
+
+# The tool parameter the Analyst's answer to a dialog arrives in. It is filled by the
+# engine's resolver from the host's answer, never from the LLM's arguments, and is not in
+# the tool's input schema.
+ANALYST = "analyst"
 
 DEFAULT_LOCATION = "inventory-lens/ in the Analyst's project folder"
 INSTRUCTIONS = (
@@ -52,7 +61,8 @@ def create_server() -> MCPServer:
 
         @functools.wraps(fn)
         def wrapper(**arguments: Any) -> dict[str, Any]:
-            given = {key: value for key, value in arguments.items() if value is not None}
+            given = {key: value for key, value in arguments.items()
+                     if value is not None and key != ANALYST}
             try:
                 response = fn(**arguments)
             except EngineError as error:
@@ -160,13 +170,19 @@ def create_server() -> MCPServer:
         }
 
     @tool
-    def acknowledge_notice(workspace: str) -> dict[str, Any]:
-        """Record that the Analyst has read and accepted the notice about what is sent
-        to the LLM. Call this only after showing the notice and getting the Analyst's
-        explicit agreement."""
+    def acknowledge_notice(
+        workspace: str,
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_notice_dialog)],
+    ) -> dict[str, Any]:
+        """Ask the Analyst, in a dialog the engine shows them, to agree to the notice about
+        what is sent to the LLM, and record it only if they accept. Call this after showing
+        the notice and once the Analyst says they agree. Refused, with nothing recorded,
+        when they decline the dialog or the host cannot show it."""
         opened = Workspace.existing(workspace)
-        opened.acknowledge_notice()
-        return {"workspace": str(opened.root), "notice_acknowledged": opened.notice_acknowledged}
+        confirmation.given(analyst, NOTICE_WHAT)
+        opened.acknowledge_notice(VIA_DIALOG)
+        return {"workspace": str(opened.root), "notice_acknowledged": opened.notice_acknowledged,
+                "confirmed_via": VIA_DIALOG}
 
     @tool
     def register_data_source(
@@ -257,28 +273,22 @@ def create_server() -> MCPServer:
         return validated
 
     @tool
-    def confirm_field_mapping(workspace: str) -> dict[str, Any]:
-        """Store the most recently validated Field Mapping in the Data Landscape. Call this
-        only after showing the Analyst the evidence from validate_field_mapping and getting
-        their explicit agreement. To correct the mapping, validate the corrected one first.
-        Refused if a Data Source it uses has changed since it was validated, and while
-        appended Data Sources share days the Analyst has not chosen for (the refusal gives
-        the measurements to show them)."""
+    def confirm_field_mapping(
+        workspace: str,
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_field_mapping_dialog)],
+    ) -> dict[str, Any]:
+        """Ask the Analyst to confirm the most recently validated Field Mapping in a dialog
+        the engine shows them, with the evidence from validate_field_mapping, and store it
+        in the Data Landscape only if they accept. Call this after showing the Analyst the
+        evidence and once they say it is right. To correct the mapping, validate the
+        corrected one first. Refused if a Data Source it uses has changed since it was
+        validated, and while appended Data Sources share days the Analyst has not chosen
+        for (the refusal gives the measurements to show them); refused, with nothing
+        changed, when the Analyst declines the dialog or the host cannot show it."""
         opened = Workspace.existing(workspace)
-        opened.require_notice_acknowledged()
-        proposal = opened.field_mapping_proposal()
-        field_mapping.require_overlap_chosen(proposal["evidence"])
-        changed = [
-            name
-            for name, fingerprint in proposal["data_sources"].items()
-            if data_sources.has_changed(opened.data_source(name), fingerprint)
-        ]
-        if changed:
-            raise EngineError(
-                f"{', '.join(changed)} changed since the Field Mapping was validated. "
-                "Validate it again and show the Analyst the new evidence before confirming."
-            )
-        confirmed = opened.confirm_field_mapping(proposal)
+        confirmation.given(analyst, FIELD_MAPPING_WHAT)
+        proposal = _field_mapping_to_confirm(opened)
+        confirmed = opened.confirm_field_mapping(proposal, VIA_DIALOG)
         # Keep what each mapped Data Source holds now, so that a newer export can be
         # measured against it in a Data Update, even one written over the same file.
         mapping = _confirmed_mapping(opened)
@@ -296,6 +306,7 @@ def create_server() -> MCPServer:
         return {
             "field_mapping": confirmed["mapping"],
             "confirmed_at": confirmed["confirmed_at"],
+            "confirmed_via": VIA_DIALOG,
             "scale": scales,
         }
 
@@ -384,14 +395,17 @@ def create_server() -> MCPServer:
 
     @tool
     def confirm_data_update(
-        workspace: str, data_source: str, how: str = "replace", name: str | None = None,
-        overlapping_days: str | None = None,
+        workspace: str, data_source: str,
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_data_update_dialog)],
+        how: str = "replace", name: str | None = None, overlapping_days: str | None = None,
     ) -> dict[str, Any]:
         """Replace Data Source `data_source` with the new file last measured for it with
-        measure_data_update: a Data Update of this Workspace. Call this only after showing
-        the Analyst the measurements, proposing that the file updates this organization's
-        data, and getting their explicit Confirmation. The Data Source keeps its name and
-        now reads the new file; the earlier file is left untouched.
+        measure_data_update: a Data Update of this Workspace. Call this after showing the
+        Analyst the measurements, proposing that the file updates this organization's data,
+        and once they agree: the engine then shows them a dialog with the measurements, and
+        only their accepting it is the Confirmation. Declined, or on a host that cannot
+        show it, nothing changes. The Data Source keeps its name and now reads the new
+        file; the earlier file is left untouched.
 
         With `how` "append", the new file is instead added beside the Data Sources of
         Movements (or Stock Snapshots) that `data_source` belongs to, as measured in
@@ -414,36 +428,19 @@ def create_server() -> MCPServer:
         Refused when no new file was measured for the Data Source, or either file changed
         since it was measured."""
         opened = Workspace.existing(workspace)
-        opened.require_notice_acknowledged()
-        if how not in ("replace", "append"):
-            raise EngineError(f"`how` is 'replace' or 'append', not {how!r}.")
-        measured = opened.data_update_measurement(data_source)
-        if measured is None:
-            raise EngineError(
-                f"No new file has been measured for {data_source}. Measure it with "
-                "measure_data_update, show the Analyst the measurements and confirm only "
-                "once they agree it updates this Workspace."
-            )
-        if how == "append":
-            return _append(opened, data_source, measured, name, overlapping_days)
-        new, current = measured["record"], opened.data_source(data_source)
-        expected = (current["fingerprint"] if data_source in _updating(opened)
-                    else _recorded_mapping(opened).fingerprints.get(data_source))
-        if data_sources.has_changed(new, new["fingerprint"]) or (
-            expected != measured["current"]["fingerprint"]
-        ):
-            what = (f"The new file {new['path']}"
-                    if data_sources.has_changed(new, new["fingerprint"]) else data_source)
-            raise EngineError(
-                f"{what} changed since it was measured. Measure the new file again with "
-                "measure_data_update and show the Analyst the new measurements."
-            )
-        entry = opened.confirm_data_update(new, measured["current"], measured)
+        confirmation.given(analyst, DATA_UPDATE_WHAT)
+        measured, appending = _data_update_to_confirm(
+            opened, data_source, how, name, overlapping_days)
+        if appending is not None:
+            return _append(opened, data_source, measured, appending)
+        entry = opened.confirm_data_update(
+            measured["record"], measured["current"], measured, VIA_DIALOG)
         reusable = _reusable_mapping(opened)
         return {
             "data_source": data_source,
             "how": "replaced",
             "confirmed_at": entry["confirmed_at"],
+            "confirmed_via": VIA_DIALOG,
             "replaced": entry["replaced"],
             "by": entry["by"],
             "field_mapping_to_validate": reusable,
@@ -481,28 +478,33 @@ def create_server() -> MCPServer:
 
     @tool
     def set_interview_topic_status(
-        workspace: str, topic: str, status: str, reason: str
+        workspace: str, topic: str, status: str, reason: str,
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_inferred_topic_dialog)],
     ) -> dict[str, Any]:
         """Mark an Interview Topic `not_applicable` or `inferred_from_data`, with the
         `reason` in English. Mark it not_applicable only when the Analyst says it does not
         apply to them. Mark it inferred_from_data only when engine results already answer
-        it, the Field Mapping is confirmed and the Analyst has confirmed what was inferred;
-        the reason names those results. Only operating_model can be inferred from data.
+        it, the Field Mapping is confirmed and the Analyst agrees with what was inferred;
+        the reason names those results. Marking it inferred_from_data is a Confirmation:
+        the engine shows the Analyst a dialog with the reason and its own measures, and
+        marks the topic only if they accept (declined, or on a host that cannot show it,
+        nothing changes). Only operating_model can be inferred from data.
         A topic is covered by record_interview_answer, not by this tool. Marking
         client_service_commitments drops its Criticality Rules, and target_kpis its Target
         KPIs. Returns the Interview's progress."""
         opened = Workspace.existing(workspace)
-        opened.require_notice_acknowledged()
-        record = interview.set_status(
-            _interview(opened), topic, status, reason, now(),
-            require_current_data=lambda: _confirmed_mapping(opened),
-        )
+        inferred = status == interview.INFERRED_FROM_DATA
+        if inferred:
+            confirmation.given(analyst, INFERRED_TOPIC_WHAT)
+        record = _topic_status(opened, topic, status, reason,
+                               VIA_DIALOG if inferred else None)
         opened.record_interview(record.as_dict())
         return interview.progress(record)
 
     @tool
     def record_criticality_rules(
-        workspace: str, answer: str, rules: list[dict[str, Any]]
+        workspace: str, answer: str, rules: list[dict[str, Any]],
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_criticality_rules_dialog)],
     ) -> dict[str, Any]:
         """Record the Client service commitments the Analyst described as Criticality
         Rules, replacing any recorded before, and their `answer` on the
@@ -516,17 +518,16 @@ def create_server() -> MCPServer:
 
         The engine applies the rules deterministically. Where several rules match an Item,
         a rule whose condition says everything another's does and more decides; rules that
-        still give it different classes leave it for the Analyst to label. Record the rules
-        only once the Analyst has confirmed them as you will record them. Refused before the
-        Field Mapping is confirmed, or for a condition on a field it does not map. Returns
-        each rule with the number of Items it matches, every Item's VED class as in
+        still give it different classes leave it for the Analyst to label. Call this once the
+        Analyst agrees to the rules as you will record them: the engine then shows them a
+        dialog with each rule and the number of Items it matches, and records the rules only
+        if they accept (declined, or on a host that cannot show it, nothing changes). Refused
+        before the Field Mapping is confirmed, or for a condition on a field it does not map.
+        Returns each rule with the number of Items it matches, every Item's VED class as in
         summarize_ved_classes, and the Interview's progress."""
         opened = Workspace.existing(workspace)
-        opened.require_notice_acknowledged()
-        confirmed = _confirmed_mapping(opened)
-        mapped = confirmed.columns("item_master") if confirmed.has("item_master") else {}
-        parsed = criticality.parse_rules(rules, mapped)
-        record = interview.record_criticality_rules(_interview(opened), answer, parsed, now())
+        confirmation.given(analyst, CRITICALITY_RULES_WHAT)
+        confirmed, record = _criticality_rules_to_confirm(opened, answer, rules, VIA_DIALOG)
         opened.record_interview(record.as_dict())
         return {
             **_ved_summary(confirmed, record, VED_LISTED),
@@ -580,23 +581,21 @@ def create_server() -> MCPServer:
 
     @tool
     def confirm_ved_classes(
-        workspace: str, confirmations: list[dict[str, Any]]
+        workspace: str, confirmations: list[dict[str, Any]],
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_ved_classes_dialog)],
     ) -> dict[str, Any]:
         """Record the VED classes the Analyst confirmed, each {"client": ...,
         "item_code": ..., "ved_class": "V", "E" or "D"}: the class they agreed to or gave.
         A class that agrees with the Item's proposal confirms the proposal (source
         proposal); any other class is the Analyst's label (source Analyst label), which
         also settles Criticality Rules that disagree and wins over a rule. Call this only
-        with classes the Analyst explicitly confirmed or gave, never on their behalf.
-        Returns every Item's VED class as in summarize_ved_classes."""
+        with classes the Analyst agreed to or gave, never on their behalf: the engine shows
+        them a dialog listing each Item with its class, and records the classes only if
+        they accept (declined, or on a host that cannot show it, nothing changes). Returns
+        every Item's VED class as in summarize_ved_classes."""
         opened = Workspace.existing(workspace)
-        opened.require_notice_acknowledged()
-        confirmed = _confirmed_mapping(opened)
-        record = _interview(opened)
-        classes = segmentation.ved_classes(confirmed, record.criticality)
-        updated = interview.with_criticality(
-            record, criticality.confirm(record.criticality, classes, confirmations, now())
-        )
+        confirmation.given(analyst, VED_CLASSES_WHAT)
+        confirmed, updated, _ = _ved_classes_to_confirm(opened, confirmations, VIA_DIALOG)
         opened.record_interview(updated.as_dict())
         return _ved_summary(confirmed, updated, VED_LISTED)
 
@@ -643,43 +642,43 @@ def create_server() -> MCPServer:
 
     @tool
     def resolve_discrepancy(
-        workspace: str, discrepancy: int, resolution: str
+        workspace: str, discrepancy: int, resolution: str,
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_discrepancy_dialog)],
     ) -> dict[str, Any]:
-        """Record how the Analyst resolved Discrepancy number `discrepancy`, in English:
-        what they checked and what they concluded. The measured value is still the one
-        used; if the Analyst finds data is missing, register and map it so it is measured.
-        """
+        """Record how the Analyst resolved Discrepancy number `discrepancy`: what they
+        checked and what they concluded. Write `resolution` in English, as a faithful
+        summary of what they said. The engine shows the Analyst a dialog with the
+        Discrepancy, its measured value and your `resolution`, which they may correct
+        there in their own words; what they accept is what is recorded, and it is
+        returned. Declined, or on a host that cannot show it, nothing changes. The measured
+        value is still the one used; if the Analyst finds data is missing, register and
+        map it so it is measured."""
         opened = Workspace.existing(workspace)
-        opened.require_notice_acknowledged()
+        given = confirmation.given(analyst, DISCREPANCY_WHAT)
         record, resolved = discrepancies.resolve(
-            opened.interview(), discrepancy, resolution, now()
+            opened.interview(), discrepancy, str(getattr(given, "resolution", resolution)),
+            now(), VIA_DIALOG,
         )
         opened.record_interview(record)
         return {"discrepancy": resolved, "discrepancies": discrepancies.recorded(record)}
 
     @tool
-    def confirm_data_landscape(workspace: str) -> dict[str, Any]:
-        """Confirm the Data Landscape Summary last returned by summarize_data_landscape.
-        Call this only after showing the Analyst the summary and getting their explicit
-        agreement. Refused while a Discrepancy is open, or if the data or the Field Mapping
-        changed since the summary."""
+    def confirm_data_landscape(
+        workspace: str,
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_landscape_dialog)],
+    ) -> dict[str, Any]:
+        """Ask the Analyst to confirm the Data Landscape Summary last returned by
+        summarize_data_landscape, in a dialog the engine shows them with the summary as
+        measured, and confirm it only if they accept. Call this after showing the Analyst
+        the summary and once they say it is their data. Refused while a Discrepancy is
+        open, or if the data or the Field Mapping changed since the summary; refused, with
+        nothing changed, when the Analyst declines the dialog or the host cannot show it."""
         opened = Workspace.existing(workspace)
-        opened.require_notice_acknowledged()
-        summary = opened.landscape_summary()
-        changed = _changed(opened, summary["data_sources"])
-        if changed:
-            raise EngineError(
-                f"{', '.join(changed)} changed since the Data Landscape was summarized. "
-                "Profile it again, confirm the Field Mapping again and summarize again."
-            )
-        if _confirmed_mapping(opened).digest != summary["field_mapping"]:
-            raise EngineError(
-                "The Field Mapping changed since the Data Landscape was summarized. "
-                "Summarize it again and show the Analyst the new summary."
-            )
-        discrepancies.require_none_open(opened.interview())
-        confirmation = opened.confirm_data_landscape(summary)
-        return {"confirmed_at": confirmation["confirmed_at"], "measures": summary["measures"]}
+        confirmation.given(analyst, LANDSCAPE_WHAT)
+        summary = _landscape_to_confirm(opened)
+        confirmed = opened.confirm_data_landscape(summary, VIA_DIALOG)
+        return {"confirmed_at": confirmed["confirmed_at"], "confirmed_via": VIA_DIALOG,
+                "measures": summary["measures"]}
 
     @tool
     def complete_discovery(workspace: str) -> dict[str, Any]:
@@ -838,21 +837,31 @@ def create_server() -> MCPServer:
         return opened.record_plan(updated)
 
     @tool
-    def confirm_segmentation_plan(workspace: str) -> dict[str, Any]:
-        """Mark the drafted Segmentation Plan as confirmed. Call this only after showing
-        the Analyst the plan's choices with their reasoning and getting their explicit
-        agreement. Refused if its Data Sources or the Field Mapping changed since it was
-        drafted."""
+    def confirm_segmentation_plan(
+        workspace: str,
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_plan_dialog)],
+    ) -> dict[str, Any]:
+        """Ask the Analyst to confirm the drafted Segmentation Plan in a dialog the engine
+        shows them with every choice, method, parameter, Data Treatment and Lifecycle Class
+        as the plan holds it, and mark it confirmed only if they accept. Call this after
+        showing the Analyst the plan's choices with their reasoning and once they agree.
+        Refused if its Data Sources or the Field Mapping changed since it was drafted;
+        refused, with nothing changed, when the Analyst declines the dialog or the host
+        cannot show it."""
         opened = Workspace.existing(workspace)
-        plans.validate(opened.plan())
-        _require_level(_require_current(opened, opened.plan()), opened.plan())
-        _completed_discovery(opened)
-        return opened.confirm_plan(plans.digest(opened.plan()))
+        confirmation.given(analyst, PLAN_WHAT)
+        plan = _plan_to_confirm(opened)
+        return opened.confirm_plan(plans.digest(plan), VIA_DIALOG)
 
     @tool
-    def run_segmentation(workspace: str) -> dict[str, Any]:
+    def run_segmentation(
+        workspace: str,
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_run_dialog)],
+    ) -> dict[str, Any]:
         """Perform a Segmentation Run with the confirmed Segmentation Plan. Call this ONLY
-        when the Analyst explicitly asks for a Segmentation Run. Refused unless Discovery is
+        when the Analyst explicitly asks for a Segmentation Run: the engine then shows them
+        a dialog asking them to confirm the run, and runs only if they accept (declined, or
+        on a host that cannot show it, nothing runs). Refused unless Discovery is
         complete, if the plan file does not pass its checks (each problem is named), or if
         it was edited since the Analyst confirmed it. Refused for a Stale Plan, one whose
         Data Sources changed since it was drafted: offer the Analyst a fresh round of
@@ -882,33 +891,8 @@ def create_server() -> MCPServer:
         Stocking Point, with its `site` and its own Lifecycle Class, and the Class Summary
         counts `stocking_points`, with `sites`, each Site's own summary."""
         opened = Workspace.existing(workspace)
-        opened.require_notice_acknowledged()
-        language = opened.require_output_language()
-        plan = opened.plan()
-        plans.validate(plan)
-        _require_not_stale(opened, plan)
-        if plan["status"] != "confirmed":
-            raise EngineError(
-                "The Segmentation Plan is still a draft. Show it to the Analyst and confirm "
-                "it with confirm_segmentation_plan before any Segmentation Run."
-            )
-        confirmation = _plan_confirmation(opened, plan)
-        if confirmation == NOT_RECORDED:
-            raise EngineError(
-                "segmentation_plan.yaml says it is confirmed, but no Confirmation of it is "
-                "recorded in this Workspace: it was marked confirmed by hand, or confirmed "
-                "before Confirmations were recorded. Show the Analyst the plan and confirm it "
-                "with confirm_segmentation_plan before any Segmentation Run."
-            )
-        if confirmation == EDITED:
-            raise EngineError(
-                "segmentation_plan.yaml changed since the Analyst confirmed it. Show them the "
-                "plan as it is now and confirm it again with confirm_segmentation_plan before "
-                "any Segmentation Run."
-            )
-        confirmed = _require_current(opened, plan)
-        _require_level(confirmed, plan)
-        _completed_discovery(opened)
+        confirmation.given(analyst, RUN_WHAT)
+        language, plan, confirmed = _run_to_request(opened)
         loaded = defaults.load()
         result = segmentation.run(confirmed, plan, loaded, _interview(opened).criticality)
         class_policies = policies.class_policies(
@@ -919,7 +903,7 @@ def create_server() -> MCPServer:
         )
         run_id = opened.record_run(
             plan, result.header, result.rows, result.class_summary, result.overrides,
-            class_policies, language,
+            class_policies, language, requested_via=VIA_DIALOG,
         )
         opened.write_class_policies(run_id, policies.render(run_id, class_policies, {})[0])
         return {
@@ -1457,12 +1441,47 @@ PART_WORDS = {"item_master": "Item Master", "movements": "Movements",
               "stock_snapshots": "Stock Snapshots", "locations": "Locations"}
 
 
-def _append(
-    workspace: Workspace, data_source: str, measured: dict[str, Any], name: str | None,
+def _data_update_to_confirm(
+    workspace: Workspace, data_source: str, how: str, name: str | None,
+    overlapping_days: str | None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The measurement of the new file for `data_source` that confirm_data_update would
+    confirm, once every check passes, and for appending what `_append_checked` gives;
+    nothing is changed."""
+    workspace.require_notice_acknowledged()
+    if how not in ("replace", "append"):
+        raise EngineError(f"`how` is 'replace' or 'append', not {how!r}.")
+    measured = workspace.data_update_measurement(data_source)
+    if measured is None:
+        raise EngineError(
+            f"No new file has been measured for {data_source}. Measure it with "
+            "measure_data_update, show the Analyst the measurements and confirm only "
+            "once they agree it updates this Workspace."
+        )
+    if how == "append":
+        return measured, _append_checked(workspace, measured, name, overlapping_days)
+    new, current = measured["record"], workspace.data_source(data_source)
+    expected = (current["fingerprint"] if data_source in _updating(workspace)
+                else _recorded_mapping(workspace).fingerprints.get(data_source))
+    if data_sources.has_changed(new, new["fingerprint"]) or (
+        expected != measured["current"]["fingerprint"]
+    ):
+        what = (f"The new file {new['path']}"
+                if data_sources.has_changed(new, new["fingerprint"]) else data_source)
+        raise EngineError(
+            f"{what} changed since it was measured. Measure the new file again with "
+            "measure_data_update and show the Analyst the new measurements."
+        )
+    return measured, None
+
+
+def _append_checked(
+    workspace: Workspace, measured: dict[str, Any], name: str | None,
     overlapping_days: str | None,
 ) -> dict[str, Any]:
-    """Confirm appending the new file last measured for `data_source`, as the Analyst
-    confirmed it: see confirm_data_update."""
+    """Check appending the new file `measured`, as confirm_data_update describes, and
+    return the `record` to register, the Data Sources it is appended to (`kept`) and its
+    `overlap` with them; nothing is changed."""
     appending, kept = measured["if_appended"], measured.get("appending")
     if not appending["possible"] or kept is None:
         raise EngineError(
@@ -1507,16 +1526,27 @@ def _append(
         raise EngineError(
             f"A Data Source named {record['name']!r} is already registered. Give the new file "
             "another `name`, such as one naming the period it covers.")
+    return {"record": record, "kept": kept, "overlap": overlap}
+
+
+def _append(
+    workspace: Workspace, data_source: str, measured: dict[str, Any],
+    appending: dict[str, Any],
+) -> dict[str, Any]:
+    """Append the new file last measured for `data_source`, as the Analyst confirmed it in
+    the dialog and `_append_checked` checked it: see confirm_data_update."""
+    record, kept, overlap = appending["record"], appending["kept"], appending["overlap"]
     entry = workspace.append_data_source(
         record, data_source, kept["data_sources"], [kept["part"]],
         {key: measured[key] for key in ("columns", "if_appended")},
-        data_updates.KEEP_NEWER if overlap["days"] else None,
+        data_updates.KEEP_NEWER if overlap["days"] else None, VIA_DIALOG,
     )
     reusable = _reusable_mapping(workspace)
     return {
         "data_source": record["name"],
         "how": "appended",
         "confirmed_at": entry["confirmed_at"],
+        "confirmed_via": VIA_DIALOG,
         "appended_to": entry["appended_to"],
         "by": entry["by"],
         "overlapping_days": entry["overlapping_days"],
@@ -1908,6 +1938,280 @@ def _step_reached(
     if runs:
         parts.append(f"{runs} Segmentation Run{'s' if runs != 1 else ''}")
     return ", ".join(parts)
+
+
+# --- Confirmation through the engine's dialogs (ADR-0006) -------------------------------------
+#
+# Each confirming tool has a resolver here that runs before the tool: it makes the same checks
+# the tool makes, so that nothing is shown for a Confirmation the engine would refuse, and
+# returns the dialog the host shows the Analyst. The Analyst's answer is injected into the
+# tool's `analyst` parameter by the MCP SDK; the tool changes nothing unless it was accepted.
+# Resolvers are module-level because the tools' annotations are resolved from this module.
+
+NOTICE_WHAT = "Agreeing to the notice about what is sent to the LLM"
+FIELD_MAPPING_WHAT = "The Field Mapping"
+DATA_UPDATE_WHAT = "The Data Update"
+CRITICALITY_RULES_WHAT = "The Criticality Rules"
+VED_CLASSES_WHAT = "These VED classes"
+DISCREPANCY_WHAT = "The Discrepancy's resolution"
+LANDSCAPE_WHAT = "The Data Landscape"
+INFERRED_TOPIC_WHAT = "The Interview Topic inferred from data"
+PLAN_WHAT = "The Segmentation Plan"
+RUN_WHAT = "The Segmentation Run"
+# The measures shown beside an Interview Topic inferred from data.
+INFERENCE_MEASURES = ("clients", "items", "sites")
+
+
+def _dialog(tool_name: str) -> Callable[[DialogFn], DialogFn]:
+    """Mark a resolver that asks the Analyst for `tool_name`'s Confirmation: a refusal
+    before the dialog is shown reaches the LLM as a tool error and is logged, as one from
+    the tool itself."""
+    def decorate(fn: DialogFn) -> DialogFn:
+        @functools.wraps(fn)
+        def wrapper(**arguments: Any) -> Any:
+            try:
+                return fn(**arguments)
+            except EngineError as error:
+                given = {key: value for key, value in arguments.items()
+                         if value is not None and not isinstance(value, Context)}
+                _log(tool_name, given, str(error), is_error=True)
+                raise ToolError(str(error)) from error
+        return wrapper  # type: ignore[return-value]
+    return decorate
+
+
+@_dialog("acknowledge_notice")
+def _notice_dialog(workspace: str, ctx: Context) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    return confirmation.ask(ctx, NOTICE_WHAT, confirmation.notice(str(opened.root), NOTICE))
+
+
+def _field_mapping_to_confirm(workspace: Workspace) -> dict[str, Any]:
+    """The validated Field Mapping confirm_field_mapping would confirm, once every check
+    passes; nothing is changed."""
+    workspace.require_notice_acknowledged()
+    proposal = workspace.field_mapping_proposal()
+    field_mapping.require_overlap_chosen(proposal["evidence"])
+    changed = [
+        name
+        for name, fingerprint in proposal["data_sources"].items()
+        if data_sources.has_changed(workspace.data_source(name), fingerprint)
+    ]
+    if changed:
+        raise EngineError(
+            f"{', '.join(changed)} changed since the Field Mapping was validated. "
+            "Validate it again and show the Analyst the new evidence before confirming."
+        )
+    return proposal
+
+
+@_dialog("confirm_field_mapping")
+def _field_mapping_dialog(workspace: str, ctx: Context) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    proposal = _field_mapping_to_confirm(opened)
+    return confirmation.ask(ctx, FIELD_MAPPING_WHAT,
+                            confirmation.field_mapping(str(opened.root), proposal))
+
+
+@_dialog("confirm_data_update")
+def _data_update_dialog(
+    workspace: str, data_source: str, how: str, name: str | None,
+    overlapping_days: str | None, ctx: Context,
+) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    measured, appending = _data_update_to_confirm(
+        opened, data_source, how, name, overlapping_days)
+    named = appending["record"]["name"] if appending is not None else None
+    return confirmation.ask(ctx, DATA_UPDATE_WHAT, confirmation.data_update(
+        str(opened.root), measured, how, named, overlapping_days))
+
+
+def _criticality_rules_to_confirm(
+    workspace: Workspace, answer: str, rules: list[dict[str, Any]], confirmed_via: str | None,
+) -> tuple[ConfirmedMapping, interview.Record]:
+    """The Interview record with the rules recorded as record_criticality_rules would
+    record them, once every check passes; nothing is stored."""
+    workspace.require_notice_acknowledged()
+    confirmed = _confirmed_mapping(workspace)
+    mapped = confirmed.columns("item_master") if confirmed.has("item_master") else {}
+    parsed = criticality.parse_rules(rules, mapped)
+    return confirmed, interview.record_criticality_rules(
+        _interview(workspace), answer, parsed, now(), confirmed_via)
+
+
+@_dialog("record_criticality_rules")
+def _criticality_rules_dialog(
+    workspace: str, answer: str, rules: list[dict[str, Any]], ctx: Context,
+) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    confirmed, record = _criticality_rules_to_confirm(opened, answer, rules, None)
+    matched = _ved_summary(confirmed, record, 1)["criticality_rules"]
+    return confirmation.ask(ctx, CRITICALITY_RULES_WHAT,
+                            confirmation.criticality_rules(answer.strip(), matched))
+
+
+def _ved_classes_to_confirm(
+    workspace: Workspace, confirmations: list[dict[str, Any]], confirmed_via: str | None,
+) -> tuple[ConfirmedMapping, interview.Record, list[dict[str, Any]]]:
+    """The Interview record with the VED classes confirmed as confirm_ved_classes would
+    record them, once every check passes, and each Item as the dialog shows it; nothing is
+    stored."""
+    workspace.require_notice_acknowledged()
+    confirmed = _confirmed_mapping(workspace)
+    record = _interview(workspace)
+    classes = segmentation.ved_classes(confirmed, record.criticality)
+    updated = interview.with_criticality(record, criticality.confirm(
+        record.criticality, classes, confirmations, now(), confirmed_via))
+    rows = []
+    for given in confirmations:
+        found = classes.find(str(given["client"]), str(given["item_code"]))
+        assert found is not None  # criticality.confirm refused any Item not in the data
+        entry = found.entry
+        rows.append({
+            **found.item.described(), "ved_class": given["ved_class"],
+            "proposed": entry.ved_class if entry is not None and entry.source == "proposal"
+            else None,
+            "rule": found.rule, "rule_class": found.ved_class if found.rule else None,
+        })
+    return confirmed, updated, rows
+
+
+@_dialog("confirm_ved_classes")
+def _ved_classes_dialog(
+    workspace: str, confirmations: list[dict[str, Any]], ctx: Context,
+) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    _, _, rows = _ved_classes_to_confirm(opened, confirmations, None)
+    return confirmation.ask(ctx, VED_CLASSES_WHAT, confirmation.ved_classes(rows))
+
+
+@_dialog("resolve_discrepancy")
+def _discrepancy_dialog(
+    workspace: str, discrepancy: int, resolution: str, ctx: Context,
+) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    opened.require_notice_acknowledged()
+    _, entry = discrepancies.resolve(opened.interview(), discrepancy, resolution, now())
+    form = confirmation.correction_form(
+        "resolution", "What you checked and what you concluded, in your own words.",
+        entry["resolution"])
+    return confirmation.ask(ctx, DISCREPANCY_WHAT, confirmation.discrepancy(entry), form)
+
+
+def _landscape_to_confirm(workspace: Workspace) -> dict[str, Any]:
+    """The Data Landscape Summary confirm_data_landscape would confirm, once every check
+    passes; nothing is changed."""
+    workspace.require_notice_acknowledged()
+    summary = workspace.landscape_summary()
+    changed = _changed(workspace, summary["data_sources"])
+    if changed:
+        raise EngineError(
+            f"{', '.join(changed)} changed since the Data Landscape was summarized. "
+            "Profile it again, confirm the Field Mapping again and summarize again."
+        )
+    if _confirmed_mapping(workspace).digest != summary["field_mapping"]:
+        raise EngineError(
+            "The Field Mapping changed since the Data Landscape was summarized. "
+            "Summarize it again and show the Analyst the new summary."
+        )
+    discrepancies.require_none_open(workspace.interview())
+    return summary
+
+
+@_dialog("confirm_data_landscape")
+def _landscape_dialog(workspace: str, ctx: Context) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    summary = _landscape_to_confirm(opened)
+    return confirmation.ask(ctx, LANDSCAPE_WHAT, confirmation.data_landscape(
+        str(opened.root), summary, discrepancies.recorded(opened.interview())))
+
+
+def _topic_status(
+    workspace: Workspace, topic: str, status: str, reason: str, confirmed_via: str | None,
+) -> interview.Record:
+    """The Interview record with `topic` marked as set_interview_topic_status would mark
+    it, once every check passes; nothing is stored."""
+    workspace.require_notice_acknowledged()
+    return interview.set_status(
+        _interview(workspace), topic, status, reason, now(),
+        require_current_data=lambda: _confirmed_mapping(workspace),
+        confirmed_via=confirmed_via,
+    )
+
+
+@_dialog("set_interview_topic_status")
+def _inferred_topic_dialog(
+    workspace: str, topic: str, status: str, reason: str, ctx: Context,
+) -> Elicit[Confirm] | None:
+    """The dialog for a topic inferred from data; none for another status, which records
+    what the Analyst said rather than confirming an inference."""
+    if status != interview.INFERRED_FROM_DATA:
+        return None
+    opened = Workspace.existing(workspace)
+    _topic_status(opened, topic, status, reason, None)
+    measures = _summary(_confirmed_mapping(opened))["measures"]
+    shown = {name: measures[name]["value"] for name in INFERENCE_MEASURES if name in measures}
+    return confirmation.ask(ctx, INFERRED_TOPIC_WHAT, confirmation.inferred_topic(
+        topic, interview.TOPICS[topic].asks_about, reason.strip(), shown))
+
+
+def _plan_to_confirm(workspace: Workspace) -> dict[str, Any]:
+    """The drafted plan confirm_segmentation_plan would confirm, once every check passes;
+    nothing is changed."""
+    plan = workspace.plan()
+    plans.validate(plan)
+    _require_level(_require_current(workspace, plan), plan)
+    _completed_discovery(workspace)
+    return plan
+
+
+@_dialog("confirm_segmentation_plan")
+def _plan_dialog(workspace: str, ctx: Context) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    plan = _plan_to_confirm(opened)
+    return confirmation.ask(ctx, PLAN_WHAT,
+                            confirmation.segmentation_plan(str(opened.root), plan))
+
+
+def _run_to_request(workspace: Workspace) -> tuple[str, dict[str, Any], ConfirmedMapping]:
+    """The Output Language, the confirmed plan and the confirmed Field Mapping a
+    Segmentation Run would use, once every check passes; nothing is changed."""
+    workspace.require_notice_acknowledged()
+    language = workspace.require_output_language()
+    plan = workspace.plan()
+    plans.validate(plan)
+    _require_not_stale(workspace, plan)
+    if plan["status"] != "confirmed":
+        raise EngineError(
+            "The Segmentation Plan is still a draft. Show it to the Analyst and confirm "
+            "it with confirm_segmentation_plan before any Segmentation Run."
+        )
+    standing = _plan_confirmation(workspace, plan)
+    if standing == NOT_RECORDED:
+        raise EngineError(
+            "segmentation_plan.yaml says it is confirmed, but no Confirmation of it is "
+            "recorded in this Workspace: it was marked confirmed by hand, or confirmed "
+            "before Confirmations were recorded. Show the Analyst the plan and confirm it "
+            "with confirm_segmentation_plan before any Segmentation Run."
+        )
+    if standing == EDITED:
+        raise EngineError(
+            "segmentation_plan.yaml changed since the Analyst confirmed it. Show them the "
+            "plan as it is now and confirm it again with confirm_segmentation_plan before "
+            "any Segmentation Run."
+        )
+    confirmed = _require_current(workspace, plan)
+    _require_level(confirmed, plan)
+    _completed_discovery(workspace)
+    return language, plan, confirmed
+
+
+@_dialog("run_segmentation")
+def _run_dialog(workspace: str, ctx: Context) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    language, plan, _ = _run_to_request(opened)
+    return confirmation.ask(ctx, RUN_WHAT,
+                            confirmation.segmentation_run(str(opened.root), plan, language))
 
 
 def _log(
