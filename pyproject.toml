@@ -21,6 +21,7 @@ dev = [
     "mypy>=1.11",
     "types-PyYAML",
     "types-openpyxl>=3.1.5.20261017",
+    "claude-agent-sdk>=0.2.189",
 ]
 
 [build-system]

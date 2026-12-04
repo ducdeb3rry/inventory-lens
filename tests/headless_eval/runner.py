@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 import yaml
 
+from headless_eval.agent_sdk import AgentSdk, bundled_cli, write_launcher
 from headless_eval.analyst import END
+from headless_eval.dialogs import DECLINE, AnsweredDialog, Dialog, DialogAnswer
 from headless_eval.grader import Conversation, Resumed, find_workspace, grade, read_log
 from headless_eval.plugin import (
     PLUGIN_ROOT, SKILL, ClaudeCode, TurnResult, Usage, clean_environment)
@@ -36,6 +38,8 @@ class Caps:
 
 class Analyst(Protocol):
     def answer(self, consultant: str) -> str: ...
+
+    def answer_dialog(self, dialog: Dialog) -> DialogAnswer: ...
 
 
 class Plugin(Protocol):
@@ -62,6 +66,7 @@ def run_organization(
     replies: list[str] = []
     host_tool_inputs: list[str] = []
     analyst_messages: list[str] = [opening]
+    dialogs: list[AnsweredDialog] = []
     _append(transcript, f"# {sheet.organization}\n")
     try:
         while True:
@@ -79,6 +84,9 @@ def run_organization(
             turn_ends.append(_log_length(project_dir))
             replies.append(result.reply)
             host_tool_inputs += _host_tool_inputs(result)
+            dialogs += result.dialogs
+            for answered in result.dialogs:
+                _append(transcript, _dialog_entry(turn, answered))
             _append(transcript, f"\n## Plugin ({turn})\n\n"
                     f"_tools: {', '.join(_tools(result)) or 'none'}_\n\n{result.reply}\n")
             if result.is_error:
@@ -120,7 +128,7 @@ def run_organization(
     graded_ends = [resumed.log_entries, *turn_ends] if resumed else turn_ends
     score = grade(sheet.organization, workspace, sheet.expected, graded_ends, resumed,
                   Conversation(tuple(replies), tuple(host_tool_inputs),
-                               tuple(analyst_messages)))
+                               tuple(analyst_messages), tuple(dialogs)))
     return RunOutcome(sheet.organization, ended, analyst_turns,
                       time.monotonic() - started, str(transcript), score,
                       tuple(plugin_seconds), tuple(analyst_seconds), usage)
@@ -157,6 +165,16 @@ def resumed_from(sheet: PersonaSheet, project_dir: Path) -> Resumed | None:
 def _append(path: Path, text: str) -> None:
     with path.open("a", encoding="utf-8") as file:
         file.write(text)
+
+
+def _dialog_entry(turn: int, answered: AnsweredDialog) -> str:
+    """A dialog the engine asked during a plugin turn, and the Analyst's answer, which went
+    to the engine and not into the plugin's conversation."""
+    quoted = "\n".join(f"> {line}" if line else ">"
+                       for line in answered.dialog.message.strip().splitlines())
+    return (f"\n## Dialog (during plugin turn {turn}, from {answered.dialog.server})\n\n"
+            f"{quoted}\n\nFields:\n{answered.dialog.describe_fields()}\n\n"
+            f"Analyst's answer, to the engine: **{answered.answer.describe()}**\n")
 
 
 def _write_stream(path: Path, result: TurnResult) -> None:
@@ -232,11 +250,21 @@ def _plan_confirmed(project_dir: Path) -> bool:
     return isinstance(data, dict) and data.get("status") == "confirmed"
 
 
+# How the plugin is driven: through the Claude Agent SDK, whose host answers the engine's
+# dialogs with the simulated Analyst, or with `claude -p`, which cannot answer them.
+AGENT_SDK = "agent-sdk"
+CLAUDE_P = "claude-p"
+DRIVERS = (AGENT_SDK, CLAUDE_P)
+
+
 def make_plugin(project_dir: Path, folder: Path, model: str, parent: Mapping[str, str],
                 token: str, uv_cache: str | None, caps: Caps,
-                plugin_dir: Path | None = None) -> ClaudeCode:
+                plugin_dir: Path | None = None, *, driver: str = AGENT_SDK,
+                answer_dialog: Callable[[Dialog], DialogAnswer] | None = None,
+                ) -> ClaudeCode | AgentSdk:
     """Claude Code for this organization, with its own isolated HOME and temporary folder
-    (so runs side by side share no path but the plugin copy and the uv cache)."""
+    (so runs side by side share no path but the plugin copy and the uv cache). Through the
+    Agent SDK, `answer_dialog` answers the engine's dialogs; without one each is declined."""
     home = folder / "home"
     home.mkdir(parents=True, exist_ok=True)
     temporary = folder / "tmp"
@@ -245,5 +273,18 @@ def make_plugin(project_dir: Path, folder: Path, model: str, parent: Mapping[str
     env["TMPDIR"] = str(temporary)
     if uv_cache:
         env["UV_CACHE_DIR"] = uv_cache
-    return ClaudeCode(project_dir=project_dir, home=home, model=model, env=env,
-                      max_agent_turns=caps.max_agent_turns, plugin_dir=plugin_dir or PLUGIN_ROOT)
+    if driver == CLAUDE_P:
+        return ClaudeCode(project_dir=project_dir, home=home, model=model, env=env,
+                          max_agent_turns=caps.max_agent_turns,
+                          plugin_dir=plugin_dir or PLUGIN_ROOT)
+    if driver != AGENT_SDK:
+        raise ValueError(f"unknown driver {driver!r}; choose one of {', '.join(DRIVERS)}")
+    return AgentSdk(project_dir=project_dir, home=home, model=model, env=env,
+                    max_agent_turns=caps.max_agent_turns,
+                    answer_dialog=answer_dialog or _decline,
+                    plugin_dir=plugin_dir or PLUGIN_ROOT,
+                    launcher=write_launcher(folder, bundled_cli(), list(env)))
+
+
+def _decline(dialog: Dialog) -> DialogAnswer:
+    return DialogAnswer(DECLINE)

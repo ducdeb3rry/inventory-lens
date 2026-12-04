@@ -15,11 +15,13 @@ runs (`--dry-run` stops there). A failed run is retried once; both results are r
 pass at 100% is appended to the ledger: commit it.
 
 The plugin runs with this checkout's engine, built as a wheel, not the version published on
-PyPI.
+PyPI. `--driver` picks how it is driven: `agent-sdk`, through the Claude Agent SDK with the
+CLI the SDK bundles, where the simulated Analyst answers the engine's dialogs; or
+`claude-p`, headless `claude -p` with the `claude` CLI on PATH, which cannot answer them.
 
 Needs INVENTORY_LENS_EVAL_CLAUDE_OAUTH_TOKEN (from `claude setup-token`) and
-INVENTORY_LENS_EVAL_GEMINI_API_KEY, and the `claude` CLI on PATH. Writes the report and
-each organization's transcript and Workspace under --out.
+INVENTORY_LENS_EVAL_GEMINI_API_KEY. Writes the report and each organization's transcript and
+Workspace under --out.
 """
 
 from __future__ import annotations
@@ -41,7 +43,8 @@ from headless_eval.fingerprint import Run
 from headless_eval.parallel import Say, attempt_folder, evaluate, jobs_argument, print_line
 from headless_eval.plugin import PLUGIN_ROOT, Usage, default_uv_cache, oauth_token, plugin_from_checkout
 from headless_eval.report import RunOutcome, as_dict, as_markdown
-from headless_eval.runner import Caps, make_plugin, prepare_project, run_organization
+from headless_eval.runner import (
+    CLAUDE_P, DRIVERS, Caps, make_plugin, prepare_project, run_organization)
 
 DEFAULT_BASE = "origin/main"
 
@@ -74,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
                         choices=sheets.available(sheets.SCENARIOS_DIR),
                         help="a scenario, such as resuming an earlier session; repeat for "
                              "several, alongside --org or alone")
+    parser.add_argument("--driver", choices=DRIVERS, default=CLAUDE_P,
+                        help="how the plugin is driven: agent-sdk (the simulated Analyst "
+                             "answers the engine's dialogs) or claude-p (default: %(default)s)")
     parser.add_argument("--plugin-model", default=os.environ.get(
         "INVENTORY_LENS_EVAL_PLUGIN_MODEL") or PLUGIN_MODEL)
     parser.add_argument("--analyst-model", default=os.environ.get(
@@ -113,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     settings: dict[str, object] = {
         "plugin_model": args.plugin_model, "analyst_model": args.analyst_model,
         "max_analyst_turns": caps.max_analyst_turns, "max_agent_turns": caps.max_agent_turns,
-        "timeout_minutes": args.timeout_minutes, "jobs": args.jobs,
+        "timeout_minutes": args.timeout_minutes, "jobs": args.jobs, "driver": args.driver,
     }
     surface = fingerprint.surface_fingerprint(root, fingerprint.read_surface())
     shared: dict[str, Path] = {}
@@ -134,16 +140,17 @@ def main(argv: list[str] | None = None) -> int:
                 log.write(text + "\n")
 
         project = prepare_project(sheet, folder)
-        plugin = make_plugin(project, folder, args.plugin_model, os.environ, token, uv_cache,
-                             caps, shared["plugin"])
         analyst = SimulatedAnalyst(sheet.text, sheet.opening_message(project / "data"),
                                    args.analyst_model, key)
+        plugin = make_plugin(project, folder, args.plugin_model, os.environ, token, uv_cache,
+                             caps, shared["plugin"], driver=args.driver,
+                             answer_dialog=analyst.answer_dialog)
         note("running" if number == 1 else "running (retry)")
         outcome = replace(run_organization(sheet, folder, plugin, analyst, caps, project),
                           attempt=number)
         note(f"{outcome.ended} after {outcome.analyst_turns} Analyst turns, "
              f"overall {outcome.score.overall:.0%}, {outcome.usage.plugin_turns} plugin turns, "
-             f"${outcome.usage.cost_usd:.2f}")
+             f"{len(outcome.score.dialogs)} dialogs, ${outcome.usage.cost_usd:.2f}")
         return outcome
 
     def record(run: Run, outcomes: list[RunOutcome]) -> None:
@@ -155,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
             overall=final.score.overall,
             scores={k: round(v, 3) for k, v in final.score.scores.items()},
             usage=usage.as_dict(), retried=len(outcomes) > 1, plugin_model=args.plugin_model,
-            analyst_model=args.analyst_model))
+            analyst_model=args.analyst_model, driver=args.driver))
 
     started = time.monotonic()
     batch = evaluate(chosen.run, jobs=args.jobs, build=build, attempt=attempt, record=record,

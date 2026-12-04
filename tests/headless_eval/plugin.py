@@ -1,5 +1,7 @@
-"""The plugin side: Claude Code run headless (`claude -p`) with the plugin loaded from
-this checkout, one process per turn, resumed by session id.
+"""The plugin side: Claude Code with the plugin loaded from this checkout, one process per
+turn, resumed by session id. This module drives it headless with `claude -p`
+(`--driver claude-p`); `agent_sdk` drives it through the Claude Agent SDK, which can answer
+the engine's dialogs.
 
 The process gets a clean environment: the subscription OAuth token from
 `claude setup-token` as CLAUDE_CODE_OAUTH_TOKEN, an isolated HOME and config directory,
@@ -20,6 +22,7 @@ from dataclasses import asdict, astuple, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from headless_eval.dialogs import AnsweredDialog
 from headless_eval.limits import TRANSIENT, backoff, classify
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
@@ -148,26 +151,24 @@ class TurnResult:
     stream: list[dict[str, Any]]
     stderr: str
     previous_cost: float = 0.0  # the session's running total before this turn
+    dialogs: list[AnsweredDialog] = field(default_factory=list)  # answered during the turn
 
     @property
     def usage(self) -> Usage:
         return usage_of(self.stream, self.previous_cost)
 
 
-@dataclass
-class ClaudeCode:
-    """One headless Claude Code conversation in `project_dir`."""
+class Session:
+    """One plugin conversation, a turn at a time: what both drivers share. Each turn is
+    retried on a transient error and costed by its increase in the session's running total.
+    A driver supplies `_send_once`, which advances `turns`."""
 
-    project_dir: Path
-    home: Path
-    model: str
-    env: dict[str, str]
-    max_agent_turns: int
-    plugin_dir: Path = PLUGIN_ROOT
-    session_id: str = field(default_factory=lambda: str(uuid.uuid4()))
-    turns: int = 0
-    session_cost: float = 0.0  # `total_cost_usd` after the last turn of this session
-    executable: str = "claude"
+    session_id: str
+    turns: int
+    session_cost: float  # `total_cost_usd` after the last turn of this session
+
+    def _send_once(self, message: str, timeout: float) -> TurnResult:
+        raise NotImplementedError
 
     def send(self, message: str, timeout: float) -> TurnResult:
         """Send the Analyst's message and wait for the plugin's reply. A transient
@@ -195,6 +196,22 @@ class ClaudeCode:
         if any(event.get("type") == "result" for event in result.stream):
             self.session_cost = total_cost_of(result.stream)
         return result
+
+
+@dataclass
+class ClaudeCode(Session):
+    """One headless Claude Code conversation in `project_dir`, driven with `claude -p`."""
+
+    project_dir: Path
+    home: Path
+    model: str
+    env: dict[str, str]
+    max_agent_turns: int
+    plugin_dir: Path = PLUGIN_ROOT
+    session_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    turns: int = 0
+    session_cost: float = 0.0
+    executable: str = "claude"
 
     def _send_once(self, message: str, timeout: float) -> TurnResult:
         claude = shutil.which(self.executable, path=self.env.get("PATH"))
@@ -224,11 +241,17 @@ class ClaudeCode:
         if not results:
             raise PluginError(f"claude exited {done.returncode} with no result: "
                               f"{done.stderr.strip()[-2000:]}")
-        result = results[-1]
-        reply = str(result.get("result") or "")
-        if result.get("subtype") == "error_max_turns" and not reply:
-            reply = _last_text(stream)
-        return TurnResult(reply, bool(result.get("is_error")), stream, done.stderr)
+        reply, is_error = reply_of(results[-1], stream)
+        return TurnResult(reply, is_error, stream, done.stderr)
+
+
+def reply_of(result: dict[str, Any], stream: list[dict[str, Any]]) -> tuple[str, bool]:
+    """The plugin's reply from a turn's `result` event, and whether the turn failed. A turn
+    cut off at the agentic-step cap replies with its last text."""
+    reply = str(result.get("result") or "")
+    if result.get("subtype") == "error_max_turns" and not reply:
+        reply = _last_text(stream)
+    return reply, bool(result.get("is_error"))
 
 
 def _last_text(stream: list[dict[str, Any]]) -> str:
