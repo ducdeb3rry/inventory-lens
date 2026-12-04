@@ -172,6 +172,9 @@ async def test_a_workspace_is_found_with_its_organization_last_activity_and_step
             "segmentation_runs": 0,
         },
         "step_reached": "Notice acknowledged, no Data Source registered yet",
+        "weekly_check": None,
+        "data_updates_waiting": [],
+        "new_exports_not_confirmed": [],
     }]
     # Looking does not count as activity.
     assert (workspace / "llm_log.jsonl").read_text() == log_before
