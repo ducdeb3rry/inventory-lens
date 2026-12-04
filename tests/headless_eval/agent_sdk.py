@@ -40,12 +40,16 @@ from headless_eval.dialogs import ACTIONS, AnsweredDialog, Dialog, DialogAnswer
 from headless_eval.plugin import (
     ENGINE_TOOLS, PLUGIN_ROOT, PluginError, Session, TurnResult, reply_of)
 
-__all__ = ["ENGINE_TOOLS", "AgentSdk", "DialogAnsweringTransport", "DialogError",
-           "write_launcher"]
+__all__ = ["ENGINE_TOOLS", "SDK_ENVIRONMENT", "AgentSdk", "DialogAnsweringTransport",
+           "DialogError", "write_launcher"]
 
+# Settings for the CLI under the SDK. It connects MCP servers without waiting for them, so
+# a first turn could start before uvx has the engine running and find no engine tools;
+# `claude -p` waits, as Claude Code's own plugin eval makes it do with these two.
+SDK_ENVIRONMENT = {"MCP_CONNECTION_NONBLOCKING": "0", "MCP_CONNECT_TIMEOUT_MS": "180000"}
 # The variables the SDK itself sets for the CLI, kept beside the clean environment's.
 SDK_VARIABLES = ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION",
-                 "CLAUDE_CODE_SDK_READS_SESSION_STATE", "PWD")
+                 "CLAUDE_CODE_SDK_READS_SESSION_STATE", "PWD", *SDK_ENVIRONMENT)
 # Messages the stream files leave out: the control protocol, and token-by-token deltas,
 # which `claude -p --output-format stream-json` does not write either.
 _UNRECORDED = ("control_request", "control_response", "control_cancel_request",
@@ -217,7 +221,7 @@ class AgentSdk(Session):
         return ClaudeAgentOptions(
             model=self.model,
             cwd=self.project_dir,
-            env=dict(self.env),
+            env={**self.env, **SDK_ENVIRONMENT},
             cli_path=self.launcher,
             plugins=[{"type": "local", "path": str(self.plugin_dir)}],
             tools=["Skill"],

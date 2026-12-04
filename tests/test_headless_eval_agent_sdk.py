@@ -255,6 +255,10 @@ def test_the_sdk_loads_the_plugin_as_the_harness_does_and_resumes_the_session(
     assert (first.model, first.max_turns, first.cwd) == ("m", 5, tmp_path)
     assert (first.session_id, first.resume) == (plugin.session_id, None)
     assert (second.session_id, second.resume) == (None, plugin.session_id)
+    # As `claude -p` does, the first turn waits for the engine to connect, however long
+    # uvx takes to start it.
+    assert first.env["MCP_CONNECTION_NONBLOCKING"] == "0"
+    assert int(first.env["MCP_CONNECT_TIMEOUT_MS"]) >= 60_000
 
 
 def test_each_sdk_turn_is_costed_by_its_increase_in_the_sessions_running_total(
@@ -335,6 +339,7 @@ def test_the_launcher_gives_claude_only_the_clean_environment(tmp_path: Path) ->
     assert "leak" not in env.values()
     assert {"HOME", "PATH", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_AGENT_SDK_VERSION",
             "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SDK_READS_SESSION_STATE", "PWD"} <= set(env)
+    assert all(f'"{name}=' in launcher.read_text() for name in agent_sdk.SDK_ENVIRONMENT)
     assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "t"
     assert "t" not in launcher.read_text().split()  # no value is written to disk
 
