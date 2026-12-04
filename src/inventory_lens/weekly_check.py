@@ -5,7 +5,9 @@ Folder. It looks in the Export Folder for files it has not seen, measures each a
 Data Source of the confirmed Field Mapping with the same columns, as measure_data_update
 does (replacing, and for Movements and Stock Snapshots appending), and leaves each
 measurement waiting for the Analyst's Confirmation. A file that matches no Data Source is
-recorded as unmatched. It records what it did and when in `weekly_check.yaml`, then shows
+recorded as unmatched. It records what it did and when in `weekly_check.yaml`, each file
+measured with its first and last date (never dropped from the record, also when a newer
+file's measurement takes its place as the one waiting for a Data Source), then shows
 the Analyst a desktop notification when something is waiting.
 
 It runs no LLM. It never registers a file, confirms anything or runs a Segmentation Run,
@@ -133,7 +135,10 @@ def _measure(workspace: Workspace, path: Path, fingerprint: str) -> list[dict[st
             found.append({**about, **sheet, "outcome": NOT_MEASURED, "reason": str(error)})
             continue
         if measured:
-            found.append({**about, **sheet, "outcome": MEASURED, "data_sources": measured})
+            dates = next((found for found in measured.values() if found), None)
+            found.append({**about, **sheet, "outcome": MEASURED,
+                          "data_sources": list(measured),
+                          **({"dates": dates} if dates else {})})
         else:
             found.append({**about, **sheet, "outcome": UNMATCHED, "columns": columns})
     return found

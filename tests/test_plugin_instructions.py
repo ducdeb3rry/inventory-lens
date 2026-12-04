@@ -252,6 +252,9 @@ def test_the_weekly_checks_measurements_are_shown_as_returned_and_confirmed_by_t
     assert "`data_updates_waiting`" in resume
     assert "**Measured by the Weekly Check.**" in update
     assert "do not measure it again" in update
+    assert "`new_exports_not_confirmed`" in update and "`more_than_one`" in update
+    assert "oldest first" in update
+    assert "Never confirm the newest alone" in update
     assert "`set_weekly_check`" in weekly and "`remove_weekly_check`" in weekly
     assert "never the Workspace folder itself" in weekly
     assert "in that same reply" in weekly

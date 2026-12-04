@@ -92,8 +92,9 @@ def create_server() -> MCPServer:
         Segmentation Plan confirmed, 2 Segmentation Runs", its `weekly_check` (null, or its
         `export_folder` and `last_checked_at`) and the `data_updates_waiting`: each new
         file measured and waiting for the Analyst's Confirmation, with the `data_source` it
-        was measured against and `measured_by` (`weekly_check` or `measure_data_update`);
-        open_workspace gives their measurements. Looking changes nothing."""
+        was measured against and `measured_by` (`weekly_check` or `measure_data_update`),
+        and `new_exports_not_confirmed` as open_workspace gives it; open_workspace gives
+        their measurements. Looking changes nothing."""
         return {
             "folder": str(Path(folder).expanduser().resolve()),
             "default_location": DEFAULT_LOCATION,
@@ -149,7 +150,16 @@ def create_server() -> MCPServer:
         `not_measured`, `field_mapping_reusable`, `if_appended`). Each can be confirmed with
         confirm_data_update as it is, once the Analyst agrees: there is no need to measure it
         again. A file measured against several Data Sources is listed once for each; once
-        it updates one, it stops waiting for the others.
+        it updates one, it stops waiting for the others. Only one measurement waits per Data
+        Source: the latest.
+
+        `new_exports_not_confirmed` lists, per `data_source`, every new export the Weekly
+        Check measured for it (or that waits for it) that is not yet part of the data, oldest
+        first: each `file` with its `first` and `last` date, when it was `measured_at`, and
+        whether it is the measurement `waiting`. `more_than_one` is true when there are
+        several: then only the newest waits, and confirming it alone could leave the older
+        one's days out. Tell the Analyst before proposing anything, and offer to take them
+        oldest first: measure the oldest with measure_data_update, confirm it, then the next.
 
         `weekly_check` is null unless the Analyst set an Export Folder: then it gives the
         `export_folder`, the `day` and `time` it runs, its `scheduled_task`, when it was
@@ -190,6 +200,7 @@ def create_server() -> MCPServer:
             "segmentation_plan": _plan_state(opened),
             "data_update": _data_update(opened),
             "data_updates_waiting": _waiting(opened),
+            "new_exports_not_confirmed": _not_confirmed(opened),
             "weekly_check": _weekly_check(opened),
         }
 
@@ -1499,16 +1510,18 @@ def _measured(
 MEASURED_BY_WEEKLY_CHECK = "weekly_check"
 
 
-def measure_export(workspace: Workspace, record: dict[str, Any]) -> tuple[list[str], list[str]]:
+def measure_export(
+    workspace: Workspace, record: dict[str, Any],
+) -> tuple[dict[str, dict[str, str] | None], list[str]]:
     """The Weekly Check's measuring (ADR-0008): measure the new file `record` describes, as
     measure_data_update does, against every Data Source of the confirmed Field Mapping that
     had the same columns when its Field Mapping was confirmed, and keep each measurement
     waiting for the Analyst's Confirmation. Nothing else in the Workspace changes. Returns
-    the Data Sources it was measured against, in the order they were added, and the file's
-    columns."""
+    the Data Sources it was measured against, in the order they were added, each with the
+    new file's first and last date (None when it has none), and the file's columns."""
     confirmed = _recorded_mapping(workspace)
     columns = data_updates.columns(record)
-    measured = []
+    measured: dict[str, dict[str, str] | None] = {}
     for source in workspace.data_sources():
         name = source["name"]
         if name not in confirmed.records:
@@ -1523,8 +1536,66 @@ def measure_export(workspace: Workspace, record: dict[str, Any]) -> tuple[list[s
         _, kept = _measured(workspace, confirmed, name, parts, baseline,
                             {**record, "name": name}, None)
         workspace.record_data_update_measurement(name, kept, MEASURED_BY_WEEKLY_CHECK)
-        measured.append(name)
+        measured[name] = _new_dates(kept)
     return measured, columns
+
+
+def _new_dates(measured: dict[str, Any]) -> dict[str, str] | None:
+    """The new file's first and last date, as measured."""
+    for part in (measured.get("parts") or {}).values():
+        dates = part.get("dates")
+        if dates:
+            return {"first": dates["new"]["first"], "last": dates["new"]["last"]}
+    for part in ((measured.get("if_appended") or {}).get("parts") or {}).values():
+        if part["new"]["first"]:
+            return {"first": part["new"]["first"], "last": part["new"]["last"]}
+    return None
+
+
+def _not_confirmed(workspace: Workspace) -> list[dict[str, Any]]:
+    """Per Data Source, every new export the Weekly Check measured for it, or that waits
+    for it, that is not yet part of the data, oldest first; which one is the measurement
+    waiting for Confirmation; and whether there is more than one."""
+    registered = {(source["fingerprint"], source.get("sheet"))
+                  for source in workspace.data_sources()}
+    waiting = workspace.data_update_measurements()
+    found: dict[str, dict[tuple[str, str | None], dict[str, Any]]] = {}
+
+    def add(name: str, key: tuple[str, str | None], entry: dict[str, Any]) -> None:
+        if key not in registered:
+            found.setdefault(name, {}).setdefault(key, entry)
+
+    for check in workspace.weekly_check_runs():
+        for file in check.get("files") or []:
+            if file.get("outcome") != "measured":
+                continue
+            dates = file.get("dates") or {}
+            for name in file["data_sources"]:
+                add(name, (file["fingerprint"], file.get("sheet")), {
+                    "file": file["file"], "path": file["path"],
+                    **({"sheet": file["sheet"]} if "sheet" in file else {}),
+                    "first": dates.get("first"), "last": dates.get("last"),
+                    "measured_at": check["checked_at"]})
+    for name, measured in waiting.items():
+        record = measured["record"]
+        dates = _new_dates(measured) or {}
+        add(name, (record["fingerprint"], record.get("sheet")), {
+            "file": Path(record["path"]).name, "path": record["path"],
+            **({"sheet": record["sheet"]} if "sheet" in record else {}),
+            "first": dates.get("first"), "last": dates.get("last"),
+            "measured_at": measured.get("measured_at")})
+    listed = []
+    for name, files in found.items():
+        record = waiting.get(name, {}).get("record") or {}
+        current = (record.get("fingerprint"), record.get("sheet"))
+        ordered = sorted(files.items(), key=lambda item: (
+            item[1]["first"] or "", str(item[1]["measured_at"] or ""), item[1]["file"]))
+        listed.append({
+            "data_source": name,
+            "files": [{**entry, "waiting": key == current} for key, entry in ordered],
+            "more_than_one": len(ordered) > 1,
+        })
+    return listed
 
 
 def _waiting(workspace: Workspace) -> list[dict[str, Any]]:
@@ -2061,12 +2132,13 @@ def _found(workspace: Workspace) -> dict[str, Any]:
                     "file": Path(entry["new"]["path"]).name,
                     "measured_by": entry["measured_by"],
                     "measured_at": entry["measured_at"]} for entry in _waiting(workspace)]
+        not_confirmed = _not_confirmed(workspace)
     except Exception as error:  # a damaged Workspace is still listed, with the problem
         return {
             "workspace": str(workspace.root), "organization": None,
             "last_activity": workspace.last_activity, "data_sources": [],
             "progress": None, "step_reached": f"Unreadable: {error}",
-            "weekly_check": None, "data_updates_waiting": [],
+            "weekly_check": None, "data_updates_waiting": [], "new_exports_not_confirmed": [],
         }
     return {
         "workspace": str(workspace.root),
@@ -2075,15 +2147,18 @@ def _found(workspace: Workspace) -> dict[str, Any]:
         "data_sources": sources,
         "progress": progress,
         "step_reached": _step_reached(progress, stale=bool(plan and plan.get("stale")),
-                                      update=update, waiting=waiting),
+                                      update=update, waiting=waiting,
+                                      not_confirmed=not_confirmed),
         "weekly_check": weekly,
         "data_updates_waiting": waiting,
+        "new_exports_not_confirmed": not_confirmed,
     }
 
 
 def _step_reached(
     progress: dict[str, Any], *, stale: bool, update: dict[str, Any] | None = None,
     waiting: list[dict[str, Any]] | None = None,
+    not_confirmed: list[dict[str, Any]] | None = None,
 ) -> str:
     if update is not None:
         names = " and ".join(entry["data_source"] for entry in update["data_sources"])
@@ -2120,6 +2195,10 @@ def _step_reached(
                                    if entry["measured_by"] == measured_by))
         if files:
             parts.append(f"{' and '.join(files)} {how}, waiting for Confirmation")
+    for exports in not_confirmed or []:
+        if exports["more_than_one"]:
+            parts.append(f"{len(exports['files'])} new exports for {exports['data_source']} "
+                         "not yet confirmed")
     return ", ".join(parts)
 
 

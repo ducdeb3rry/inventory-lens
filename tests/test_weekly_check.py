@@ -528,3 +528,62 @@ async def test_find_workspaces_says_what_waits(
         "measured_by": "weekly_check",
         "measured_at": found["data_updates_waiting"][0]["measured_at"]}]
     assert "measured by the Weekly Check, waiting for Confirmation" in found["step_reached"]
+
+
+def _weekly_movements(tmp_path: Path) -> tuple[Path, Path]:
+    """January 2026's Movements of clean-baseline-3pl as two weekly-ish exports: the 1st to
+    the 15th, and the 16th to the 31st."""
+    month = generate_later_export("clean-baseline-3pl-next-month", tmp_path / "month", seed=1)
+    header, *rows = month.data_sources["movements"].read_text(encoding="utf-8").splitlines()
+    first = tmp_path / "weeks" / "movements_2026_01_a.csv"
+    second = tmp_path / "weeks" / "movements_2026_01_b.csv"
+    first.parent.mkdir()
+    first.write_text("\n".join([header, *(r for r in rows if r < "2026-01-16")]) + "\n",
+                     encoding="utf-8")
+    second.write_text("\n".join([header, *(r for r in rows if r >= "2026-01-16")]) + "\n",
+                      encoding="utf-8")
+    return first, second
+
+
+async def test_every_new_export_not_yet_confirmed_is_reported_with_its_dates(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier
+) -> None:
+    workspace, exports = await _with_weekly_check(engine, tmp_path)
+    first, second = _weekly_movements(tmp_path)
+    _save_attachment(first, exports)
+    weekly_check([workspace])
+    one = await engine.call("open_workspace", workspace=workspace)
+    # The Analyst skips a week: the next export arrives before anything is confirmed.
+    _save_attachment(second, exports)
+
+    weekly_check([workspace])
+
+    checks = _yaml(Path(workspace) / "weekly_check.yaml")["checks"]
+    assert [[found["file"] for found in check["files"]] for check in checks] == [
+        ["movements_2026_01_a.csv"], ["movements_2026_01_b.csv"]]
+    assert [found["dates"] for check in checks for found in check["files"]] == [
+        {"first": "2026-01-01", "last": "2026-01-15"},
+        {"first": "2026-01-16", "last": "2026-01-31"}]
+    (only,) = one["new_exports_not_confirmed"]
+    assert only["more_than_one"] is False
+    opened = await engine.call("open_workspace", workspace=workspace)
+    (exports_of,) = opened["new_exports_not_confirmed"]
+    assert exports_of["data_source"] == "movements"
+    assert exports_of["more_than_one"] is True
+    assert [(f["file"], f["first"], f["last"], f["waiting"]) for f in exports_of["files"]] == [
+        ("movements_2026_01_a.csv", "2026-01-01", "2026-01-15", False),
+        ("movements_2026_01_b.csv", "2026-01-16", "2026-01-31", True)]
+    (waiting,) = opened["data_updates_waiting"]
+    assert Path(waiting["new"]["path"]).name == "movements_2026_01_b.csv"
+    (found,) = (await engine.call("find_workspaces", folder=str(tmp_path)))["workspaces"]
+    assert found["new_exports_not_confirmed"] == opened["new_exports_not_confirmed"]
+    assert "2 new exports for movements not yet confirmed" in found["step_reached"]
+    # Taken oldest first: once the older one is appended, only the newer one is left.
+    await engine.call("measure_data_update", workspace=workspace, data_source="movements",
+                      path=str(exports / "movements_2026_01_a.csv"))
+    await engine.call("confirm_data_update", workspace=workspace, data_source="movements",
+                      how="append")
+    (left,) = (await engine.call("open_workspace", workspace=workspace))[
+        "new_exports_not_confirmed"]
+    assert [f["file"] for f in left["files"]] == ["movements_2026_01_b.csv"]
+    assert left["more_than_one"] is False
