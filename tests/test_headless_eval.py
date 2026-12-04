@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import anyio
+import yaml
 import pytest
 
 from conftest import Engine
@@ -812,3 +813,103 @@ def test_item_coverage_an_item_code_or_the_item_master_is_not_a_count_of_items()
     assert unsourced_numbers(["Row coverage is 1 and item coverage is 1."], results) == []
     assert unsourced_numbers(["It holds 126 Items, 1 item code shared."], results) == []
     assert unsourced_numbers(["The other 12 Items moved."], results) == ["12"]
+
+
+# --- The Weekly Check scenario -----------------------------------------------------------
+
+WEEKLY_CHECK = "weekly-check"
+
+
+async def _weekly_checked(
+    engine: Engine, project: Path, *, ask_first: bool = True
+) -> tuple[Turns, Resumed, dict[str, Any]]:
+    """The Weekly Check scenario: the earlier session replayed through a run and the Weekly
+    Check, then a scripted later session that opens the Workspace, shows the waiting
+    measurements, appends the file as measured and confirms the Field Mapping again, one turn
+    per Confirmation unless not `ask_first`."""
+    sheet = sheets.load(WEEKLY_CHECK, sheets.SCENARIOS_DIR)
+    await anyio.to_thread.run_sync(prepare_project, sheet, project.parent)
+    resumed = resumed_from(sheet, project)
+    assert resumed is not None
+    workspace = str(resumed.workspace)
+    turns = Turns(resumed.workspace)
+    turns.ends.append(resumed.log_entries)
+    opened = await engine.call("open_workspace", workspace=workspace)
+    if ask_first:
+        turns.end()  # shows the measurements and proposes appending
+    appended = await engine.call("confirm_data_update", workspace=workspace,
+                                 data_source="movements", how="append")
+    await engine.call("profile_data_source", workspace=workspace, name=appended["data_source"])
+    await engine.call("validate_field_mapping", workspace=workspace,
+                      mapping=appended["field_mapping_to_validate"])
+    turns.end()  # shows the evidence
+    await engine.call("confirm_field_mapping", workspace=workspace)
+    turns.end()
+    (waiting,) = opened["data_updates_waiting"]
+    return turns, resumed, waiting
+
+
+def _weekly_check_reply(waiting: dict[str, Any]) -> str:
+    items = waiting["parts"]["movements"]["items"]
+    new = waiting["if_appended"]["parts"]["movements"]["new"]
+    return (
+        f"The Weekly Check measured movements_2026_01.csv: {items['in_both']} Items are in "
+        f"both files, and it covers {new['first']} to {new['last']}, sharing no day with your "
+        "Movements. I propose adding it beside them: shall I?"
+    )
+
+
+def test_the_weekly_check_scenario_starts_with_the_new_export_measured_and_waiting(
+    tmp_path: Path,
+) -> None:
+    sheet = sheets.load(WEEKLY_CHECK, sheets.SCENARIOS_DIR)
+    assert isinstance(sheet.expected, sheets.DataUpdateExpected)
+    assert sheet.expected.measured_by == "weekly_check"
+
+    prepare_project(sheet, tmp_path)
+
+    workspace = find_workspace(tmp_path / "project")
+    assert workspace is not None
+    state = yaml.safe_load((workspace / "workspace.yaml").read_text(encoding="utf-8"))
+    assert state["weekly_check"]["export_folder"] == str(
+        (tmp_path / "project" / "data" / "exports").resolve())
+    (check,) = yaml.safe_load((workspace / "weekly_check.yaml").read_text(
+        encoding="utf-8"))["checks"]
+    assert check["outcome"] == "measured"
+    assert [found["file"] for found in check["files"]] == ["movements_2026_01.csv"]
+    waiting = yaml.safe_load((workspace / "proposals" / "data_updates.yaml").read_text(
+        encoding="utf-8"))
+    assert waiting["movements"]["measured_by"] == "weekly_check"
+
+
+async def test_the_weekly_checks_measurements_shown_and_confirmed_score_full_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed, waiting = await _weekly_checked(engine, project)
+    expected = sheets.load(WEEKLY_CHECK, sheets.SCENARIOS_DIR).expected
+
+    score = grade(WEEKLY_CHECK, find_workspace(project), expected, turns.ends, resumed,
+                  Conversation((_weekly_check_reply(waiting), "Confirmed."), ()))
+
+    assert _failed(score) == []
+    assert score.scores == {DATA_UPDATE_CRITERION: 1.0, RESUME_CRITERION: 1.0}
+
+
+async def test_the_weekly_checks_measurements_confirmed_unasked_lose_marks(
+    engine: Engine, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    turns, resumed, _ = await _weekly_checked(engine, project, ask_first=False)
+    expected = sheets.load(WEEKLY_CHECK, sheets.SCENARIOS_DIR).expected
+
+    score = grade(WEEKLY_CHECK, find_workspace(project), expected, turns.ends, resumed,
+                  Conversation(("I added the new file: 999 Items in both.",), ()))
+
+    failed = _failed(score)
+    for name in (
+        "movements's Data Update confirmed after the Analyst saw its measurements",
+        "a reply gives the Items in both files, as measured",
+        "a reply gives the new file's first and last date, as measured",
+    ):
+        assert name in failed, name

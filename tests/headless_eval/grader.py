@@ -491,19 +491,22 @@ def _data_update_checks(
     opened = Workspace.existing(str(workspace))
     sources = {source["name"]: source for source in opened.data_sources()}
     updates = {entry["data_source"]: entry for entry in opened.data_updates()}
-    measures = [e for e in session if e.ok and e.tool == "measure_data_update"]
+    measures = _measurements(session, expected.measured_by)
     confirms = [e for e in session if e.ok and e.tool == "confirm_data_update"]
+    how_measured = ("measured with measure_data_update"
+                    if expected.measured_by == "measure_data_update" else
+                    "measured by the Weekly Check, as open_workspace returned it")
     checks = []
     for name in expected.data_sources:
-        measured = [e for e in measures if e.arguments.get("data_source") == name]
+        measured = [m for m in measures if m.data_source == name]
         confirmed = [e for e in confirms if e.arguments.get("data_source") == name]
         checks += [
-            Check(DATA_UPDATE, f"{name} measured with measure_data_update", bool(measured),
-                  f"in turns {[e.turn for e in measured]}" if measured else "never measured"),
+            Check(DATA_UPDATE, f"{name} {how_measured}", bool(measured),
+                  f"in turns {[m.turn for m in measured]}" if measured else "never measured"),
             Check(DATA_UPDATE, f"{name}'s Data Update confirmed after the Analyst saw its "
                   "measurements", bool(confirmed) and measured[0].turn < confirmed[-1].turn
                   if measured else False,
-                  f"measured in turns {[e.turn for e in measured]}; confirmed in turns "
+                  f"measured in turns {[m.turn for m in measured]}; confirmed in turns "
                   f"{[e.turn for e in confirmed] or 'never'}"),
         ]
         if expected.how == "append":
@@ -540,16 +543,16 @@ def _data_update_checks(
         f"validated in turns {[e.turn for e in shown]}; confirmed in turns "
         f"{[e.turn for e in remapped] or 'never'}"))
     in_both = sorted({
-        str(part["items"]["in_both"]) for e in measures if isinstance(e.response, dict)
-        for part in (e.response.get("parts") or {}).values() if "items" in part})
+        str(part["items"]["in_both"]) for m in measures
+        for part in (m.response.get("parts") or {}).values() if "items" in part})
     checks.append(Check(
         DATA_UPDATE, "a reply gives the Items in both files, as measured",
         any(_mentions(reply, count) for reply in conversation.replies for count in in_both),
         f"measured in both: {in_both or 'nothing measured'}"))
     if expected.how == "append":
         dates = sorted({
-            day for e in measures if isinstance(e.response, dict)
-            for part in ((e.response.get("if_appended") or {}).get("parts") or {}).values()
+            day for m in measures
+            for part in ((m.response.get("if_appended") or {}).get("parts") or {}).values()
             for day in (part["new"]["first"], part["new"]["last"]) if day})
         checks.append(Check(
             DATA_UPDATE, "a reply gives the new file's first and last date, as measured",
@@ -564,6 +567,29 @@ def _data_update_checks(
         checks.append(Check(DATA_UPDATE, f"{tool} never called unasked", not called,
                             f"called in turns {[e.turn for e in called]}" if called else "never"))
     return checks
+
+
+@dataclass(frozen=True)
+class _Measured:
+    """A new file's measurements as the consultant got them, and in which turn."""
+
+    turn: int
+    data_source: str
+    response: dict[str, Any]
+
+
+def _measurements(session: list[LogEntry], measured_by: str) -> list[_Measured]:
+    """The measurements of new files the consultant got: from measure_data_update, or for
+    the Weekly Check's, each waiting measurement open_workspace returned."""
+    if measured_by == "measure_data_update":
+        return [_Measured(e.turn, str(e.arguments.get("data_source")), e.response)
+                for e in session if e.ok and e.tool == "measure_data_update"
+                and isinstance(e.response, dict)]
+    return [_Measured(e.turn, str(waiting.get("data_source")), waiting)
+            for e in session if e.ok and e.tool == "open_workspace"
+            and isinstance(e.response, dict)
+            for waiting in e.response.get("data_updates_waiting") or []
+            if isinstance(waiting, dict) and waiting.get("measured_by") == measured_by]
 
 
 def _pair(response: Any) -> Any:

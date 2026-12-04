@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 inventory-lens-mcp = "inventory_lens.server:main"
+inventory-lens-weekly-check = "inventory_lens.weekly_check:main"
 
 [dependency-groups]
 dev = [

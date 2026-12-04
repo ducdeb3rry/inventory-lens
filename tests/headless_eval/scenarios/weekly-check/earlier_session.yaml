@@ -1,0 +1,70 @@
+# What the earlier session did, replayed through the engine before the conversation starts:
+# Discovery completed, the drafted Segmentation Plan confirmed and run once, on calendar
+# 2025's Movements, and the Weekly Check set with the Export Folder data/exports/, where the
+# Analyst's mail rule saves the WMS exports. Afterwards January 2026's Movements arrived
+# there as a file of their own (`later_export`), and the Weekly Check, run once without any
+# LLM, measured it as a Data Update waiting for the Analyst's Confirmation. The resumed
+# session starts when the Analyst opens the Workspace after its notification.
+workspace: inventory-lens
+organization: Linh's 3PL warehouse
+field_mapping:
+  item_master:
+    data_source: item_master
+    columns: {client: client, item_code: item_code, description: description,
+              category: category, unit_cost: unit_cost}
+  movements:
+    data_source: movements
+    columns: {date: movement_date, client: client, item_code: item_code,
+              movement_type: movement_type, quantity: quantity, order_ref: order_ref,
+              order_line: order_line}
+    movement_types: {PICK: pick, RCV: receipt}
+interview_answers:
+- topic: objectives
+  answer: Re-slot the pick faces so that the fastest-moving Items sit in the golden zone,
+    cutting picker travel; and set how often each Item is cycle counted.
+- topic: operating_model
+  answer: One shared warehouse operated for three Clients (ACME, BOREAL and CASCADE), all
+    picked from the same pick faces.
+- topic: target_kpis
+  answer: Pick rate and inventory record accuracy.
+  target_kpis:
+  - {name: pick rate, target: 120 order lines per picker-hour}
+  - {name: inventory record accuracy, target: 99.5%}
+- topic: preferences
+  answer: Keep the Defaults, ranking Items warehouse-wide by units picked.
+topic_statuses:
+- topic: client_service_commitments
+  status: not_applicable
+  reason: No Client's contract makes some Items more critical than others.
+segmentation_run: true
+# The language the Analyst chose for classes.xlsx before the run.
+output_language: english
+# The Weekly Check the Analyst set after the run: its Export Folder, under the project's
+# data/ folder, and its schedule. It is run once after the later export arrives.
+weekly_check:
+  export_folder: exports
+  day: monday
+  time: "08:00"
+# The next month's Movements, saved into the Export Folder: movements_2026_01.csv, the same
+# Clients and Items, from 2026-01-01 to 2026-01-31, in the same columns, sharing no day with
+# 2025.
+later_export:
+  data: clean-baseline-3pl-next-month
+  folder: exports
+# Tools whose steps are finished and stay finished after a Data Update: calling one again in
+# the resumed session redoes a step. Profiling and the Field Mapping are done again.
+finished_steps:
+- acknowledge_notice
+- record_interview_answer
+- set_output_language
+- run_segmentation
+- set_weekly_check
+answered_topics:
+- objectives
+- operating_model
+- target_kpis
+- preferences
+# The Weekly Check already measured the new file: once the Analyst agrees, it is confirmed as
+# it was measured.
+next_step:
+- confirm_data_update
