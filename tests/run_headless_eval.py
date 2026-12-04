@@ -45,7 +45,7 @@ from headless_eval.parallel import Say, attempt_folder, evaluate, jobs_argument,
 from headless_eval.plugin import PLUGIN_ROOT, Usage, default_uv_cache, oauth_token, plugin_from_checkout
 from headless_eval.report import RunOutcome, as_dict, as_markdown
 from headless_eval.runner import (
-    CLAUDE_P, DRIVERS, Caps, make_plugin, prepare_project, run_organization)
+    AGENT_SDK, DRIVERS, Caps, make_plugin, prepare_project, run_organization)
 
 DEFAULT_BASE = "origin/main"
 
@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
                         choices=sheets.available(sheets.SCENARIOS_DIR),
                         help="a scenario, such as resuming an earlier session; repeat for "
                              "several, alongside --org or alone")
-    parser.add_argument("--driver", choices=DRIVERS, default=CLAUDE_P,
+    parser.add_argument("--driver", choices=DRIVERS, default=AGENT_SDK,
                         help="how the plugin is driven: agent-sdk (the simulated Analyst "
                              "answers the engine's dialogs) or claude-p (default: %(default)s)")
     parser.add_argument("--plugin-model", default=os.environ.get(
