@@ -3,7 +3,9 @@ with a Workspace part-way through Discovery, or after a Segmentation Run, as an 
 coming back would find it.
 
 The earlier session runs in-process against this checkout's engine, with no model: it
-does exactly what the scenario's `earlier_session.yaml` says, through the MCP tools.
+does exactly what the scenario's `earlier_session.yaml` says, through the MCP tools, and the
+Analyst of that session accepts every dialog the engine shows them (ADR-0006), as they gave
+each Confirmation then.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ from typing import Any
 
 import anyio
 from mcp import Client
+from mcp.client.context import ClientRequestContext
+from mcp.types import ElicitRequestParams, ElicitResult, ErrorData
 
 from inventory_lens.server import create_server
 from synthetic import generate, generate_later_export
@@ -33,9 +37,20 @@ def replay_earlier_session(earlier: dict[str, Any], project: Path, seed: int,
     return workspace
 
 
+async def _accept(
+    context: ClientRequestContext, params: ElicitRequestParams
+) -> ElicitResult | ErrorData:
+    """The earlier session's Analyst accepts the engine's dialog, its confirm box ticked and
+    every other field as the dialog fills it in."""
+    schema = dict(getattr(params, "requested_schema", {}) or {})
+    content = {name: spec["default"] for name, spec in (schema.get("properties") or {}).items()
+               if isinstance(spec, dict) and "default" in spec}
+    return ElicitResult(action="accept", content={**content, "confirm": True})
+
+
 async def _replay(earlier: dict[str, Any], workspace: Path, sources: dict[str, Path]) -> None:
     path = str(workspace)
-    async with Client(create_server()) as client:
+    async with Client(create_server(), elicitation_callback=_accept) as client:
         async def call(tool: str, **arguments: Any) -> None:
             result = await client.call_tool(tool, arguments)
             if result.is_error:

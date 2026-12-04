@@ -29,6 +29,8 @@ PROPOSED, CONFIRMED = "proposed", "confirmed"
 
 # What a Criticality Rule's condition may name: what an Item is to its Client.
 CONDITIONS = ("client", "category")
+# Where the Interview record keeps when and how the Analyst confirmed the rules.
+RULES_CONFIRMATION = "criticality_rules_confirmation"
 HANDLING_ATTRIBUTES = "handling_attributes"
 _RULE_KEYS = ("condition", "ved_class", "commitment")
 _PROPOSAL_KEYS = ("client", "item_code", "ved_class", "basis")
@@ -103,6 +105,7 @@ class Entry:
     proposed_class: str | None = None  # the class proposed, when the Analyst corrected it
     proposed_at: str | None = None
     confirmed_at: str | None = None
+    confirmed_via: str | None = None  # how the Analyst confirmed it; not recorded before 0.4.0
 
     @property
     def key(self) -> tuple[str, str]:
@@ -115,7 +118,7 @@ class Entry:
         return cls(
             str(data["client"]), str(data["item_code"]), str(data["ved_class"]),
             str(data["source"]), str(data["status"]), text("basis"), text("proposed_class"),
-            text("proposed_at"), text("confirmed_at"),
+            text("proposed_at"), text("confirmed_at"), text("confirmed_via"),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -128,6 +131,8 @@ class Criticality:
 
     rules: tuple[Rule, ...] = ()
     entries: tuple[Entry, ...] = ()
+    # When and how the Analyst confirmed the rules; not recorded before 0.4.0.
+    rules_confirmation: dict[str, str] | None = None
 
     @classmethod
     def read(cls, record: dict[str, Any]) -> Criticality:
@@ -139,6 +144,9 @@ class Criticality:
                 for rule in record.get("criticality_rules", [])
             ),
             entries=tuple(Entry.read(entry) for entry in record.get("ved_classes", [])),
+            rules_confirmation=(
+                {str(k): str(v) for k, v in record[RULES_CONFIRMATION].items()}
+                if isinstance(record.get(RULES_CONFIRMATION), dict) else None),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -146,6 +154,8 @@ class Criticality:
         stored: dict[str, Any] = {}
         if self.rules:
             stored["criticality_rules"] = [rule.as_dict() for rule in self.rules]
+            if self.rules_confirmation is not None:
+                stored[RULES_CONFIRMATION] = dict(self.rules_confirmation)
         if self.entries:
             stored["ved_classes"] = [entry.as_dict() for entry in self.entries]
         return stored
@@ -401,11 +411,12 @@ def propose(
 
 
 def confirm(
-    criticality: Criticality, classes: VedClasses, given: Any, at: str
+    criticality: Criticality, classes: VedClasses, given: Any, at: str,
+    confirmed_via: str | None = None,
 ) -> Criticality:
-    """`criticality` with the VED classes the Analyst confirmed. A class that agrees with
-    the Item's proposal confirms the proposal; any other class is the Analyst's label, which
-    wins over a rule and settles rules that disagree."""
+    """`criticality` with the VED classes the Analyst confirmed, and how they confirmed
+    them. A class that agrees with the Item's proposal confirms the proposal; any other
+    class is the Analyst's label, which wins over a rule and settles rules that disagree."""
     problems: list[str] = []
     confirmed = []
     for item, entry in _items(given, _CONFIRMATION_KEYS, "Confirmation", classes, problems):
@@ -413,18 +424,20 @@ def confirm(
         stored = item.entry
         if stored is not None and stored.source == PROPOSAL:
             if ved_class == stored.ved_class:
-                confirmed.append(replace(stored, status=CONFIRMED, confirmed_at=at))
+                confirmed.append(replace(stored, status=CONFIRMED, confirmed_at=at,
+                                         confirmed_via=confirmed_via))
             else:
                 confirmed.append(replace(
                     stored, ved_class=ved_class, source=ANALYST_LABEL, status=CONFIRMED,
                     proposed_class=stored.ved_class, confirmed_at=at,
+                    confirmed_via=confirmed_via,
                 ))
         elif stored is None and item.source == RULE and item.ved_class == ved_class:
             continue  # the rule already gives it this class
         else:
             confirmed.append(Entry(
                 item.item.client, item.item.item_code, ved_class, ANALYST_LABEL, CONFIRMED,
-                confirmed_at=at,
+                confirmed_at=at, confirmed_via=confirmed_via,
             ))
     if problems:
         raise CriticalityError("The Confirmations are refused. " + " ".join(problems))
@@ -485,4 +498,4 @@ def _is_text(value: Any) -> bool:
 
 
 def without_rules(criticality: Criticality) -> Criticality:
-    return replace(criticality, rules=())
+    return replace(criticality, rules=(), rules_confirmation=None)

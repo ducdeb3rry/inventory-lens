@@ -88,6 +88,7 @@ class TopicEntry:
     answers: tuple[Answer, ...] = ()
     reason: str | None = None  # why it was marked, for a status other than covered
     marked_at: str | None = None
+    confirmed_via: str | None = None  # how the Analyst confirmed an inference from data
 
     def as_dict(self) -> dict[str, Any]:
         entry: dict[str, Any] = {"status": self.status}
@@ -96,6 +97,8 @@ class TopicEntry:
         if self.reason is not None:
             entry["reason"] = self.reason
             entry["marked_at"] = self.marked_at
+        if self.confirmed_via is not None:
+            entry["confirmed_via"] = self.confirmed_via
         return entry
 
 
@@ -125,6 +128,7 @@ class Record:
                     ),
                     reason=entry.get("reason"),
                     marked_at=entry.get("marked_at"),
+                    confirmed_via=entry.get("confirmed_via"),
                 )
                 for name, entry in data.get("topics", {}).items()
             },
@@ -182,13 +186,18 @@ def record_answer(
 
 
 def record_criticality_rules(
-    record: Record, answer: str, rules: tuple[Rule, ...], at: str
+    record: Record, answer: str, rules: tuple[Rule, ...], at: str,
+    confirmed_via: str | None = None,
 ) -> Record:
     """Add `answer` to the client_service_commitments topic, mark it covered, and replace
-    the Criticality Rules with `rules`, which capture it."""
+    the Criticality Rules with `rules`, which capture it, recording when and how the
+    Analyst confirmed them."""
     answer = required_text(answer, "The answer")
     updated = _covered(record, CLIENT_SERVICE_COMMITMENTS, answer, at)
-    return replace(updated, criticality=replace(updated.criticality, rules=rules))
+    confirmation = ({"confirmed_at": at, "confirmed_via": confirmed_via}
+                    if confirmed_via is not None else None)
+    return replace(updated, criticality=replace(
+        updated.criticality, rules=rules, rules_confirmation=confirmation))
 
 
 def with_criticality(record: Record, criticality: Criticality) -> Record:
@@ -209,6 +218,7 @@ def set_status(
     at: str,
     *,
     require_current_data: Callable[[], object],
+    confirmed_via: str | None = None,
 ) -> Record:
     """Mark `topic` not applicable or inferred from data, with the reason. Inferring from
     data calls `require_current_data`, which refuses unless the data has been mapped and
@@ -233,7 +243,7 @@ def set_status(
         require_current_data()
     entry = record.topics.get(topic)
     answers = entry.answers if entry is not None else ()
-    updated = record._with_topic(topic, TopicEntry(status, answers, reason, at))
+    updated = record._with_topic(topic, TopicEntry(status, answers, reason, at, confirmed_via))
     if topic == TARGET_KPIS:
         updated = replace(updated, target_kpis=())
     if topic == CLIENT_SERVICE_COMMITMENTS:

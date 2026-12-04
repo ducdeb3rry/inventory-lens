@@ -123,10 +123,12 @@ class Workspace:
         except (ValueError, KeyError, TypeError):
             return None
 
-    def acknowledge_notice(self) -> None:
+    def acknowledge_notice(self, confirmed_via: str) -> None:
+        """Record the Analyst's agreement to the notice, and how they gave it."""
         state = self._read_yaml(self._state_file)
         if not state["notice"]["acknowledged"]:
-            state["notice"] = {"acknowledged": True, "acknowledged_at": now()}
+            state["notice"] = {"acknowledged": True, "acknowledged_at": now(),
+                               "confirmed_via": confirmed_via}
             self._write_yaml(self._state_file, state)
 
     def record_data_sources(self, records: list[dict[str, Any]]) -> None:
@@ -175,6 +177,7 @@ class Workspace:
 
     def confirm_data_update(
         self, record: dict[str, Any], replaced: dict[str, Any], measured: dict[str, Any],
+        confirmed_via: str,
     ) -> dict[str, Any]:
         """Replace the Data Source named in `record` with the file `record` describes,
         keeping its name; record the Data Update and withdraw what the Analyst confirmed
@@ -189,6 +192,7 @@ class Workspace:
             "data_source": name,
             "how": "replaced",
             "confirmed_at": now(),
+            "confirmed_via": confirmed_via,
             "replaced": {"path": replaced["path"], "fingerprint": replaced["fingerprint"]},
             "by": _file(record),
             "measured": {key: measured[key] for key in ("columns", "parts")},
@@ -197,6 +201,7 @@ class Workspace:
     def append_data_source(
         self, record: dict[str, Any], measured_for: str, appended_to: list[str],
         parts: list[str], measured: dict[str, Any], overlapping_days: str | None,
+        confirmed_via: str,
     ) -> dict[str, Any]:
         """Register the file `record` describes as a new Data Source, appended to the
         Data Sources `appended_to` of `parts`, after them: a Data Update of another kind.
@@ -208,6 +213,7 @@ class Workspace:
             "data_source": record["name"],
             "how": "appended",
             "confirmed_at": now(),
+            "confirmed_via": confirmed_via,
             "appended_to": list(appended_to),
             "parts": list(parts),
             "by": _file(record),
@@ -345,12 +351,14 @@ class Workspace:
             )
         return self._read_yaml(self._proposal_file)
 
-    def confirm_field_mapping(self, proposal: dict[str, Any]) -> dict[str, Any]:
-        """Store the validated `proposal` as the Data Landscape's Field Mapping."""
+    def confirm_field_mapping(self, proposal: dict[str, Any], confirmed_via: str) -> dict[str, Any]:
+        """Store the validated `proposal` as the Data Landscape's Field Mapping, with how
+        the Analyst confirmed it."""
         self.reopen_discovery()
         landscape = self.data_landscape()
         landscape["field_mapping"] = {
             "confirmed_at": now(),
+            "confirmed_via": confirmed_via,
             "mapping": proposal["field_mapping"],
             "data_sources": proposal["data_sources"],
             "evidence": proposal["evidence"],
@@ -372,11 +380,13 @@ class Workspace:
             )
         return self._read_yaml(self._summary_file)
 
-    def confirm_data_landscape(self, summary: dict[str, Any]) -> dict[str, Any]:
-        """Store `summary` as the Data Landscape the Analyst confirmed."""
+    def confirm_data_landscape(self, summary: dict[str, Any], confirmed_via: str) -> dict[str, Any]:
+        """Store `summary` as the Data Landscape the Analyst confirmed, with how they
+        confirmed it."""
         landscape = self.data_landscape()
         confirmation = {key: value for key, value in summary.items() if key != "summarized_at"}
-        landscape["confirmation"] = {"confirmed_at": now(), **confirmation}
+        landscape["confirmation"] = {"confirmed_at": now(), "confirmed_via": confirmed_via,
+                                     **confirmation}
         self._write_yaml(self._landscape_file, landscape)
         self._summary_file.unlink(missing_ok=True)
         return dict(landscape["confirmation"])
@@ -430,14 +440,17 @@ class Workspace:
             )
         return plan
 
-    def confirm_plan(self, digest: str) -> dict[str, Any]:
+    def confirm_plan(self, digest: str, confirmed_via: str) -> dict[str, Any]:
         """Mark the plan confirmed, remembering the `digest` of what the Analyst confirmed
-        so that an edit to the file afterwards can be told apart."""
+        so that an edit to the file afterwards can be told apart, and how they confirmed
+        it. A Confirmation recorded before 0.4.0 has only the digest."""
         plan = self.plan()
         plan["status"] = "confirmed"
         plan["confirmed_at"] = now()
         state = self._read_yaml(self._state_file)
-        state["segmentation_plan"] = {"confirmed_digest": digest}
+        state["segmentation_plan"] = {"confirmed_digest": digest,
+                                      "confirmed_at": plan["confirmed_at"],
+                                      "confirmed_via": confirmed_via}
         # A plan confirmed on the current data completes any Data Update in progress.
         state.pop("data_update", None)
         self._write_yaml(self._state_file, state)
@@ -458,10 +471,12 @@ class Workspace:
         overrides: dict[str, str],
         class_policies: dict[str, Any] | None = None,
         output_language: str = output_text.DEFAULT,
+        requested_via: str | None = None,
     ) -> str:
         """Keep a Segmentation Run in a new folder under runs/, numbered 0001, 0002, ...:
         the classes as CSV and as Excel in `output_language`, the Class Summary, a frozen copy
-        of the plan and the Analyst's `overrides` of Infeasible verdicts it ran with."""
+        of the plan, the Analyst's `overrides` of Infeasible verdicts it ran with, and how
+        the Analyst requested it."""
         runs = self.root / "runs"
         runs.mkdir(parents=True, exist_ok=True)
         numbers = [int(path.name) for path in runs.iterdir() if path.name.isdigit()]
@@ -484,6 +499,7 @@ class Workspace:
             "data_sources": plan["data_sources"],
             "overrides": overrides,
             "output_language": output_language,
+            **({"requested_via": requested_via} if requested_via is not None else {}),
             **({"policy_library_version": class_policies["policy_library_version"]}
                if class_policies is not None else {}),
         })
