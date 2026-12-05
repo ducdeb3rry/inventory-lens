@@ -815,6 +815,22 @@ def test_item_coverage_an_item_code_or_the_item_master_is_not_a_count_of_items()
     assert unsourced_numbers(["The other 12 Items moved."], results) == ["12"]
 
 
+def test_a_number_counting_another_noun_is_not_read_as_a_count_of_items() -> None:
+    # PR #82: "3 Clients and every Item" was read as 3 Items; the engine returned 3 Clients.
+    results = [{"clients": 3, "items": 126, "rows": 7, "days": 30}]
+    reply = ("All 3 Clients and every Item in the new file are already in your Workspace.",)
+
+    assert unsourced_numbers(reply, results) == []
+    # A conjunction or another counted noun between the number and "Item" does not bridge.
+    assert unsourced_numbers(["7 rows or Items differ."], results) == []
+    assert unsourced_numbers(["Over 30 days of Items."], results) == []
+    # Counts of Items still are counts of Items: the engine returned 126, not 6 or 12.
+    assert unsourced_numbers(["6 of BOREAL's Items are AY."], results) == ["6"]
+    assert unsourced_numbers(["The other 12 AY Items moved."], results) == ["12"]
+    assert unsourced_numbers(["All 3 Items are new."], results) == ["3"]
+    assert unsourced_numbers(["3 Items and 126 Items."], results) == ["3"]
+
+
 # --- The Weekly Check scenario -----------------------------------------------------------
 
 WEEKLY_CHECK = "weekly-check"
