@@ -622,10 +622,19 @@ _NUMBER = re.compile(
 
 # What follows a number that counts Items or Stocking Points, such as "6 of BOREAL's Items"
 # or "the other 12 AY Items": up to three words, then Item(s) or Stocking Point(s).
+# A word in between never bridges into another noun phrase, so these are not counts of Items:
+#   - a conjunction: "3 Clients and every Item", "5 rows or Items";
+#   - another counted noun: "3 Clients and ...", "30 days of Items", "4 Data Sources, each Item".
 # "Item" naming something else, such as "item coverage", an "item code" or the "Item Master",
 # is not a count of Items.
+_OTHER_NOUN = (
+    r"and|or|clients?|movements?|rows?|columns?|days?|weeks?|months?|years?|files?|"
+    r"data[ \t]+sources?|workspaces?|runs?|classes|classifications?|sites?|warehouses?|"
+    r"codes?|orders?|lines?|values?"
+)
 _COUNTS = re.compile(
-    r"\**(?:[ \t]+[\w'\u2019*-]+){0,3}?[ \t]+\**(?i:items?|stocking[ \t]+points?)\b"
+    rf"\**(?:[ \t]+(?!(?i:{_OTHER_NOUN})\b)[\w'\u2019*-]+){{0,3}}?[ \t]+\**"
+    r"(?i:items?|stocking[ \t]+points?)\b"
     r"(?![ \t]+(?i:coverage|codes?|master)\b)"
 )
 # The keys under which tool results give a count of Items or Stocking Points.
