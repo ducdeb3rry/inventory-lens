@@ -589,6 +589,50 @@ async def test_every_new_export_not_yet_confirmed_is_reported_with_its_dates(
     assert left["more_than_one"] is False
 
 
+async def test_the_weekly_checks_measurement_reports_a_missing_week_as_a_gap(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier
+) -> None:
+    workspace, exports = await _with_weekly_check(engine, tmp_path)
+    month = generate_later_export("clean-baseline-3pl-next-month", tmp_path / "month", seed=1)
+    header, *rows = month.data_sources["movements"].read_text(encoding="utf-8").splitlines()
+    # The export of the week of 2026-01-01 never reached the Export Folder.
+    late = tmp_path / "late" / "movements_2026_01_09.csv"
+    late.parent.mkdir()
+    late.write_text("\n".join([header, *(r for r in rows if r >= "2026-01-09")]) + "\n",
+                    encoding="utf-8")
+    _save_attachment(late, exports)
+
+    weekly_check([workspace])
+
+    opened = await engine.call("open_workspace", workspace=workspace)
+    measured = await engine.call("measure_data_update", workspace=workspace,
+                                 data_source="movements", path=str(exports / late.name))
+    (waiting,) = opened["data_updates_waiting"]
+    part = waiting["if_appended"]["parts"]["movements"]
+    assert part["current"] == [
+        {"data_source": "movements", "first": "2025-01-01", "last": "2025-12-31"}]
+    assert part["gap"] == {"first": "2026-01-01", "last": "2026-01-08", "days": 8}
+    assert part["longest_gap_in_current_data_days"] == 0
+    # The same measurement the Analyst's own measure_data_update gives.
+    assert waiting["if_appended"] == measured["if_appended"]
+
+
+async def test_the_weekly_checks_measurement_of_the_next_export_has_no_gap(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier
+) -> None:
+    workspace, exports = await _with_weekly_check(engine, tmp_path)
+    month = generate_later_export("clean-baseline-3pl-next-month", tmp_path / "month", seed=1)
+    _save_attachment(month.data_sources["movements"], exports)
+
+    weekly_check([workspace])
+
+    (waiting,) = (await engine.call("open_workspace", workspace=workspace))[
+        "data_updates_waiting"]
+    part = waiting["if_appended"]["parts"]["movements"]
+    assert "gap" not in part
+    assert part["longest_gap_in_current_data_days"] == 0
+
+
 # --- the number of columns, as the engine counts them ----------------------------------------
 
 

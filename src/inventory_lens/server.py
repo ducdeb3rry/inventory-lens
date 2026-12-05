@@ -386,7 +386,13 @@ def create_server() -> MCPServer:
         file shares with them and their `ranges`, the `rows_left_out` of theirs on those
         days, the `new_rows` there and how many look `identical_rows` (the same value in
         every mapped column). Appended, the new file is the newer file: added after them,
-        its rows are kept for those days and theirs left out.
+        its rows are kept for those days and theirs left out. When days are missing
+        between the part's current last date and the new file's first date, `gap` gives
+        them (`first`, `last` and `days`, the days strictly between the two dates); it is
+        absent when the new file starts the day after, or overlaps. Beside it,
+        `longest_gap_in_current_data_days` is the most days strictly between two
+        consecutive dates the part's current data holds. The engine reports a gap as a
+        fact and never judges it: Movements can skip days.
 
         The engine only measures. From these measurements, propose to the Analyst whether
         the file is a Data Update of this organization's data or another organization's,
