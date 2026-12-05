@@ -386,7 +386,21 @@ def measure_append(
     """Measure appending the `new` file to the `current` Data Sources of `part`: each
     file's first and last date, and the overlap: the days the new file shares with them
     (as date ranges), the rows of theirs it would leave out on those days, its own rows
-    there, and how many of those look identical to theirs."""
+    there, and how many of those look identical to theirs.
+
+    Two facts about missing days (never a judgement: Movements can skip days, such as
+    weekends and holidays, and the Analyst decides what a gap means). A "day" is a
+    calendar date of the part's date column, read as the Canonical Model reads it.
+    - `gap`, only when the new file's first date is more than one day after the current
+      data's last date: the days strictly between those two dates, as `first` (the day
+      after the current last date), `last` (the day before the new first date) and
+      `days`. A new file starting the day after the current last date has no gap, and
+      neither has one that starts on or before it (it overlaps), or lies wholly before the
+      current data.
+    - `longest_gap_in_current_data_days`: the most days strictly between two consecutive
+      dates the current data of the part holds, across all of its Data Sources (0 when
+      it holds no two dates, or a row on every day). It is the yardstick a `gap` is
+      read against, and is always given."""
     with duckdb.connect() as con:
         read_files(con, current, "current", part.columns, part.date_format)
         read_files(con, [new], "new", part.columns, part.date_format)
@@ -410,6 +424,7 @@ def measure_append(
         if new_first is None:
             result["overlap"] = None
             return result
+        result.update(_gaps(con, day, new_first))
         shared = _merged([found for first, last in by_file.values()
                           if (found := _shared((0, first, last), (0, new_first, new_last)))])
         within = " OR ".join(
@@ -426,6 +441,28 @@ def measure_append(
             "identical_rows": identical_rows(con, part.columns, left_out, on_those_days),
         }
         return result
+
+
+def _gaps(con: duckdb.DuckDBPyConnection, day: str, new_first: date) -> dict[str, Any]:
+    """`gap` (only when there is one) and `longest_gap_in_current_data_days`, as
+    `measure_append` defines them, from the dates of the rows the current Data Sources
+    keep (the view `current_kept`) and the new file's first date. `day` is the quoted
+    date column."""
+    dates = [row[0] for row in con.execute(
+        f"SELECT DISTINCT {day} FROM current_kept WHERE {day} IS NOT NULL ORDER BY 1"
+    ).fetchall()]
+    measured: dict[str, Any] = {
+        "longest_gap_in_current_data_days": max(
+            ((later - earlier).days - 1 for earlier, later in zip(dates, dates[1:])),
+            default=0),
+    }
+    if dates and (days := (new_first - dates[-1]).days - 1) > 0:
+        measured["gap"] = {
+            "first": (dates[-1] + timedelta(days=1)).isoformat(),
+            "last": (new_first - timedelta(days=1)).isoformat(),
+            "days": days,
+        }
+    return measured
 
 
 def identical_rows(

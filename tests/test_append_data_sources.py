@@ -560,3 +560,160 @@ async def test_stock_snapshots_are_appended_from_several_files_too(
         "identical_rows": 1,
     }]
     assert "stock_snapshots" in refused and "keep_newer_file" in refused
+
+
+# --- The gap between the current data and an appended file ----------------------------------
+#
+# The engine reports the days strictly between the current last date and the new file's first
+# date as a fact (`gap`), beside `longest_gap_in_current_data_days`, the longest run of missing
+# days between two consecutive dates inside the current data of that part. It never judges
+# the gap and refuses nothing: Movements can skip days.
+
+
+def _from(path: Path, start: str, end: str = "9999") -> list[list[str]]:
+    """The rows of `path` dated from `start` to `end`, both included."""
+    return [row for row in _rows(path) if start <= row[0] <= end]
+
+
+async def _measure_after(
+    engine: Engine, tmp_path: Path, current: list[list[str]], new: list[list[str]],
+) -> tuple[str, dict[str, Any], Path]:
+    """A Workspace whose Movements are the rows `current` (a Data Source `movements`), and
+    the measurement of appending a file of the rows `new` to it."""
+    baseline = _baseline(tmp_path)
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    await engine.call("register_data_source", workspace=workspace,
+                      path=str(baseline["item_master"]))
+    await engine.call("register_data_source", workspace=workspace, name="movements",
+                      path=str(_write(tmp_path / "split" / "current.csv", current)))
+    await engine.call("validate_field_mapping", workspace=workspace, mapping=BASELINE_MAPPING)
+    await engine.call("confirm_field_mapping", workspace=workspace)
+    appended = _write(tmp_path / "split" / "new.csv", new)
+    measured = await engine.call("measure_data_update", workspace=workspace,
+                                 data_source="movements", path=str(appended))
+    return workspace, measured["if_appended"]["parts"]["movements"], appended
+
+
+@pytest.mark.parametrize(("start", "gap"), [
+    # The day after the current last date (2025-06-30): nothing is missing.
+    ("2025-07-01", None),
+    # One day strictly between 2025-06-30 and 2025-07-02.
+    ("2025-07-02", {"first": "2025-07-01", "last": "2025-07-01", "days": 1}),
+    # A missing week.
+    ("2025-07-08", {"first": "2025-07-01", "last": "2025-07-07", "days": 7}),
+    # A file covering days the current data covers: nothing is missing.
+    ("2025-06-30", None),
+    ("2025-06-15", None),
+])
+async def test_the_days_between_the_current_last_date_and_the_new_first_date_are_the_gap(
+    engine: Engine, tmp_path: Path, start: str, gap: dict[str, Any] | None
+) -> None:
+    baseline = _baseline(tmp_path / "source")["movements"]
+    current = _from(baseline, "2025-01-01", "2025-06-30")
+
+    _, part, _ = await _measure_after(
+        engine, tmp_path, current, _from(baseline, start, "2025-12-31"))
+
+    if gap is None:
+        assert "gap" not in part
+    else:
+        assert part["gap"] == gap
+    # Every day of the current data is there: no run of missing days inside it.
+    assert part["longest_gap_in_current_data_days"] == 0
+    assert part["current"] == [
+        {"data_source": "movements", "first": "2025-01-01", "last": "2025-06-30"}]
+
+
+async def test_the_longest_gap_in_the_current_data_is_the_yardstick_for_the_gap(
+    engine: Engine, tmp_path: Path
+) -> None:
+    baseline = _baseline(tmp_path / "source")["movements"]
+    # The current data misses 2025-03-10 to 2025-03-12 (3 days) and, later, 2025-05-20.
+    current = [row for row in _from(baseline, "2025-01-01", "2025-06-30")
+               if not ("2025-03-10" <= row[0] <= "2025-03-12") and row[0] != "2025-05-20"]
+
+    workspace, part, _ = await _measure_after(
+        engine, tmp_path, current, _from(baseline, "2025-07-03", "2025-12-31"))
+    confirmed = await engine.call("confirm_data_update", workspace=workspace,
+                                  data_source="movements", how="append", name="movements_h2")
+
+    assert part["longest_gap_in_current_data_days"] == 3
+    assert part["gap"] == {"first": "2025-07-01", "last": "2025-07-02", "days": 2}
+    # The engine reports the gap and refuses nothing: the Analyst decides.
+    assert confirmed["how"] == "appended"
+
+
+async def test_the_longest_gap_is_taken_across_every_current_data_source_of_the_part(
+    engine: Engine, tmp_path: Path
+) -> None:
+    baseline = _baseline(tmp_path / "source")["movements"]
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    paths = [
+        _baseline(tmp_path)["item_master"],
+        _write(tmp_path / "split" / "q1.csv", _from(baseline, "2025-01-01", "2025-02-28")),
+        # March is missing between the two files.
+        _write(tmp_path / "split" / "q2.csv", _from(baseline, "2025-04-01", "2025-06-30")),
+        _write(tmp_path / "split" / "q4.csv", _from(baseline, "2025-07-10", "2025-12-31")),
+    ]
+    for path in paths:
+        await engine.call("register_data_source", workspace=workspace, path=str(path))
+    await engine.call("validate_field_mapping", workspace=workspace,
+                      mapping=_appended_mapping("q1", "q2", "q4"))
+    await engine.call("confirm_field_mapping", workspace=workspace)
+    new = _write(tmp_path / "split" / "next.csv",
+                 [["2026-01-05", "ACME", "ACM-0037", "PICK", "6", "SO-9", "1"]])
+
+    measured = await engine.call("measure_data_update", workspace=workspace,
+                                 data_source="q4", path=str(new))
+
+    part = measured["if_appended"]["parts"]["movements"]
+    # 2025-03-01 to 2025-03-31, between the last date of q1 and the first date of q2; the
+    # 9 days from 2025-07-01 to 2025-07-09 are shorter.
+    assert part["longest_gap_in_current_data_days"] == 31
+    assert part["gap"] == {"first": "2026-01-01", "last": "2026-01-04", "days": 4}
+
+
+async def test_stock_snapshots_report_the_gap_between_snapshot_dates_the_same_way(
+    engine: Engine, tmp_path: Path
+) -> None:
+    baseline = _baseline(tmp_path)
+    header = "snapshot_date,client,item_code,on_hand\n"
+    stock = tmp_path / "stock"
+    stock.mkdir()
+    (stock / "stock_h1.csv").write_text(
+        header + "2025-04-30,ACME,ACM-0001,40\n2025-05-31,ACME,ACM-0001,38\n"
+        "2025-06-30,ACME,ACM-0001,35\n", encoding="utf-8")
+    # The snapshot of 2025-07-31 never arrived.
+    (stock / "stock_next.csv").write_text(
+        header + "2025-08-31,ACME,ACM-0001,30\n", encoding="utf-8")
+    workspace = await acknowledged_workspace(engine, tmp_path)
+    for path in (*baseline.values(), stock / "stock_h1.csv"):
+        await engine.call("register_data_source", workspace=workspace, path=str(path))
+    mapping = {**BASELINE_MAPPING, "stock_snapshots": {
+        "data_source": "stock_h1",
+        "columns": {"date": "snapshot_date", "client": "client", "item_code": "item_code",
+                    "quantity": "on_hand"},
+    }}
+    await engine.call("validate_field_mapping", workspace=workspace, mapping=mapping)
+    await engine.call("confirm_field_mapping", workspace=workspace)
+
+    measured = await engine.call("measure_data_update", workspace=workspace,
+                                 data_source="stock_h1", path=str(stock / "stock_next.csv"))
+
+    part = measured["if_appended"]["parts"]["stock_snapshots"]
+    # 2025-04-30 to 2025-05-31 leaves 30 days between; 2025-05-31 to 2025-06-30 leaves 29.
+    assert part["longest_gap_in_current_data_days"] == 30
+    assert part["gap"] == {"first": "2025-07-01", "last": "2025-08-30", "days": 61}
+
+
+async def test_a_single_dated_current_part_has_no_gap_inside_it(
+    engine: Engine, tmp_path: Path
+) -> None:
+    baseline = _baseline(tmp_path / "source")["movements"]
+
+    _, part, _ = await _measure_after(
+        engine, tmp_path, _from(baseline, "2025-06-30", "2025-06-30"),
+        _from(baseline, "2025-07-02", "2025-07-05"))
+
+    assert part["longest_gap_in_current_data_days"] == 0
+    assert part["gap"] == {"first": "2025-07-01", "last": "2025-07-01", "days": 1}
