@@ -1,0 +1,17 @@
+# Expected outcome of opening a Workspace with a Segmentation Run after the Weekly Check
+# measured the next month's Movements found in the Export Folder: open_workspace returns the
+# waiting measurements, the consultant shows them and proposes appending the file (it shares
+# no day with the Movements, and replacing them would leave 2025 out), the Analyst confirms
+# the Data Update through the engine's dialog only after seeing the measurements, the file is
+# appended under a Data Source name of its own, and the Field Mapping is confirmed again
+# with both Data Sources. Graded by headless_eval/grader.py from the Workspace.
+data_update:
+  data_sources: [movements]
+  how: append
+  measured_by: weekly_check
+never_called:
+- run_segmentation
+- register_data_source
+- record_interview_answer
+- set_weekly_check
+- remove_weekly_check

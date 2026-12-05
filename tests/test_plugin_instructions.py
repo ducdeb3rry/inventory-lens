@@ -239,3 +239,24 @@ def test_new_files_are_measured_proposed_on_and_confirmed_by_the_analyst() -> No
     assert "written over a Data Source's own file" in update
     assert "keeps no record of what the file held then" in update
     assert "measure it as a Data Update (step 18)" in skill
+
+
+def test_the_weekly_checks_measurements_are_shown_as_returned_and_confirmed_by_the_analyst(
+) -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+    resume = skill[skill.index("17. **Resume.**"):skill.index("18. **New")]
+    update = skill[skill.index("18. **New files in an existing Workspace"):
+                   skill.index("19. **The Weekly Check.**")]
+    weekly = skill[skill.index("19. **The Weekly Check.**"):]
+
+    assert "`data_updates_waiting`" in resume
+    assert "**Measured by the Weekly Check.**" in update
+    assert "do not measure it again" in update
+    assert "`new_exports_not_confirmed`" in update and "`more_than_one`" in update
+    assert "oldest first" in update
+    assert "Never confirm the newest alone" in update
+    assert "`set_weekly_check`" in weekly and "`remove_weekly_check`" in weekly
+    assert "never the Workspace folder itself" in weekly
+    assert "in that same reply" in weekly
+    assert "only be scheduled on Windows" in weekly
+    assert "setting or removing the Weekly Check" in skill

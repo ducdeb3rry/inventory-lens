@@ -163,6 +163,16 @@ def take(
                     taken_at, tuple(notes))
 
 
+def columns(record: dict[str, Any]) -> list[str]:
+    """The columns of the file `record` describes, in its order."""
+    with duckdb.connect() as con:
+        try:
+            relation = data_sources.read(con, record, "data_file_sheet")
+        except duckdb.Error as error:
+            raise data_sources.unreadable(record, error) from error
+        return [str(name) for name in relation.columns] if relation is not None else []
+
+
 def measure(current: Snapshot, new: Snapshot, parts: list[Part]) -> dict[str, Any]:
     """Measure the `new` file against the `current` snapshot of the Data Source it would
     replace, which supplies `parts`."""
@@ -183,6 +193,8 @@ def measure(current: Snapshot, new: Snapshot, parts: list[Part]) -> dict[str, An
     return {
         "columns": {
             "same": set(current.columns) == set(new.columns),
+            "count_in_current": len(current.columns),
+            "count_in_new": len(new.columns),
             "only_in_current": [c for c in current.columns if c not in new.columns],
             "only_in_new": [c for c in new.columns if c not in current.columns],
             "mapped_missing_from_new": missing,

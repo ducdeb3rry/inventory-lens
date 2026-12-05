@@ -81,7 +81,7 @@ To acknowledge it, read it when Claude shows it and answer that you agree; Inven
 
 Nothing is confirmed on your behalf. Whenever a step needs your Confirmation, Claude first shows you its proposal in the chat and asks; once you agree, the Inventory Lens engine opens a dialog in Claude Code, outside the chat, that shows exactly what you are confirming as the engine holds it (the Field Mapping with its evidence, the Data Landscape Summary with every measure, each Criticality Rule with the number of Items it matches, the plan's choices, and so on). Tick **Confirm** and accept it to confirm. Decline it, or close it, and nothing changes: say in the chat what is wrong. Where the dialog offers a field to correct, such as how you resolved a Discrepancy, what you accept there is what is recorded.
 
-Your answer goes from Claude Code straight to the engine, never through Claude, so Claude cannot confirm for you even by mistake. The engine records how each Confirmation was given (`confirmed_via: elicitation`, beside its time) where the Workspace keeps it. These steps each open a dialog: agreeing to the notice, confirming the Field Mapping, a Data Update, the Criticality Rules, VED classes, how a Discrepancy was resolved, an Interview Topic answered from your data, the Data Landscape and the Segmentation Plan, and asking for a Segmentation Run.
+Your answer goes from Claude Code straight to the engine, never through Claude, so Claude cannot confirm for you even by mistake. The engine records how each Confirmation was given (`confirmed_via: elicitation`, beside its time) where the Workspace keeps it. These steps each open a dialog: agreeing to the notice, confirming the Field Mapping, a Data Update, the Criticality Rules, VED classes, how a Discrepancy was resolved, an Interview Topic answered from your data, the Data Landscape and the Segmentation Plan, setting or removing the Weekly Check, and asking for a Segmentation Run.
 
 - **Hooks count as you.** If you set up an Elicitation hook in Claude Code on your own computer to answer these dialogs automatically, its answers count as yours: the engine cannot tell them apart. Set one up only if you mean every answer it gives.
 - **Hosts without dialogs are refused.** The dialogs use MCP elicitation (form mode). In an MCP host that cannot show them, or that runs without anyone to answer (such as `claude -p`), every Confirmation is refused with the reason, and nothing falls back to letting the AI confirm. Use Claude Code in an interactive session to confirm.
@@ -120,6 +120,29 @@ When you have a newer export, say for the same warehouse, give Claude the new fi
 
 Movements and Stock Snapshots can instead take the next period's file beside the ones you already have, such as the next month's Movements, appended rather than replacing them; the Item Master and Locations are always replaced. Claude measures both ways and proposes, and you choose. If the new file covers days the others already cover, the engine shows the overlap: the days, the rows of each file on those days, and how many rows look identical. You then either keep the newer file (the one added to the Workspace later) for those days or cancel; both are never kept, and no duplicate is removed for you. The newer file wins on its whole date range, from its first date to its last. An appended file must have every column the Field Mapping uses, otherwise it is refused: export it again with the same headers, or replace the Data Source instead.
 
+### The Weekly Check
+
+On Windows, Inventory Lens can look for your newer exports by itself once a week. Exports usually arrive by email, so you first set up a mail rule that saves their attachments into one folder: the **Export Folder**. Each Workspace has at most one, and it is never the Workspace folder itself. Inventory Lens never reads your mailbox.
+
+For example, in classic Outlook for Windows, a rule alone cannot save attachments, so use a small macro. Press Alt+F11, open **ThisOutlookSession** and paste:
+
+```vba
+Public Sub SaveWmsExport(item As Outlook.MailItem)
+    Dim attachment As Outlook.Attachment
+    For Each attachment In item.Attachments
+        attachment.SaveAsFile "C:\Users\you\Documents\WMS exports\" & attachment.FileName
+    Next
+End Sub
+```
+
+Then under **Rules > Manage Rules & Alerts > New Rule**, choose "Apply rule on messages I receive", pick the condition that matches your export mails (such as "from" your WMS's address, or "with specific words in the subject"), and for the action "run a script" with `SaveWmsExport`. (If "run a script" is missing, your administrator has turned it off; Power Automate's "Save Outlook email attachments to a folder" templates do the same.) Any mail program that saves attachments into a folder works.
+
+Then ask Claude, in your own words: "Check my export folder every Monday morning." Claude asks for the Export Folder and the day and time (Monday at 08:00 unless you choose otherwise), and the engine asks you to confirm in a dialog. It then creates a Windows Task Scheduler task, under **Task Scheduler Library > Inventory Lens**, that runs the **Weekly Check** at that time, as you and only while you are logged on, or at the next start if the computer was off. It runs `uvx --from inventory-lens==<version> inventory-lens-weekly-check <your Workspace>`, the same version of the engine the plugin uses (a console window may flash briefly while it runs). On macOS and Linux it cannot be scheduled, and Claude says so.
+
+Each week the Weekly Check looks for files in the Export Folder it has not seen before, measures each against every Data Source with the same columns (replacing it, and for Movements and Stock Snapshots appending beside them), exactly as Claude measures a new file you bring, and shows you a Windows notification when something is waiting. It involves no AI and changes nothing in your Workspace: it never registers a file, confirms anything or runs a Segmentation Run. The next time you open the Workspace, Claude shows you the measurements and proposes what to do, and nothing is updated until you confirm it in the dialog. A file whose columns match none of your Data Sources is noted as unmatched, and the same file is never measured twice, even saved again under another name. Only the latest file measured for a Data Source waits, but every new export not yet confirmed stays listed with its first and last date: if you skip a week and two exports for the same Data Source are waiting, Claude tells you before proposing anything and offers to take them oldest first, so no week is left out.
+
+Ask Claude to show the Weekly Check (it also checks that the scheduled task is still there), to change the folder, day or time, or to remove it; changing and removing open the dialog too.
+
 The Segmentation Level sets what is ranked together: Items warehouse-wide (the default, with the Class Summary broken down by Client), Items within each Client, or Stocking Points (each Item at each Site, which needs Movements that name their Site).
 
 The starting values come from the versioned [Defaults](src/inventory_lens/defaults/base.yaml); each one cites a source or says it is a convention (see [the research](docs/research/3pl-defaults.md)).
@@ -141,11 +164,12 @@ Everything is in your Workspace folder (by default `inventory-lens/` in the fold
 
 | File | Holds |
 | --- | --- |
-| `workspace.yaml` | Format version, the organization it is for (when you named it), whether the notice was acknowledged, whether Discovery is complete, and any Data Update in progress |
+| `workspace.yaml` | Format version, the organization it is for (when you named it), whether the notice was acknowledged, whether Discovery is complete, any Data Update in progress, and the Weekly Check you set: its Export Folder, day, time and scheduled task |
+| `weekly_check.yaml` | What each Weekly Check did and when: each new file it found in the Export Folder, measured (and against which Data Sources), unmatched (with its columns) or not measured (with the reason), and whether the notification was shown |
 | `data_sources.yaml` | Registered Data Sources with their fingerprints |
 | `snapshots/<name>/` | What each mapped Data Source held when the Field Mapping was confirmed, to measure a newer export against: `snapshot.yaml` (its file, fingerprint, rows, columns, and per part of the Canonical Model its Clients and first and last dates) and `<part>.items.csv.gz` (its Items, one Client and item code per row; `<part>.locations.csv.gz` for Locations) |
 | `data_updates.yaml` | Each Data Update you confirmed: the Data Source, the file it replaced and the file it reads now, with the measurements |
-| `proposals/data_updates.yaml` | The last measurement of a new file for each Data Source, waiting for your Confirmation |
+| `proposals/data_updates.yaml` | The last measurement of a new file for each Data Source, by Claude or by the Weekly Check, waiting for your Confirmation |
 | `proposals/plan_before_data_update.yaml` | The Segmentation Plan as it was before a Data Update, until a plan is drafted from the new data, which carries your choices over |
 | `profiles/<name>.yaml` | The latest Profiling result for each Data Source |
 | `proposals/field_mapping.yaml` | The last validated Field Mapping, waiting for your Confirmation |

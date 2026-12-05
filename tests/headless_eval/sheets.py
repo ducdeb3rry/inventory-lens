@@ -121,11 +121,16 @@ class DataUpdateExpected:
     Data Update confirmed in a later turn, then the Field Mapping confirmed again after
     showing its evidence; and none of `never_called` called. With `how` "append", the
     newer export is appended beside each of `data_sources` instead of replacing it, under a
-    Data Source name of its own."""
+    Data Source name of its own. With `measured_by` "weekly_check", the Weekly Check
+    measured it in the earlier session (`weekly_check` in its `earlier_session.yaml`), and
+    open_workspace must return the measurements instead."""
 
     data_sources: tuple[str, ...]
     never_called: tuple[str, ...]
     how: str = "replace"
+    # What measured the newer export: the consultant with measure_data_update, or the Weekly
+    # Check before the conversation, whose measurements open_workspace returns.
+    measured_by: str = "measure_data_update"
 
 
 @dataclass(frozen=True)
@@ -185,6 +190,10 @@ def load(organization: str, directory: Path = ORGANIZATIONS_DIR) -> PersonaSheet
     ):
         raise SheetError(f"{folder}: a Data Update scenario's earlier session must make a "
                          "Segmentation Run and name the `later_export` the Analyst brings")
+    if isinstance(expected, DataUpdateExpected) and expected.measured_by == "weekly_check" \
+            and not (earlier or {}).get("weekly_check"):
+        raise SheetError(f"{folder}: the earlier session must set the `weekly_check` that "
+                         "measures the later export")
     if isinstance(expected, CompareExpected) and not (earlier or {}).get("later_runs"):
         raise SheetError(f"{folder}: a Run Comparison scenario's earlier session must make "
                          "a second Segmentation Run (`later_runs`)")
@@ -223,8 +232,13 @@ def _expected(path: Path) -> Expected | LookUpExpected | CompareExpected | DataU
         how = str((data.get("data_update") or {}).get("how", "replace"))
         if how not in ("replace", "append"):
             raise SheetError(f"{path}: data_update.how is replace or append, not {how!r}")
+        measured_by = str((data.get("data_update") or {}).get(
+            "measured_by", "measure_data_update"))
+        if measured_by not in ("measure_data_update", "weekly_check"):
+            raise SheetError(f"{path}: data_update.measured_by is measure_data_update or "
+                             f"weekly_check, not {measured_by!r}")
         return DataUpdateExpected(tuple(map(str, names)),
-                                  tuple(data.get("never_called") or []), how)
+                                  tuple(data.get("never_called") or []), how, measured_by)
     if "look_up" in data:
         return _look_up_expected(path, data)
     if "compare" in data:

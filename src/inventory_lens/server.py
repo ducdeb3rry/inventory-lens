@@ -17,7 +17,7 @@ from mcp.server.mcpserver.resolve import Elicit, Resolve
 from inventory_lens import (
     comparison, comparison_workbook, confirmation, criticality, data_sources, data_updates,
     defaults, discrepancies, field_mapping, interview, landscape,
-    plans, policies, profiler, results, segmentation,
+    plans, policies, profiler, results, scheduling, segmentation,
 )
 from inventory_lens import report
 from inventory_lens.canonical import ConfirmedMapping, sources
@@ -89,7 +89,12 @@ def create_server() -> MCPServer:
         Workspace with its `organization` (null when none was recorded), its
         `last_activity` (when the engine last answered a tool call on it), its registered
         `data_sources`, its `progress` and `step_reached`, such as "Discovery complete,
-        Segmentation Plan confirmed, 2 Segmentation Runs". Looking changes nothing."""
+        Segmentation Plan confirmed, 2 Segmentation Runs", its `weekly_check` (null, or its
+        `export_folder` and `last_checked_at`) and the `data_updates_waiting`: each new
+        file measured and waiting for the Analyst's Confirmation, with the `data_source` it
+        was measured against and `measured_by` (`weekly_check` or `measure_data_update`),
+        and `new_exports_not_confirmed` as open_workspace gives it; open_workspace gives
+        their measurements. Looking changes nothing."""
         return {
             "folder": str(Path(folder).expanduser().resolve()),
             "default_location": DEFAULT_LOCATION,
@@ -137,6 +142,33 @@ def create_server() -> MCPServer:
           checks, such as an unknown status or Cut-offs that do not add up), with the
           `problem`, which names what to fix.
 
+        `data_updates_waiting` lists each new file measured and waiting for the Analyst's
+        Confirmation as a Data Update, by the Weekly Check or by measure_data_update: for
+        each, the `data_source` it was measured against, `measured_by` (`weekly_check` or
+        `measure_data_update`), `measured_at`, and the measurements exactly as
+        measure_data_update returns them (`current`, `new`, `columns`, `parts`,
+        `not_measured`, `field_mapping_reusable`, `if_appended`). Each can be confirmed with
+        confirm_data_update as it is, once the Analyst agrees: there is no need to measure it
+        again. A file measured against several Data Sources is listed once for each; once
+        it updates one, it stops waiting for the others. Only one measurement waits per Data
+        Source: the latest.
+
+        `new_exports_not_confirmed` lists, per `data_source`, every new export the Weekly
+        Check measured for it (or that waits for it) that is not yet part of the data, oldest
+        first: each `file` with its `first` and `last` date, when it was `measured_at`, and
+        whether it is the measurement `waiting`. `more_than_one` is true when there are
+        several: then only the newest waits, and confirming it alone could leave the older
+        one's days out. Tell the Analyst before proposing anything, and offer to take them
+        oldest first: measure the oldest with measure_data_update, confirm it, then the next.
+
+        `weekly_check` is null unless the Analyst set an Export Folder: then it gives the
+        `export_folder`, the `day` and `time` it runs, its `scheduled_task`, when it was
+        `confirmed_at`, and the `last_check`: when it ran (`checked_at`), its `outcome`
+        (`measured`, `nothing_measured`, `nothing_new` or `skipped` with a `reason`), and
+        each new file it found, with its `outcome` (`measured`, with the `data_sources` it
+        was measured against; `unmatched`, with its `columns`, which match no Data Source's;
+        or `not_measured`, with the `reason`).
+
         `data_update` is null unless a Data Update was confirmed since the plan was last
         confirmed. Then it says plainly what happened: the `data_sources` replaced or
         appended, each with `how` (`replaced`, with the file it `replaced` and the file it
@@ -167,6 +199,9 @@ def create_server() -> MCPServer:
             "discovery_complete": opened.discovery_complete and _confirmation_holds(opened),
             "segmentation_plan": _plan_state(opened),
             "data_update": _data_update(opened),
+            "data_updates_waiting": _waiting(opened),
+            "new_exports_not_confirmed": _not_confirmed(opened),
+            "weekly_check": _weekly_check(opened),
         }
 
     @tool
@@ -199,7 +234,8 @@ def create_server() -> MCPServer:
 
     @tool
     def profile_data_source(workspace: str, name: str) -> dict[str, Any]:
-        """Profile a registered Data Source: row count, and for each column its inferred
+        """Profile a registered Data Source: row count, `column_count` (the number of
+        columns), and for each column its inferred
         type, missing-value rate and (for date columns) date range. `scale` says whether
         the Data Source is within the supported scale; when it is not, its `report` must be
         shown to the Analyst. Items can only be counted once a confirmed Field Mapping
@@ -328,7 +364,8 @@ def create_server() -> MCPServer:
         The Data Source is measured as it was when its Field Mapping was confirmed, from
         the snapshot the Workspace kept then (`current.measured_from` says so).
 
-        Returns `current` and `new` (path and rows), `columns` (`same`, `only_in_current`,
+        Returns `current` and `new` (path and rows), `columns` (`same`, the number of
+        columns in each file as `count_in_current` and `count_in_new`, `only_in_current`,
         `only_in_new`, and `mapped_missing_from_new`: the columns the Field Mapping uses
         that the new file lacks), and for each part of the Canonical Model the Data Source
         supplies, in `parts`: `clients` and `items` (how many in each file, `in_both`,
@@ -364,33 +401,8 @@ def create_server() -> MCPServer:
         parts = _mapped_parts(confirmed, data_source)
         baseline = _baseline(opened, confirmed, data_source, parts)
         new = _new_file(path, sheet, current)
-        if new["fingerprint"] == baseline.fingerprint:
-            raise EngineError(
-                f"{new['path']} holds exactly what {data_source} held when it was measured "
-                "for the Field Mapping: there is nothing to update."
-            )
-        described = data_updates.take(new, parts, columns or {})
-        measured = data_updates.measure(baseline, described, parts)
-        appending, kept = _if_appended(opened, confirmed, data_source, parts, new, measured)
-        result = {
-            "data_source": data_source,
-            "current": {
-                "path": baseline.path, "fingerprint": baseline.fingerprint,
-                "rows": baseline.rows,
-                "measured_from": (
-                    f"the snapshot of {data_source} kept when the Field Mapping was confirmed "
-                    f"({baseline.taken_at})" if baseline.taken_at else
-                    f"{data_source}'s file as it is now, unchanged since it was last "
-                    "confirmed"),
-            },
-            "new": {"path": new["path"], **({"sheet": new["sheet"]} if "sheet" in new else {}),
-                    "fingerprint": new["fingerprint"],
-                    "rows": described.rows},
-            **measured,
-            "if_appended": appending,
-        }
-        opened.record_data_update_measurement(
-            data_source, {**result, "record": new, "appending": kept})
+        result, kept = _measured(opened, confirmed, data_source, parts, baseline, new, columns)
+        opened.record_data_update_measurement(data_source, kept)
         return result
 
     @tool
@@ -453,6 +465,82 @@ def create_server() -> MCPServer:
             ),
             "data_update": _data_update(opened),
         }
+
+    @tool
+    def set_weekly_check(
+        workspace: str, export_folder: str,
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_weekly_check_dialog)],
+        day: str = scheduling.DEFAULT_DAY, time: str = scheduling.DEFAULT_TIME,
+    ) -> dict[str, Any]:
+        """Set this Workspace's Weekly Check, once the Analyst agrees: its Export Folder,
+        the folder their newer exports arrive in (such as one a mail rule saves attachments
+        to), and the day and time it runs each week (by default Monday at 08:00, the
+        computer's local time). The engine shows the Analyst a dialog with the folder, the
+        schedule and the command the scheduled task runs; only their accepting it sets it.
+        It then creates a Windows Task Scheduler task that runs the Weekly Check at that
+        time, or at the next start if the computer was off. Setting it again replaces the
+        Export Folder and the schedule.
+
+        Each week the Weekly Check looks in the Export Folder for files it has not seen,
+        measures each against every Data Source with the same columns, as
+        measure_data_update does, and notifies the Analyst. Its measurements wait in
+        open_workspace's `data_updates_waiting` for the Analyst's Confirmation. It runs no
+        LLM, never registers a file, confirms anything or runs a Segmentation Run, and
+        changes nothing else in the Workspace.
+
+        Refused on anything other than Windows, before the Field Mapping is confirmed (it
+        measures through it), for a folder that does not exist or is the Workspace folder
+        or inside it, and, with nothing changed, when the Analyst declines the dialog or
+        the host cannot show it."""
+        opened = Workspace.existing(workspace)
+        confirmation.given(analyst, WEEKLY_CHECK_WHAT)
+        setting, xml = _weekly_check_to_set(opened, export_folder, day, time)
+        earlier = opened.weekly_check
+        if earlier is not None and earlier["scheduled_task"] != setting["scheduled_task"]:
+            scheduling.delete(earlier["scheduled_task"])
+        scheduling.create(setting["scheduled_task"], xml)
+        recorded = {**setting, "confirmed_at": now(), "confirmed_via": VIA_DIALOG}
+        opened.set_weekly_check(recorded)
+        return {"workspace": str(opened.root), **recorded}
+
+    @tool
+    def show_weekly_check(workspace: str) -> dict[str, Any]:
+        """Show this Workspace's Weekly Check: `weekly_check` as open_workspace gives it
+        (null when no Export Folder is set), whether its `scheduled_task_found` in Windows
+        Task Scheduler on this computer (null when none is set or not on Windows), every
+        Weekly Check so far in `checks`, oldest first, and the `data_updates_waiting`.
+        Changes nothing."""
+        opened = Workspace.existing(workspace)
+        setting = opened.weekly_check
+        return {
+            "workspace": str(opened.root),
+            "weekly_check": _weekly_check(opened),
+            "scheduled_task_found": (scheduling.exists(setting["scheduled_task"])
+                                     if setting is not None and scheduling.on_windows()
+                                     else None),
+            "checks": opened.weekly_check_runs(),
+            "data_updates_waiting": _waiting(opened),
+        }
+
+    @tool
+    def remove_weekly_check(
+        workspace: str,
+        analyst: Annotated[ElicitationResult[Confirm], Resolve(_weekly_check_removal_dialog)],
+    ) -> dict[str, Any]:
+        """Remove this Workspace's Weekly Check, once the Analyst agrees: its Export Folder
+        is forgotten and its Windows scheduled task deleted. The engine shows the Analyst a
+        dialog; only their accepting it removes it. Measurements already waiting for their
+        Confirmation stay, and the record of past Weekly Checks is kept. Refused when no
+        Export Folder is set, on anything other than Windows, and, with nothing changed,
+        when the Analyst declines the dialog or the host cannot show it."""
+        opened = Workspace.existing(workspace)
+        confirmation.given(analyst, WEEKLY_CHECK_REMOVAL_WHAT)
+        setting = _weekly_check_to_remove(opened)
+        deleted = scheduling.delete(setting["scheduled_task"])
+        opened.remove_weekly_check()
+        return {"workspace": str(opened.root), "removed": setting,
+                "scheduled_task_deleted": deleted, "confirmed_at": now(),
+                "confirmed_via": VIA_DIALOG}
 
     @tool
     def record_interview_answer(
@@ -1385,6 +1473,154 @@ def _new_file(path: str, sheet: str | None, current: dict[str, Any]) -> dict[str
     )
 
 
+def _measured(
+    workspace: Workspace, confirmed: ConfirmedMapping, data_source: str,
+    parts: list[data_updates.Part], baseline: data_updates.Snapshot, new: dict[str, Any],
+    columns: dict[str, str] | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The new file `new` measured against `data_source`, as measure_data_update returns
+    it, and as the Workspace keeps it until the Analyst confirms it."""
+    if new["fingerprint"] == baseline.fingerprint:
+        raise EngineError(
+            f"{new['path']} holds exactly what {data_source} held when it was measured "
+            "for the Field Mapping: there is nothing to update."
+        )
+    described = data_updates.take(new, parts, columns or {})
+    measured = data_updates.measure(baseline, described, parts)
+    appending, kept = _if_appended(workspace, confirmed, data_source, parts, new, measured)
+    result = {
+        "data_source": data_source,
+        "current": {
+            "path": baseline.path, "fingerprint": baseline.fingerprint,
+            "rows": baseline.rows,
+            "measured_from": (
+                f"the snapshot of {data_source} kept when the Field Mapping was confirmed "
+                f"({baseline.taken_at})" if baseline.taken_at else
+                f"{data_source}'s file as it is now, unchanged since it was last "
+                "confirmed"),
+        },
+        "new": {"path": new["path"], **({"sheet": new["sheet"]} if "sheet" in new else {}),
+                "fingerprint": new["fingerprint"],
+                "rows": described.rows},
+        **measured,
+        "if_appended": appending,
+    }
+    return result, {**result, "record": new, "appending": kept}
+
+
+# What measured a new file waiting for the Analyst's Confirmation.
+MEASURED_BY_WEEKLY_CHECK = "weekly_check"
+
+
+def measure_export(
+    workspace: Workspace, record: dict[str, Any],
+) -> tuple[dict[str, dict[str, str] | None], list[str]]:
+    """The Weekly Check's measuring (ADR-0008): measure the new file `record` describes, as
+    measure_data_update does, against every Data Source of the confirmed Field Mapping that
+    had the same columns when its Field Mapping was confirmed, and keep each measurement
+    waiting for the Analyst's Confirmation. Nothing else in the Workspace changes. Returns
+    the Data Sources it was measured against, in the order they were added, each with the
+    new file's first and last date (None when it has none), and the file's columns."""
+    confirmed = _recorded_mapping(workspace)
+    columns = data_updates.columns(record)
+    measured: dict[str, dict[str, str] | None] = {}
+    for source in workspace.data_sources():
+        name = source["name"]
+        if name not in confirmed.records:
+            continue
+        parts = _mapped_parts(confirmed, name)
+        try:
+            baseline = _baseline(workspace, confirmed, name, parts)
+        except EngineError:
+            continue  # nothing kept of what it held to measure against
+        if set(baseline.columns) != set(columns) or baseline.fingerprint == record["fingerprint"]:
+            continue
+        _, kept = _measured(workspace, confirmed, name, parts, baseline,
+                            {**record, "name": name}, None)
+        workspace.record_data_update_measurement(name, kept, MEASURED_BY_WEEKLY_CHECK)
+        measured[name] = _new_dates(kept)
+    return measured, columns
+
+
+def _new_dates(measured: dict[str, Any]) -> dict[str, str] | None:
+    """The new file's first and last date, as measured."""
+    for part in (measured.get("parts") or {}).values():
+        dates = part.get("dates")
+        if dates:
+            return {"first": dates["new"]["first"], "last": dates["new"]["last"]}
+    for part in ((measured.get("if_appended") or {}).get("parts") or {}).values():
+        if part["new"]["first"]:
+            return {"first": part["new"]["first"], "last": part["new"]["last"]}
+    return None
+
+
+def _not_confirmed(workspace: Workspace) -> list[dict[str, Any]]:
+    """Per Data Source, every new export the Weekly Check measured for it, or that waits
+    for it, that is not yet part of the data, oldest first; which one is the measurement
+    waiting for Confirmation; and whether there is more than one."""
+    registered = {(source["fingerprint"], source.get("sheet"))
+                  for source in workspace.data_sources()}
+    waiting = workspace.data_update_measurements()
+    found: dict[str, dict[tuple[str, str | None], dict[str, Any]]] = {}
+
+    def add(name: str, key: tuple[str, str | None], entry: dict[str, Any]) -> None:
+        if key not in registered:
+            found.setdefault(name, {}).setdefault(key, entry)
+
+    for check in workspace.weekly_check_runs():
+        for file in check.get("files") or []:
+            if file.get("outcome") != "measured":
+                continue
+            dates = file.get("dates") or {}
+            for name in file["data_sources"]:
+                add(name, (file["fingerprint"], file.get("sheet")), {
+                    "file": file["file"], "path": file["path"],
+                    **({"sheet": file["sheet"]} if "sheet" in file else {}),
+                    "first": dates.get("first"), "last": dates.get("last"),
+                    "measured_at": check["checked_at"]})
+    for name, measured in waiting.items():
+        record = measured["record"]
+        dates = _new_dates(measured) or {}
+        add(name, (record["fingerprint"], record.get("sheet")), {
+            "file": Path(record["path"]).name, "path": record["path"],
+            **({"sheet": record["sheet"]} if "sheet" in record else {}),
+            "first": dates.get("first"), "last": dates.get("last"),
+            "measured_at": measured.get("measured_at")})
+    listed = []
+    for name, files in found.items():
+        record = waiting.get(name, {}).get("record") or {}
+        current = (record.get("fingerprint"), record.get("sheet"))
+        ordered = sorted(files.items(), key=lambda item: (
+            item[1]["first"] or "", str(item[1]["measured_at"] or ""), item[1]["file"]))
+        listed.append({
+            "data_source": name,
+            "files": [{**entry, "waiting": key == current} for key, entry in ordered],
+            "more_than_one": len(ordered) > 1,
+        })
+    return listed
+
+
+def _waiting(workspace: Workspace) -> list[dict[str, Any]]:
+    """Each new file measured and waiting for the Analyst's Confirmation, with what
+    measured it, as open_workspace reports them."""
+    internal = ("record", "appending", "measured_by", "measured_at")
+    return [
+        {"data_source": name, "measured_by": measured.get("measured_by", "measure_data_update"),
+         "measured_at": measured.get("measured_at"),
+         **{key: value for key, value in measured.items() if key not in internal}}
+        for name, measured in workspace.data_update_measurements().items()
+    ]
+
+
+def _weekly_check(workspace: Workspace) -> dict[str, Any] | None:
+    """The Weekly Check the Analyst set and what it last did, or None."""
+    setting = workspace.weekly_check
+    if setting is None:
+        return None
+    checks = workspace.weekly_check_runs()
+    return {**setting, "last_check": checks[-1] if checks else None}
+
+
 def _if_appended(
     workspace: Workspace, confirmed: ConfirmedMapping, name: str,
     parts: list[data_updates.Part], new: dict[str, Any], measured: dict[str, Any],
@@ -1888,11 +2124,23 @@ def _found(workspace: Workspace) -> dict[str, Any]:
         }
         update = _data_update(workspace)
         organization = workspace.organization
+        setting = workspace.weekly_check
+        checks = workspace.weekly_check_runs()
+        weekly = None if setting is None else {
+            "export_folder": setting["export_folder"],
+            "last_checked_at": checks[-1]["checked_at"] if checks else None,
+        }
+        waiting = [{"data_source": entry["data_source"],
+                    "file": Path(entry["new"]["path"]).name,
+                    "measured_by": entry["measured_by"],
+                    "measured_at": entry["measured_at"]} for entry in _waiting(workspace)]
+        not_confirmed = _not_confirmed(workspace)
     except Exception as error:  # a damaged Workspace is still listed, with the problem
         return {
             "workspace": str(workspace.root), "organization": None,
             "last_activity": workspace.last_activity, "data_sources": [],
             "progress": None, "step_reached": f"Unreadable: {error}",
+            "weekly_check": None, "data_updates_waiting": [], "new_exports_not_confirmed": [],
         }
     return {
         "workspace": str(workspace.root),
@@ -1901,12 +2149,18 @@ def _found(workspace: Workspace) -> dict[str, Any]:
         "data_sources": sources,
         "progress": progress,
         "step_reached": _step_reached(progress, stale=bool(plan and plan.get("stale")),
-                                      update=update),
+                                      update=update, waiting=waiting,
+                                      not_confirmed=not_confirmed),
+        "weekly_check": weekly,
+        "data_updates_waiting": waiting,
+        "new_exports_not_confirmed": not_confirmed,
     }
 
 
 def _step_reached(
-    progress: dict[str, Any], *, stale: bool, update: dict[str, Any] | None = None
+    progress: dict[str, Any], *, stale: bool, update: dict[str, Any] | None = None,
+    waiting: list[dict[str, Any]] | None = None,
+    not_confirmed: list[dict[str, Any]] | None = None,
 ) -> str:
     if update is not None:
         names = " and ".join(entry["data_source"] for entry in update["data_sources"])
@@ -1937,6 +2191,16 @@ def _step_reached(
     runs = progress["segmentation_runs"]
     if runs:
         parts.append(f"{runs} Segmentation Run{'s' if runs != 1 else ''}")
+    for measured_by, how in ((MEASURED_BY_WEEKLY_CHECK, "measured by the Weekly Check"),
+                             ("measure_data_update", "measured")):
+        files = list(dict.fromkeys(entry["file"] for entry in waiting or []
+                                   if entry["measured_by"] == measured_by))
+        if files:
+            parts.append(f"{' and '.join(files)} {how}, waiting for Confirmation")
+    for exports in not_confirmed or []:
+        if exports["more_than_one"]:
+            parts.append(f"{len(exports['files'])} new exports for {exports['data_source']} "
+                         "not yet confirmed")
     return ", ".join(parts)
 
 
@@ -1958,6 +2222,8 @@ LANDSCAPE_WHAT = "The Data Landscape"
 INFERRED_TOPIC_WHAT = "The Interview Topic inferred from data"
 PLAN_WHAT = "The Segmentation Plan"
 RUN_WHAT = "The Segmentation Run"
+WEEKLY_CHECK_WHAT = "Setting the Weekly Check"
+WEEKLY_CHECK_REMOVAL_WHAT = "Removing the Weekly Check"
 # The measures shown beside an Interview Topic inferred from data.
 INFERENCE_MEASURES = ("clients", "items", "sites")
 
@@ -2212,6 +2478,70 @@ def _run_dialog(workspace: str, ctx: Context) -> Elicit[Confirm]:
     language, plan, _ = _run_to_request(opened)
     return confirmation.ask(ctx, RUN_WHAT,
                             confirmation.segmentation_run(str(opened.root), plan, language))
+
+
+def _weekly_check_to_set(
+    workspace: Workspace, export_folder: str, day: str, time: str,
+) -> tuple[dict[str, Any], str]:
+    """The Weekly Check set_weekly_check would record, and its scheduled task's definition,
+    once every check passes; nothing is changed."""
+    scheduling.require_windows(WEEKLY_CHECK_WHAT)
+    workspace.require_notice_acknowledged()
+    if workspace.data_landscape().get("field_mapping") is None:
+        raise EngineError(
+            "There is no confirmed Field Mapping yet, and the Weekly Check measures new "
+            "exports through it. Set the Weekly Check once the Field Mapping is confirmed."
+        )
+    when = scheduling.schedule(day, time)
+    folder = Path(export_folder).expanduser().resolve()
+    root = workspace.root
+    if folder == root or root in folder.parents:
+        raise EngineError(
+            f"{folder} is {'the Workspace folder' if folder == root else 'inside the Workspace folder'}"
+            f" {root}. The Export Folder is never the Workspace folder itself: ask the "
+            "Analyst for the folder their exports arrive in, such as the one a mail rule "
+            "saves attachments to."
+        )
+    if not folder.is_dir():
+        raise EngineError(
+            f"There is no folder at {folder}. Ask the Analyst for the folder their exports "
+            "arrive in; it must exist before the Weekly Check can look in it."
+        )
+    name = scheduling.task_name(root)
+    program, arguments = scheduling.command(root, scheduling.engine_version(), scheduling.uvx())
+    setting = {"export_folder": str(folder), "day": when.day, "time": when.time,
+               "scheduled_task": name, "command": [program, *arguments]}
+    return setting, scheduling.task_xml(name, root, folder, when, (program, arguments))
+
+
+@_dialog("set_weekly_check")
+def _weekly_check_dialog(
+    workspace: str, export_folder: str, day: str, time: str, ctx: Context,
+) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    setting, _ = _weekly_check_to_set(opened, export_folder, day, time)
+    return confirmation.ask(ctx, WEEKLY_CHECK_WHAT, confirmation.weekly_check(
+        str(opened.root), setting, opened.weekly_check))
+
+
+def _weekly_check_to_remove(workspace: Workspace) -> dict[str, Any]:
+    """The Weekly Check remove_weekly_check would remove, once every check passes."""
+    scheduling.require_windows(WEEKLY_CHECK_REMOVAL_WHAT)
+    setting = workspace.weekly_check
+    if setting is None:
+        raise EngineError(
+            "No Export Folder is set for this Workspace, so there is no Weekly Check to "
+            "remove."
+        )
+    return setting
+
+
+@_dialog("remove_weekly_check")
+def _weekly_check_removal_dialog(workspace: str, ctx: Context) -> Elicit[Confirm]:
+    opened = Workspace.existing(workspace)
+    setting = _weekly_check_to_remove(opened)
+    return confirmation.ask(ctx, WEEKLY_CHECK_REMOVAL_WHAT,
+                            confirmation.weekly_check_removal(str(opened.root), setting))
 
 
 def _log(

@@ -2,7 +2,9 @@ name: Platforms
 
 # The plugin launches the engine with `uvx --from inventory-lens==<v> inventory-lens-mcp`, and
 # Analysts mostly use Windows or macOS. This builds the wheel, launches it the way the plugin
-# does and completes an MCP initialize and tool calls on both (the `packaging` tests).
+# does and completes an MCP initialize and tool calls on both (the `packaging` tests). On
+# Windows it also creates, reads back and deletes a real Task Scheduler task for the Weekly
+# Check, as set_weekly_check does (tests/test_scheduled_task_windows.py).
 # Release runs it before publishing (workflow_call). The full Seam 1 suite on Windows is the
 # costly part of a private repository's Actions allowance, so it runs on release and by hand only.
 on:
@@ -12,7 +14,10 @@ on:
       - uv.lock
       - .claude-plugin/**
       - src/inventory_lens/server.py
+      - src/inventory_lens/scheduling.py
+      - src/inventory_lens/weekly_check.py
       - tests/test_plugin_packaging.py
+      - tests/test_scheduled_task_windows.py
       - .github/workflows/platforms.yml
   workflow_call:
   workflow_dispatch:
@@ -36,6 +41,11 @@ jobs:
       - run: uv sync --locked
       - name: Plugin launches the engine
         run: uv run pytest -m packaging -v
+      - name: A real Weekly Check task is created and deleted
+        if: runner.os == 'Windows'
+        env:
+          INVENTORY_LENS_REAL_SCHEDULED_TASK: "1"
+        run: uv run pytest tests/test_scheduled_task_windows.py -v -rs
 
   seam-1-windows:
     name: Seam 1 (windows-latest)

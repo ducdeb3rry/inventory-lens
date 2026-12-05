@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 from mcp import Client, StdioServerParameters
 
+from inventory_lens.workspace import Workspace
+
 pytestmark = [pytest.mark.anyio, pytest.mark.packaging]
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +40,7 @@ def test_the_wheel_carries_the_defaults_and_the_server_entry_point(wheel: Path) 
         )
     assert "inventory_lens/defaults/base.yaml" in names
     assert "inventory-lens-mcp = inventory_lens.server:main" in entry_points
+    assert "inventory-lens-weekly-check = inventory_lens.weekly_check:main" in entry_points
     assert wheel.name.startswith(f"inventory_lens-{manifest['version']}-")
 
 
@@ -81,6 +84,9 @@ async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools(
         "confirm_field_mapping",
         "measure_data_update",
         "confirm_data_update",
+        "set_weekly_check",
+        "show_weekly_check",
+        "remove_weekly_check",
         "record_interview_answer",
         "set_interview_topic_status",
         "record_criticality_rules",
@@ -108,3 +114,22 @@ async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools(
         "render_classes_workbook",
         "set_output_language",
     }
+
+
+def test_the_weekly_check_command_runs_at_the_plugins_pinned_version(
+    wheel: Path, tmp_path: Path,
+) -> None:
+    """The scheduled task runs `uvx --from inventory-lens==<version>
+    inventory-lens-weekly-check <workspace>`: launched that way, with the pin pointed at the
+    wheel, it skips a Workspace with no Export Folder and changes nothing."""
+    assert shutil.which("uvx"), "uvx is how the scheduled task launches the Weekly Check"
+    workspace = Workspace.create(str(tmp_path / "inventory-lens")).root
+    before = {path.name: path.read_bytes() for path in workspace.iterdir()}
+
+    result = subprocess.run(
+        ["uvx", "--from", str(wheel), "inventory-lens-weekly-check", str(workspace)],
+        capture_output=True, text=True, check=False, env=dict(os.environ), timeout=600)
+
+    assert result.returncode == 0, result.stderr
+    assert "no Export Folder" in result.stdout
+    assert {path.name: path.read_bytes() for path in workspace.iterdir()} == before

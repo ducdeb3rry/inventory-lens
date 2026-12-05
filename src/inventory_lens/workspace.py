@@ -161,19 +161,55 @@ class Workspace:
     def data_sources(self) -> list[dict[str, Any]]:
         return list(self._read_yaml(self._data_sources_file)["data_sources"])
 
-    def record_data_update_measurement(self, name: str, measured: dict[str, Any]) -> None:
+    def record_data_update_measurement(
+        self, name: str, measured: dict[str, Any], measured_by: str = "measure_data_update",
+    ) -> None:
         """Keep the latest measurement of a new file against Data Source `name` until the
-        Analyst confirms it as a Data Update. Nothing else changes."""
-        proposals = self._read_yaml(self._update_proposal_file) if (
-            self._update_proposal_file.exists()) else {}
-        proposals[name] = {**measured, "measured_at": now()}
+        Analyst confirms it as a Data Update, with what measured it (`measure_data_update`
+        or the Weekly Check). Nothing else changes."""
+        proposals = self.data_update_measurements()
+        proposals[name] = {**measured, "measured_by": measured_by, "measured_at": now()}
         self._write_yaml(self._update_proposal_file, proposals)
 
     def data_update_measurement(self, name: str) -> dict[str, Any] | None:
-        if not self._update_proposal_file.exists():
-            return None
-        measured = self._read_yaml(self._update_proposal_file).get(name)
+        measured = self.data_update_measurements().get(name)
         return dict(measured) if measured is not None else None
+
+    def data_update_measurements(self) -> dict[str, dict[str, Any]]:
+        """Every new file measured and waiting for the Analyst's Confirmation, by the Data
+        Source it was measured against."""
+        if not self._update_proposal_file.exists():
+            return {}
+        return dict(self._read_yaml(self._update_proposal_file))
+
+    @property
+    def weekly_check(self) -> dict[str, Any] | None:
+        """The Export Folder and the schedule of the Weekly Check the Analyst confirmed, or
+        None when none is set."""
+        setting = self._read_yaml(self._state_file).get("weekly_check")
+        return dict(setting) if setting else None
+
+    def set_weekly_check(self, setting: dict[str, Any]) -> None:
+        """Record the Weekly Check the Analyst confirmed, replacing any earlier one."""
+        state = self._read_yaml(self._state_file)
+        state["weekly_check"] = setting
+        self._write_yaml(self._state_file, state)
+
+    def remove_weekly_check(self) -> None:
+        state = self._read_yaml(self._state_file)
+        if state.pop("weekly_check", None) is not None:
+            self._write_yaml(self._state_file, state)
+
+    def record_weekly_check_run(self, entry: dict[str, Any]) -> None:
+        """Add what one Weekly Check did to the record of every Weekly Check."""
+        self._write_yaml(self._weekly_check_file,
+                         {"checks": [*self.weekly_check_runs(), entry]})
+
+    def weekly_check_runs(self) -> list[dict[str, Any]]:
+        """What each Weekly Check did, oldest first."""
+        if not self._weekly_check_file.exists():
+            return []
+        return list(self._read_yaml(self._weekly_check_file).get("checks") or [])
 
     def confirm_data_update(
         self, record: dict[str, Any], replaced: dict[str, Any], measured: dict[str, Any],
@@ -238,8 +274,12 @@ class Workspace:
             pending["data_sources"].append(name)
         state["data_update"] = pending
         self._write_yaml(self._state_file, state)
-        proposals = self._read_yaml(self._update_proposal_file)
-        proposals.pop(measured_for, None)
+        # The file is now part of the data: no measurement of it waits any more, also one
+        # the Weekly Check made against another Data Source.
+        proposals = {
+            name: measured for name, measured in self.data_update_measurements().items()
+            if name != measured_for and _file(measured["record"]) != entry["by"]
+        }
         self._write_yaml(self._update_proposal_file, proposals)
         self.discard_field_mapping_proposal()
         self.reopen_discovery()
@@ -740,6 +780,10 @@ class Workspace:
     @property
     def _plan_before_update(self) -> Path:
         return self.root / "proposals" / "plan_before_data_update.yaml"
+
+    @property
+    def _weekly_check_file(self) -> Path:
+        return self.root / "weekly_check.yaml"
 
     @property
     def _updates_file(self) -> Path:

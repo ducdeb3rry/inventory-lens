@@ -15,6 +15,7 @@ request sent mid-call.
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Iterable
 from typing import Any
 
@@ -350,6 +351,34 @@ def data_update(root: str, measured: dict[str, Any], how: str, name: str | None,
     lines += ["", "What you confirmed about the data is done again from the new files; your "
               "Interview answers, Criticality Rules and Segmentation Runs are kept."]
     return "\n".join(lines)
+
+
+def weekly_check(root: str, setting: dict[str, Any], earlier: dict[str, Any] | None) -> str:
+    lines = [f"Inventory Lens: set the Weekly Check for the Workspace at {root}.", "",
+             f"- Export Folder: {setting['export_folder']}",
+             f"- When: every {setting['day'].capitalize()} at {setting['time']}, this "
+             "computer's time, or at its next start if it is off then",
+             f"- Windows Task Scheduler task: {setting['scheduled_task']}, running "
+             f"{subprocess.list2cmdline(setting['command'])}", "",
+             "Each week it looks in the Export Folder for files it has not seen, measures "
+             "them against this Workspace's Data Sources as a Data Update, and shows you a "
+             "notification when something is waiting. It changes nothing in the Workspace: "
+             "the measurements wait for your Confirmation, the next time you open it."]
+    if earlier is not None:
+        lines += ["", f"It replaces the Weekly Check set at {earlier.get('confirmed_at')}: "
+                  f"every {str(earlier['day']).capitalize()} at {earlier['time']}, with the "
+                  f"Export Folder {earlier['export_folder']}."]
+    return "\n".join(lines)
+
+
+def weekly_check_removal(root: str, setting: dict[str, Any]) -> str:
+    return "\n".join([
+        f"Inventory Lens: remove the Weekly Check of the Workspace at {root}.", "",
+        f"- Export Folder: {setting['export_folder']}",
+        f"- When: every {str(setting['day']).capitalize()} at {setting['time']}",
+        f"- Windows Task Scheduler task {setting['scheduled_task']} is deleted", "",
+        "Files in the Export Folder are no longer looked at. Measurements already waiting "
+        "for your Confirmation stay."])
 
 
 def _value(value: Any) -> str:
