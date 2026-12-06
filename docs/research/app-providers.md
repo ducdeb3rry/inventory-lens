@@ -9,11 +9,11 @@
 
 - **Gemini accepts the engine's schemas as they are, but only through `parametersJsonSchema`.** Sent through `parameters` (Gemini's OpenAPI subset), the same 39 tools are refused with `400 INVALID_ARGUMENT`, naming exactly the eight `additionalProperties` sites. Through `parametersJsonSchema` they are accepted and the model calls a tool (measured on Gemini 3.8 Flash).
 - **LiteLLM 1.110.2 does not use `parametersJsonSchema`.** It converts every tool to `parameters` and deletes what Gemini's OpenAPI subset lacks. The request goes through, but the free-form objects reach Gemini as a bare `{"type": "object"}`, the string maps lose their value type, and every `default` is dropped. The model then has only the tool's description to know the shape of `mapping` or `changes`.
-- **That is enough for Gemini 3.8 Flash on what I could measure.** On fixed prompts against a Synthetic Organization, Flash made an engine-valid call, at the first attempt, to SEE_N_VALID of the eight free-form parameters (`update_segmentation_plan.changes`, `look_up_items.classes`, `measure_data_update.columns`, `record_criticality_rules.rules`, `propose_ved_classes.proposals`, `confirm_ved_classes.confirmations`, `record_interview_answer.target_kpis`SEE_FM_SHORT), with all 39 tools offered, and never picked a wrong tool. One sample per task: a smoke test, not an eval.
+- **That is enough for Gemini 3.8 Flash on what I could measure.** On fixed prompts against a Synthetic Organization, Flash made an engine-valid call, at the first attempt, to all eight free-form parameters (`update_segmentation_plan.changes`, `look_up_items.classes`, `measure_data_update.columns`, `record_criticality_rules.rules`, `propose_ved_classes.proposals`, `confirm_ved_classes.confirmations`, `record_interview_answer.target_kpis`, `validate_field_mapping.mapping`), with all 39 tools offered, and never picked a wrong tool. One sample per task: a smoke test, not an eval.
 - **Recommendation on the tools: change nothing in the engine now.** Do not reshape the eight parameters for every host. If the full eval shows Gemini making shape errors on them, adapt for Gemini in the app (send the engine's schemas through `parametersJsonSchema`), not in the engine. Section 4 gives the trade-offs.
 - **Recommended Gemini mid tier: Gemini 3.8 Flash**, with the caveat that Gemini 4 Carbon could not be measured (the key is on the free tier, where Carbon has no quota). Expected cost per Discovery (my estimate from the eval ledger, section 5; median Discovery, 90% to 50% of input tokens cached): Gemini 3.8 Flash about **$0.19 to $0.54** at today's prices and **$0.37 to $1.09** from 2027-01-01, when its prices double; Gemini 4 Carbon about **$0.80 to $2.79**. Claude Sonnet 5.5 in Claude Code measured **$0.53** (median; $0.41 to $1.00).
 - **Claude through LiteLLM could not be measured** with the OAuth token: every generation request returned `429 rate_limit_error`, while token counting with the same token worked. **OpenAI could not be measured**: no key in the environment. Both are covered from documentation, the eval ledger and measured token counts.
-- **The agent loop (#91) must handle** (section 6): `parametersJsonSchema` (or a LiteLLM version that uses it), 39 tools against vendors' advice of 10 to 20, Gemini thought signatures in the history, free-tier keys, LiteLLM's retries needing `tenacity`, and an app-side cost estimate.
+- **The agent loop (#91) must handle** (section 6): `parametersJsonSchema` (or a LiteLLM version that uses it), 39 tools against vendors' advice of 10 to 20, Gemini thought signatures in the history, free-tier keys, LiteLLM's retries needing `tenacity`, parallel tool calls, and an app-side cost estimate.
 
 ## Scope and how this was measured
 
@@ -21,7 +21,7 @@ The script starts the engine over stdio with the official MCP Python SDK (2.3.0)
 
 - `count`: the tokens of the fixed prefix, from Gemini's `countTokens` and Anthropic's `count_tokens` (both free).
 - `accept`: one request with the full tool list through LiteLLM, keeping the request body LiteLLM sends (to see which Gemini field carries the tools), and for Gemini two more requests straight to the Gemini API with the engine's own schemas, through `parametersJsonSchema` and through `parameters`.
-- `tasks`: eight tasks, one per free-form parameter. Each gets a fresh Workspace over a Synthetic Organization, brought to the right step through the engine with no model involved (`criticality-rules`: two Clients and eight Items with categories and Handling Attributes). The model gets the full tool list, a system prompt made of the server's instructions and the SKILL.md body (frontmatter removed), and a user message with the Workspace's state as `open_workspace` returns it and the Analyst's words. Every call it makes is run on the engine, and the result is sent back, for at most three model calls. The engine's dialogs are accepted by the script, never shown to the model.
+- `tasks`: eight tasks, one per free-form parameter. Each gets a fresh Workspace over a Synthetic Organization, brought to the right step through the engine with no model involved (`criticality-rules`: two Clients and eight Items with categories and Handling Attributes). The model gets the full tool list, a system prompt made of the server's instructions and the SKILL.md body (frontmatter removed), and a user message with the Workspace's state as `open_workspace` returns it and the Analyst's words. Every call it makes is run on the engine, and the result is sent back, for at most three model calls per task (four in the last `field_mapping` run). The engine's dialogs are accepted by the script, never shown to the model.
 
 A task "passes" when the model calls the expected tool and the engine accepts the call. This is a smoke test with one prompt per tool and one sample per model, not an evaluation: it says whether the shapes can be produced, not how often. The full Discovery eval (ADR-0007) remains the bar.
 
@@ -33,6 +33,8 @@ What I could not run, and why:
 - **Gemini 3.8 Flash** allows 20 requests per day on the free tier ("generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash"), which bounded the number of samples.
 - **Claude Sonnet 5.5 through LiteLLM:** LiteLLM recognizes `sk-ant-oat` tokens and sends them as a Bearer token with the OAuth beta header (`litellm/llms/anthropic/common_utils.py:1715-1757`). Three requests of five output tokens each returned `{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`, 20 seconds apart. `POST /v1/messages/count_tokens` with the same token returned 200. So the token can count tokens but not generate outside Claude Code; I did not try to make the request look like Claude Code's.
 - **OpenAI:** no OpenAI key in the environment.
+
+**Spend:** 32 requests, all to Gemini 3.8 Flash, $0.431 at list price; billed $0, since the key is on the free tier. Nothing was spent on other vendors (Claude's refused requests and the token counts are not billed). The cap was US$5.
 
 ---
 
@@ -104,8 +106,8 @@ Gemini 3.8 Flash through LiteLLM (so with the free-form parameters as bare `{"ty
 
 | Task | Free-form parameter | Calls the model made (engine accepted all) | First call valid | Arguments, abridged |
 |---|---|---|---|---|
-| `field_mapping` | `validate_field_mapping.mapping` | SEE_FM_CALLS | SEE_FM_VALID | SEE_FM_ARGS |
-| `criticality_rules` | items of `record_criticality_rules.rules` | `find_workspaces`, `open_workspace`, `record_criticality_rules` (run 1) | **yes** | two rules, `{"condition": {"client": "MEDILINK", "category": "Medical"}, "ved_class": "V", "commitment": ...}` and HOMEWARE Cleaning as E, as the Analyst said |
+| `field_mapping` | `validate_field_mapping.mapping` | `profile_data_source` twice and `suggest_field_mapping` in one response (parallel calls), then `validate_field_mapping` (run 2, at the third attempt after a connection reset and 503s) | **yes** | the same mapping as the hand-made one in tests/test_ved.py: both parts, every column, `"movement_types": {"PICK": "pick", "RCV": "receipt"}` |
+| `criticality_rules` | items of `record_criticality_rules.rules` | `find_workspaces`, `open_workspace`, `record_criticality_rules` (run 1) | **yes** | two rules, `{"condition": {"client": "MEDILINK", "category": "Medical"}, "ved_class": "V", "commitment": ...}` and HOMEWARE Cleaning as E, as the Analyst said (the engine matched 3 Items and 1, BLEACH-5L) |
 | `propose_ved` | items of `propose_ved_classes.proposals` | `summarize_ved_classes`, `propose_ved_classes` (run 2) | **yes** | all five Items not covered by the rule, `{"client", "item_code", "ved_class", "basis"}` each |
 | `confirm_ved` | items of `confirm_ved_classes.confirmations` | `confirm_ved_classes` (run 2) | **yes** | five Items, KETTLE as E as the Analyst asked, the rest as proposed |
 | `target_kpis` | items of `record_interview_answer.target_kpis` | `find_workspaces`, `open_workspace`, `record_interview_answer` (run 1) | **yes** | `[{"name": "Order fill rate", "target": "99.5%"}, {"name": "Dock-to-stock", "target": "under 24 hours"}, {"name": "Inventory accuracy"}]` |
@@ -115,11 +117,11 @@ Gemini 3.8 Flash through LiteLLM (so with the free-form parameters as bare `{"ty
 
 In the first run, `propose_ved`, `confirm_ved` and `plan_change` ran out of calls after `find_workspaces`, `open_workspace` and one sensible read (`summarize_ved_classes`, `check_feasibility`), and `look_up` and `data_update` hit the free tier's daily limit; the second run is the one in the table for them.
 
-**Tool selection with all 39 tools.** In 28 model calls Flash never called a wrong tool for the step: every call was either the expected tool or a read the Interview would make first (`find_workspaces`, `open_workspace`, `profile_data_source`, `summarize_ved_classes`, `check_feasibility`). It never called a confirming tool it was not asked to. Eight prompts with one sample each cannot measure selection accuracy; the full eval will.
+**Tool selection with all 39 tools.** In 30 model calls Flash never called a wrong tool for the step: every call was either the expected tool or a read the Interview would make first (`find_workspaces`, `open_workspace`, `profile_data_source`, `suggest_field_mapping`, `summarize_ved_classes`, `check_feasibility`). It never called a confirming tool it was not asked to. Once it made three calls in one response (`field_mapping`). Eight prompts with one sample each cannot measure selection accuracy; the full eval will.
 
 **Not measured:** Gemini 4 Carbon, Claude Sonnet 5.5 and any OpenAI model (see "Scope"). For Claude, the eval ledger is the evidence that the free-form shapes work: 46 Discovery runs at `overall: 1.0` with these schemas, through Claude Code.
 
-**Reliability.** Apart from the shapes, the free-tier Flash endpoint failed often: `429 RESOURCE_EXHAUSTED` once the 20 daily requests were used, `503 UNAVAILABLE` ("This model is currently experiencing high demand"), and a connection reset. Whether a paid key sees fewer is **not verified**.
+**Reliability.** Apart from the shapes, the free-tier Flash endpoint failed often: `429 RESOURCE_EXHAUSTED` once the 20 daily requests were used, `503 UNAVAILABLE` ("This model is currently experiencing high demand"), and a connection reset. With the script's backoff (15, 30 and 45 seconds), these spread one task's calls over several minutes and cost one `field_mapping` run outright. Whether a paid key sees fewer is **not verified**.
 
 ## 4. Options for the tools, and the recommendation
 
@@ -128,7 +130,7 @@ The decision: reshape the eight free-form parameters as typed properties for eve
 | | Reshape for every host | Adapt for Gemini only | No change |
 |---|---|---|---|
 | What changes | The engine's signatures: `mapping`, `changes`, `rules`, `proposals`, `confirmations`, `target_kpis` get typed models; `classes` and `columns` get named properties or lists of pairs. | The app sends Gemini the engine's own schemas through `parametersJsonSchema` instead of LiteLLM's converted `parameters`: a small transform before the request, or a LiteLLM version or setting that does it. | Nothing; LiteLLM's conversion stays. |
-| Gemini | Typed properties survive LiteLLM's conversion, so the model sees the shape in the schema, not only in the description. | The model sees exactly what Claude sees. Measured: accepted. | Accepted, but the shape is only in the descriptions. Measured on Flash: SEE_N_VALID of 8 free-form tools called validly at the first attempt. |
+| Gemini | Typed properties survive LiteLLM's conversion, so the model sees the shape in the schema, not only in the description. | The model sees exactly what Claude sees. Measured: accepted. | Accepted, but the shape is only in the descriptions. Measured on Flash: all 8 of 8 free-form tools called validly at the first attempt. |
 | Other hosts | Every host sees a new schema; the Claude Code plugin's eval baseline (46 Discovery runs at `overall: 1.0`) must be re-earned; strict mode becomes possible but nobody needs it today. | Unchanged. | Unchanged. |
 | Cost to build | Highest: `mapping` and `changes` are recursive, open-ended structures (the plan's shape, any Canonical Model part, `movement_types` maps, `data_sources` lists); typing them fully means large nested schemas, which Google warns "may be rejected" in `any` mode and which inflate every request's prefix [summary]. String maps (`classes`, `columns`) cannot be typed without fixing their keys. | Low: a per-provider step in the app's provider adapter, tested once. It depends on LiteLLM's internals, or bypasses its conversion for Gemini. | None. |
 | Risk | Breaks a host that works to help one that may not need it. | The app's Gemini path differs from LiteLLM's default; a LiteLLM upgrade must keep it working. | Gemini may make more shape errors on the larger tools in the full eval; the engine refuses them with a reason, so they cost retries, not wrong data (ADR-0001). |
@@ -136,7 +138,7 @@ The decision: reshape the eight free-form parameters as typed properties for eve
 **Recommendation: no change to the engine now; keep "adapt for Gemini" ready as the first fix.** Reasons:
 
 1. Every vendor accepts the tools today, through LiteLLM as it is.
-2. Gemini 3.8 Flash, the model recommended below, made valid calls to SEE_N_VALID of the 8 free-form parameters with only the descriptions to go on, so the shapes are learnable from the descriptions the engine already has.
+2. Gemini 3.8 Flash, the model recommended below, made valid calls to all 8 free-form parameters with only the descriptions to go on, so the shapes are learnable from the descriptions the engine already has.
 3. The engine already validates every free-form argument and names the problem, so a bad shape costs a retry, never a wrong result. That is the safety ADR-0001 and ADR-0006 rely on; a JSON Schema would not add to it.
 4. If the Gemini eval shows shape errors, sending `parametersJsonSchema` gives Gemini exactly the schema Claude gets, at the cost of a few lines in the app, without touching the engine, the plugin, or its eval baseline. Reshaping for every host is worth reconsidering only if a vendor needs strict mode, which none does today.
 
@@ -156,12 +158,12 @@ Implicit caching is automatic: "Implicit caching is enabled by default on all Ge
 
 ### What I measured on Gemini 3.8 Flash
 
-30 calls in all, at list price $0.388 (billed: $0, free tier):
+32 calls in all, at list price $0.431 (billed: $0, free tier):
 
-- A first call in a conversation (about 24,400 to 25,800 prompt tokens: tools, system prompt, the Workspace's state and the Analyst's words) cost about $0.019 to $0.024, median $0.020. **No first call got an implicit cache hit** (0 of 15), even when the previous task's identical tools and system prompt had been sent six seconds earlier.
+- A first call in a conversation (about 24,400 to 25,800 prompt tokens: tools, system prompt, the Workspace's state and the Analyst's words) cost about $0.019 to $0.024, median $0.020. **No first call got an implicit cache hit** (0 of 13), even when the previous task's identical tools and system prompt had been sent six seconds earlier.
 - A follow-up call in the same conversation, a few seconds after the one before, had about 90% of its prompt from the cache (22,365 to 23,131 tokens) and cost $0.0037 to $0.0067.
-- Follow-up calls two to three minutes apart (slowed by 503 retries) got no cache hit at all.
-- Output per call: 37 to 1,267 tokens, mean 349; 84% of the output tokens were thinking.
+- Follow-up calls two to five minutes apart (slowed by 503 retries) got no cache hit at all (0 of 4).
+- Output per call: 37 to 1,267 tokens, mean 360; 83% of the output tokens were thinking.
 
 So implicit caching helps within a burst of tool calls, not across the minutes an Analyst takes to answer. Gemini 3.8 Flash also supports explicit caching ("To create explicit caches on Gemini 3 or Gemini 2.5 models, use the GenerateContent API", [caching](https://aistudio.google.com/docs/caching)), at $0.075 per million cached tokens plus $0.50 per million tokens per hour of storage until 2026-12-31 (a 25,000-token prefix costs about $0.0125 an hour to keep); Gemini 4 Carbon does not ("Implicit caching only"). Whether LiteLLM 1.110.2 can create a Gemini explicit cache from the chat-completions path is **not verified**.
 
@@ -188,7 +190,7 @@ Per Discovery, output from once to three times Claude's:
 **Gemini 3.8 Flash as the Gemini mid tier**, to be confirmed by the full eval:
 
 - Cost: about a quarter of Carbon's per Discovery at today's prices, and about half from 2027, in every caching case. With good caching it is below Sonnet 5.5; Carbon is the dearest of the three unless almost every token is cached. Flash can also use explicit caching to make cache hits dependable; Carbon cannot.
-- Evidence: Flash made valid calls to SEE_N_VALID of the 8 free-form tools at the first attempt and chose sensible tools from all 39. Carbon could not be measured at all with the key available; I have no evidence it does better on these tools, only that it is the larger model.
+- Evidence: Flash made valid calls to all 8 free-form tools at the first attempt and chose sensible tools from all 39. Carbon could not be measured at all with the key available; I have no evidence it does better on these tools, only that it is the larger model.
 - If Flash fails the full eval where Carbon would pass, Carbon is the fallback; the eval decides, not this smoke test. Both run the same tool path, so switching is a setting.
 
 Before the full eval: the eval and the app need a **paid-tier** Gemini key. Carbon has no free tier, the free tier's 20 requests per day for Flash cannot carry a Discovery, and on the free tier Google uses the content to improve its products, which ADR-0007's promise to the Analyst ("no company other than the chosen vendor sees the Analyst's data", and the vendor's own terms) does not allow for Client data. The app should refuse or warn on a free-tier key; how to detect one is **not verified** (the 429's `quotaId` names the free tier, but only once a limit is hit).
@@ -202,6 +204,7 @@ Before the full eval: the eval and the app need a **paid-tier** Gemini key. Carb
 5. **Cost estimate.** ADR-0007 wants each session's estimated cost shown. LiteLLM's `response._hidden_params["response_cost"]` matched list-price arithmetic for Flash; its price table must be checked against the vendor's dated price changes (Flash doubles on 2027-01-01). Count thinking tokens as output (LiteLLM's `completion_tokens` already includes them for Gemini: 76 completion tokens, 54 of them reasoning, on one measured call).
 6. **Claude in the app needs a real API key.** The OAuth token used by the eval works only inside Claude Code; the app's Claude path, and its eval, need an Anthropic API key.
 7. **The first turn.** With SKILL.md as the system prompt, models start a task with `find_workspaces` and `open_workspace` (measured on Flash in a first run where the Workspace's state was not in the prompt: two of three calls). That is what SKILL.md asks for at the start of a session; the loop should expect it, and the eval adapter should not count it against the model.
+8. **Parallel tool calls.** Flash made three tool calls in one response. The loop must run each, return every result with its call's id, and only then call the model again.
 
 ## Sources
 
