@@ -6,3 +6,4 @@ __pycache__/
 dist/
 build/
 eval-runs/
+.provider-spike/
