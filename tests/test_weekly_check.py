@@ -13,6 +13,7 @@ recorders; the real scheduled task is created and deleted by the Windows job of
 
 from __future__ import annotations
 
+import importlib.metadata
 import os
 import shutil
 import subprocess
@@ -374,6 +375,96 @@ async def test_removing_the_weekly_check_needs_the_dialog_and_deletes_the_task(
     assert (await engine.call("open_workspace", workspace=workspace))["weekly_check"] is None
     assert "No Export Folder" in await engine.call_error("remove_weekly_check",
                                                          workspace=workspace)
+
+
+# --- the engine version the scheduled task runs ----------------------------------------------
+
+
+def _running_version() -> str:
+    return importlib.metadata.version("inventory-lens")
+
+
+async def _set_by_another_version(
+    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str,
+) -> tuple[str, Path]:
+    """A Workspace whose Weekly Check was set while the plugin ran engine `version`."""
+    workspace = await _baseline(engine, tmp_path)
+    exports = _exports(tmp_path)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(scheduling, "engine_version", lambda: version)
+        await engine.call("set_weekly_check", workspace=workspace, export_folder=str(exports),
+                          day="friday", time="16:30")
+    return workspace, exports
+
+
+async def test_a_weekly_check_pinned_to_another_engine_version_is_reported_by_every_tool(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, _ = await _set_by_another_version(engine, tmp_path, monkeypatch, "0.0.9")
+    running = _running_version()
+    assert running != "0.0.9"
+    shown = len(engine.dialogs)
+    before = _files(workspace)
+
+    opened = (await engine.call("open_workspace", workspace=workspace))["weekly_check"]
+    shown_check = (await engine.call("show_weekly_check", workspace=workspace))["weekly_check"]
+    (found,) = (await engine.call("find_workspaces", folder=str(tmp_path)))["workspaces"]
+
+    for weekly in (opened, shown_check, found["weekly_check"]):
+        assert weekly["engine_version_differs"] is True
+        assert weekly["recorded_version"] == "0.0.9"
+        assert weekly["running_version"] == running
+    assert f"runs engine 0.0.9, this is {running}" in found["step_reached"]
+    # Only reported: nothing is changed, and nothing is asked of the Analyst.
+    assert _files(workspace) == before
+    assert engine.dialogs[shown:] == []
+    # Nothing is created or deleted in Task Scheduler: only the one Create, then queries.
+    assert [call[1] for call in windows.calls if call[1] != "/Query"] == ["/Create"]
+
+
+async def test_a_weekly_check_set_by_the_running_engine_reports_no_difference(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler
+) -> None:
+    workspace, _ = await _with_weekly_check(engine, tmp_path)
+
+    opened = (await engine.call("open_workspace", workspace=workspace))["weekly_check"]
+    shown = (await engine.call("show_weekly_check", workspace=workspace))["weekly_check"]
+    (found,) = (await engine.call("find_workspaces", folder=str(tmp_path)))["workspaces"]
+
+    for weekly in (opened, shown, found["weekly_check"]):
+        assert weekly["engine_version_differs"] is False
+        assert weekly["recorded_version"] == weekly["running_version"] == _running_version()
+    assert "runs engine" not in found["step_reached"]
+
+
+async def test_a_workspace_without_a_weekly_check_reports_no_version_difference(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler
+) -> None:
+    workspace = await _baseline(engine, tmp_path)
+
+    opened = await engine.call("open_workspace", workspace=workspace)
+    shown = await engine.call("show_weekly_check", workspace=workspace)
+    (found,) = (await engine.call("find_workspaces", folder=str(tmp_path)))["workspaces"]
+
+    assert opened["weekly_check"] is None and shown["weekly_check"] is None
+    assert found["weekly_check"] is None
+    assert "runs engine" not in found["step_reached"]
+
+
+async def test_setting_the_weekly_check_again_with_the_dialog_pins_the_running_version(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, exports = await _set_by_another_version(engine, tmp_path, monkeypatch, "0.0.9")
+    shown = len(engine.dialogs)
+
+    again = await engine.call("set_weekly_check", workspace=workspace,
+                              export_folder=str(exports), day="friday", time="16:30")
+
+    assert len(engine.dialogs) == shown + 1  # the Analyst's own Confirmation
+    assert f"inventory-lens=={_running_version()}" in again["command"]
+    weekly = (await engine.call("open_workspace", workspace=workspace))["weekly_check"]
+    assert weekly["engine_version_differs"] is False
+    assert weekly["recorded_version"] == _running_version()
 
 
 # --- the Weekly Check command -----------------------------------------------------------------

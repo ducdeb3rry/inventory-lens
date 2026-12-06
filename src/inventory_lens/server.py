@@ -90,7 +90,8 @@ def create_server() -> MCPServer:
         `last_activity` (when the engine last answered a tool call on it), its registered
         `data_sources`, its `progress` and `step_reached`, such as "Discovery complete,
         Segmentation Plan confirmed, 2 Segmentation Runs", its `weekly_check` (null, or its
-        `export_folder` and `last_checked_at`) and the `data_updates_waiting`: each new
+        `export_folder`, `last_checked_at` and `engine_version_differs` with the
+        `recorded_version` and `running_version` as open_workspace gives them) and the `data_updates_waiting`: each new
         file measured and waiting for the Analyst's Confirmation, with the `data_source` it
         was measured against and `measured_by` (`weekly_check` or `measure_data_update`),
         and `new_exports_not_confirmed` as open_workspace gives it; open_workspace gives
@@ -163,7 +164,11 @@ def create_server() -> MCPServer:
 
         `weekly_check` is null unless the Analyst set an Export Folder: then it gives the
         `export_folder`, the `day` and `time` it runs, its `scheduled_task`, when it was
-        `confirmed_at`, and the `last_check`: when it ran (`checked_at`), its `outcome`
+        `confirmed_at`, the engine version its scheduled task runs (`recorded_version`),
+        the version running now (`running_version`) and whether they differ
+        (`engine_version_differs`: true means the task runs another version, and setting
+        the Weekly Check again, with the Analyst's Confirmation, makes it run this one),
+        and the `last_check`: when it ran (`checked_at`), its `outcome`
         (`measured`, `nothing_measured`, `nothing_new` or `skipped` with a `reason`), and
         each new file it found, with its `outcome` (`measured`, with the `data_sources` it
         was measured against; `unmatched`, with its `columns`, which match no Data Source's;
@@ -1626,7 +1631,18 @@ def _weekly_check(workspace: Workspace) -> dict[str, Any] | None:
     if setting is None:
         return None
     checks = workspace.weekly_check_runs()
-    return {**setting, "last_check": checks[-1] if checks else None}
+    return {**setting, **_engine_versions(setting),
+            "last_check": checks[-1] if checks else None}
+
+
+def _engine_versions(setting: dict[str, Any]) -> dict[str, Any]:
+    """Whether the Weekly Check's scheduled task runs another engine version than the one
+    running now: the version its recorded command pins and the running one, and whether they
+    differ. Only reported: changing the task needs the Analyst's Confirmation (ADR-0006)."""
+    recorded = scheduling.pinned_version(list(setting.get("command") or []))
+    running = scheduling.engine_version()
+    return {"engine_version_differs": recorded is not None and recorded != running,
+            "recorded_version": recorded, "running_version": running}
 
 
 def _if_appended(
@@ -2137,6 +2153,7 @@ def _found(workspace: Workspace) -> dict[str, Any]:
         weekly = None if setting is None else {
             "export_folder": setting["export_folder"],
             "last_checked_at": checks[-1]["checked_at"] if checks else None,
+            **_engine_versions(setting),
         }
         waiting = [{"data_source": entry["data_source"],
                     "file": Path(entry["new"]["path"]).name,
@@ -2158,7 +2175,7 @@ def _found(workspace: Workspace) -> dict[str, Any]:
         "progress": progress,
         "step_reached": _step_reached(progress, stale=bool(plan and plan.get("stale")),
                                       update=update, waiting=waiting,
-                                      not_confirmed=not_confirmed),
+                                      not_confirmed=not_confirmed, weekly=weekly),
         "weekly_check": weekly,
         "data_updates_waiting": waiting,
         "new_exports_not_confirmed": not_confirmed,
@@ -2169,6 +2186,7 @@ def _step_reached(
     progress: dict[str, Any], *, stale: bool, update: dict[str, Any] | None = None,
     waiting: list[dict[str, Any]] | None = None,
     not_confirmed: list[dict[str, Any]] | None = None,
+    weekly: dict[str, Any] | None = None,
 ) -> str:
     if update is not None:
         names = " and ".join(entry["data_source"] for entry in update["data_sources"])
@@ -2209,6 +2227,9 @@ def _step_reached(
         if exports["more_than_one"]:
             parts.append(f"{len(exports['files'])} new exports for {exports['data_source']} "
                          "not yet confirmed")
+    if weekly is not None and weekly["engine_version_differs"]:
+        parts.append(f"the Weekly Check runs engine {weekly['recorded_version']}, this is "
+                     f"{weekly['running_version']}")
     return ", ".join(parts)
 
 

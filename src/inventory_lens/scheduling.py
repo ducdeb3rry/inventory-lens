@@ -83,6 +83,14 @@ def engine_version() -> str:
     return importlib.metadata.version(PACKAGE)
 
 
+def pinned_version(run: list[str]) -> str | None:
+    """The engine version a recorded task command pins (`inventory-lens==<version>`), or
+    None when it pins none."""
+    prefix = f"{PACKAGE}=="
+    return next((argument[len(prefix):] for argument in run if argument.startswith(prefix)),
+                None)
+
+
 def uvx() -> str:
     """`uvx`, which the plugin launches the engine with, by its full path where it is found,
     so the task does not depend on the PATH it starts with."""

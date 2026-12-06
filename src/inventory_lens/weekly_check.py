@@ -15,9 +15,9 @@ and changes nothing in the Workspace but the measurements waiting
 (`proposals/data_updates.yaml`) and its own record. A file is new when its contents (its
 fingerprint) are neither those of a file the Weekly Check already looked at nor those of a
 registered Data Source, so nothing is measured twice, also when the same attachment is
-saved again under another name. A file modified within `SETTLING_WINDOW` before the check started may still be being written
-by the mail rule: it is neither read nor measured, is recorded as not measured and so is
-looked at again next time. A notification that cannot be shown never fails the
+saved again under another name. A file modified within `SETTLING_WINDOW` before the check
+started may still be being written by the mail rule: it is neither read nor measured, is
+recorded as not measured and so is looked at again next time. A notification that cannot be shown never fails the
 Weekly Check: why is recorded instead. It runs on any system; only scheduling it needs
 Windows.
 """
