@@ -4,9 +4,9 @@ Inventory Lens is an inventory-segmentation consultant for Analysts at third-par
 
 It runs inside [Claude Code](https://claude.com/claude-code) as a plugin: you talk to Claude, and Claude uses the Inventory Lens engine to measure your data.
 
-> **Status:** version 0.4.0. You can run Discovery end to end and run ABC (by units picked, Hits, cube moved or value), XYZ, VED, FSN and HML, with Combined Segmentations such as ABC-XYZ, at the Segmentation Level you choose. The other Segmentation Methods are still to come.
+> **Status:** version 0.4.1. You can run Discovery end to end and run ABC (by units picked, Hits, cube moved or value), XYZ, VED, FSN and HML, with Combined Segmentations such as ABC-XYZ, at the Segmentation Level you choose. The other Segmentation Methods are still to come.
 >
-> New in 0.4.0: every Confirmation now happens in a dialog the Inventory Lens engine shows you, outside the chat: you tick **Confirm** and accept it. A host that cannot show these dialogs cannot confirm anything. See [Confirming in a dialog](#confirming-in-a-dialog). On Windows, the Weekly Check can look in an Export Folder once a week for your newer exports, measure them and let you know; nothing changes until you confirm. See [The Weekly Check](#the-weekly-check). When days are missing between your data and a file you append, the engine reports them.
+> New in 0.4.0: every Confirmation now happens in a dialog the Inventory Lens engine shows you, outside the chat: you tick **Confirm** and accept it. A host that cannot show these dialogs cannot confirm anything. See [Confirming in a dialog](#confirming-in-a-dialog). On Windows, the Weekly Check can look in an Export Folder once a week for your newer exports, measure them and let you know; nothing changes until you confirm. See [The Weekly Check](#the-weekly-check). When days are missing between your data and a file you append, the engine reports them. 0.4.1: the Weekly Check tells you when it runs an older Inventory Lens engine than the plugin and offers to set it again, it waits for an export that is still being saved, and Inventory Lens now writes the Workspace files so that the Weekly Check and your own work in the Workspace never overwrite each other.
 
 ## Install
 
