@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from inventory_lens import data_sources, notifications
+from inventory_lens.errors import EngineError
 from inventory_lens.server import measure_export
 from inventory_lens.workspace import Workspace, now
 
@@ -54,7 +55,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"The Workspace at {workspace.root} has no Export Folder: skipped, nothing "
               "changed.")
         return 0
-    entry = check(workspace)
+    try:
+        entry = check(workspace)
+    except EngineError as error:  # such as a Workspace that stays busy: said plainly
+        print(f"Weekly Check of {workspace.root} stopped: {error}", file=sys.stderr)
+        return 1
     print(_summary(workspace, entry))
     return 0
 

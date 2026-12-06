@@ -182,6 +182,7 @@ Everything is in your Workspace folder (by default `inventory-lens/` in the fold
 | `segmentation_plan.yaml` | The Segmentation Plan: draft or confirmed, every choice with its reasoning and source (the Defaults, or "Analyst" for a value you changed), any override of an Infeasible verdict with your reason, and for each method left out, who left it out (your reason for one you left out is kept whatever its verdict becomes) |
 | `runs/<NNNN>/` | One Segmentation Run: `classes.csv`, `classes.xlsx` (each Item's class in every method and joint class in every Combined Segmentation, with readable headers, percentages and a Glossary Sheet in the Workspace's Output Language), `class_summary.yaml` (with each method's Feasibility Verdict at run time and any override, and a grid for each Combined Segmentation), a frozen `plan.yaml` and `run.yaml` (with the overrides it ran under and the Policy Library version), `class_policies.yaml` (every Class Policy with its sources, as the Policy Library gave it), `class_policies.md` (the Class Policies rendered, with any Advice in its own labelled sections) and `advice.yaml` (the LLM's Advice, kept apart) |
 | `llm_log.jsonl` | Every tool response sent to the LLM |
+| `.workspace.lock` | An empty file that Inventory Lens and the Weekly Check lock while they write the Workspace, so that neither loses the other's changes. Every file is written whole or not at all. Leave it alone: it is safe to delete when nothing is running |
 
 ## Maintaining
 

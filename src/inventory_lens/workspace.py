@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import csv
+import functools
 import gzip
 import io
 import json
 import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Concatenate, ParamSpec, TypeVar
 
 import yaml
 
-from inventory_lens import classes_workbook, excel, output_text
+from inventory_lens import classes_workbook, excel, output_text, workspace_files
 from inventory_lens.errors import EngineError
 
 FORMAT_VERSION = 1
@@ -31,9 +34,40 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+_Parameters = ParamSpec("_Parameters")
+_Result = TypeVar("_Result")
+
+
+def _exclusive(
+    method: Callable[Concatenate[Workspace, _Parameters], _Result],
+) -> Callable[Concatenate[Workspace, _Parameters], _Result]:
+    """Run a step that reads a Workspace file and writes it back under the Workspace's
+    write lock, so that no other program's write to it is lost (see workspace_files)."""
+
+    @functools.wraps(method)
+    def locked(self: Workspace, /, *arguments: _Parameters.args,
+               **keywords: _Parameters.kwargs) -> _Result:
+        with self.locked():
+            return method(self, *arguments, **keywords)
+
+    return locked
+
+
 class Workspace:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, lock_timeout: float | None = None) -> None:
+        """The Workspace in the folder `root`. A writer waits up to `lock_timeout` seconds
+        for the write lock, by default `workspace_files.LOCK_TIMEOUT`."""
         self.root = root
+        self.lock_timeout = lock_timeout
+
+    @contextmanager
+    def locked(self) -> Iterator[None]:
+        """Hold the Workspace's write lock, shared with every other program that writes
+        it, for a step that reads a file and writes it back, or changes several files that
+        belong together. A thread that holds it may take it again. Refused with nothing
+        changed when another program holds it for longer than the timeout."""
+        with workspace_files.locked(self.root, self.lock_timeout):
+            yield
 
     @classmethod
     def _at(cls, path: str) -> Workspace:
@@ -80,8 +114,9 @@ class Workspace:
         if organization:
             state["organization"] = organization
         state["notice"] = {"acknowledged": False}
-        workspace._write_yaml(workspace._state_file, state)
-        workspace._write_yaml(workspace._data_sources_file, {"data_sources": []})
+        with workspace.locked():
+            workspace._write_yaml(workspace._data_sources_file, {"data_sources": []})
+            workspace._write_yaml(workspace._state_file, state)
         return workspace
 
     @classmethod
@@ -123,6 +158,7 @@ class Workspace:
         except (ValueError, KeyError, TypeError):
             return None
 
+    @_exclusive
     def acknowledge_notice(self, confirmed_via: str) -> None:
         """Record the Analyst's agreement to the notice, and how they gave it."""
         state = self._read_yaml(self._state_file)
@@ -131,6 +167,7 @@ class Workspace:
                                "confirmed_via": confirmed_via}
             self._write_yaml(self._state_file, state)
 
+    @_exclusive
     def record_data_sources(self, records: list[dict[str, Any]]) -> None:
         """Add the Data Sources one file holds, or refresh them if the file is registered
         again. Sheets a workbook no longer has are dropped. Nothing is recorded if any
@@ -161,6 +198,7 @@ class Workspace:
     def data_sources(self) -> list[dict[str, Any]]:
         return list(self._read_yaml(self._data_sources_file)["data_sources"])
 
+    @_exclusive
     def record_data_update_measurement(
         self, name: str, measured: dict[str, Any], measured_by: str = "measure_data_update",
     ) -> None:
@@ -189,17 +227,20 @@ class Workspace:
         setting = self._read_yaml(self._state_file).get("weekly_check")
         return dict(setting) if setting else None
 
+    @_exclusive
     def set_weekly_check(self, setting: dict[str, Any]) -> None:
         """Record the Weekly Check the Analyst confirmed, replacing any earlier one."""
         state = self._read_yaml(self._state_file)
         state["weekly_check"] = setting
         self._write_yaml(self._state_file, state)
 
+    @_exclusive
     def remove_weekly_check(self) -> None:
         state = self._read_yaml(self._state_file)
         if state.pop("weekly_check", None) is not None:
             self._write_yaml(self._state_file, state)
 
+    @_exclusive
     def record_weekly_check_run(self, entry: dict[str, Any]) -> None:
         """Add what one Weekly Check did to the record of every Weekly Check."""
         self._write_yaml(self._weekly_check_file,
@@ -211,6 +252,7 @@ class Workspace:
             return []
         return list(self._read_yaml(self._weekly_check_file).get("checks") or [])
 
+    @_exclusive
     def confirm_data_update(
         self, record: dict[str, Any], replaced: dict[str, Any], measured: dict[str, Any],
         confirmed_via: str,
@@ -234,6 +276,7 @@ class Workspace:
             "measured": {key: measured[key] for key in ("columns", "parts")},
         }, measured_for=name)
 
+    @_exclusive
     def append_data_source(
         self, record: dict[str, Any], measured_for: str, appended_to: list[str],
         parts: list[str], measured: dict[str, Any], overlapping_days: str | None,
@@ -257,6 +300,7 @@ class Workspace:
             "measured": {key: measured[key] for key in ("columns", "if_appended")},
         }, measured_for=measured_for)
 
+    @_exclusive
     def _record_data_update(self, entry: dict[str, Any], measured_for: str) -> dict[str, Any]:
         """Add `entry` to the Data Updates confirmed, mark a Data Update in progress, keep
         the plan before it, and drop the measurement it was confirmed on and what the
@@ -391,6 +435,7 @@ class Workspace:
             )
         return self._read_yaml(self._proposal_file)
 
+    @_exclusive
     def confirm_field_mapping(self, proposal: dict[str, Any], confirmed_via: str) -> dict[str, Any]:
         """Store the validated `proposal` as the Data Landscape's Field Mapping, with how
         the Analyst confirmed it."""
@@ -420,6 +465,7 @@ class Workspace:
             )
         return self._read_yaml(self._summary_file)
 
+    @_exclusive
     def confirm_data_landscape(self, summary: dict[str, Any], confirmed_via: str) -> dict[str, Any]:
         """Store `summary` as the Data Landscape the Analyst confirmed, with how they
         confirmed it."""
@@ -437,6 +483,7 @@ class Workspace:
         confirmation = self.data_landscape().get("confirmation")
         return dict(confirmation) if confirmation is not None else None
 
+    @_exclusive
     def reopen_discovery(self) -> None:
         """Drop the Data Landscape's Confirmation, any summary waiting for it, and
         Discovery's completion: what the Analyst confirmed no longer holds."""
@@ -480,6 +527,7 @@ class Workspace:
             )
         return plan
 
+    @_exclusive
     def confirm_plan(self, digest: str, confirmed_via: str) -> dict[str, Any]:
         """Mark the plan confirmed, remembering the `digest` of what the Analyst confirmed
         so that an edit to the file afterwards can be told apart, and how they confirmed
@@ -555,6 +603,7 @@ class Workspace:
             classes_workbook.sheets(language, header, rows, self._read_yaml(folder / "plan.yaml")),
         )
 
+    @_exclusive
     def render_classes_workbook(self, run_id: str, language: str) -> Path:
         """Write classes.xlsx of kept Segmentation Run `run_id` again in `language`, from the
         run's saved results; classes.csv and everything else of the run is left as it is."""
@@ -586,6 +635,7 @@ class Workspace:
         language = self._read_yaml(self._state_file).get("output_language")
         return str(language) if language else None
 
+    @_exclusive
     def set_output_language(self, language: str) -> str | None:
         """Record the Output Language; returns the one it replaces."""
         state = self._read_yaml(self._state_file)
@@ -700,6 +750,7 @@ class Workspace:
     def discovery_complete(self) -> bool:
         return bool(self._read_yaml(self._state_file).get("discovery", {}).get("complete"))
 
+    @_exclusive
     def complete_discovery(self) -> str:
         """Record that Discovery is complete and return when it was first completed."""
         state = self._read_yaml(self._state_file)
@@ -797,10 +848,8 @@ class Workspace:
 
     @staticmethod
     def _write_yaml(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8"
-        )
+        workspace_files.write_atomically(
+            path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
 
 
 def find_all(folder: Path, depth: int = SEARCH_DEPTH) -> list[Workspace]:

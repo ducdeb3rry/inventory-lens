@@ -24,11 +24,12 @@ import pytest
 import yaml
 
 from conftest import Engine, accept, cancel, decline, new_session
-from inventory_lens import notifications, scheduling
+from inventory_lens import notifications, scheduling, workspace_files
 from inventory_lens.weekly_check import main as weekly_check
 from synthetic import generate_later_export
 from test_append_data_sources import _appended_mapping, _halves, _mapped
 from test_confirmation import _baseline
+from test_workspace_writes import _held_by_another_process
 
 pytestmark = pytest.mark.anyio
 
@@ -104,11 +105,12 @@ def _yaml(path: Path) -> dict[str, Any]:
 
 
 def _files(workspace: str) -> dict[str, bytes]:
-    """Everything the Workspace holds but its LLM log, which records every call."""
+    """Everything the Workspace holds but its LLM log, which records every call, and its
+    write lock, which is no data."""
     root = Path(workspace)
     return {path.relative_to(root).as_posix(): path.read_bytes()
             for path in sorted(root.rglob("*"))
-            if path.is_file() and path.name != "llm_log.jsonl"}
+            if path.is_file() and path.name not in ("llm_log.jsonl", workspace_files.LOCK_FILE)}
 
 
 def _exports(tmp_path: Path) -> Path:
@@ -262,6 +264,24 @@ async def test_the_weekly_check_needs_a_confirmed_field_mapping(
 
     assert "Field Mapping" in refusal
     assert windows.calls == []
+
+
+async def test_a_busy_workspace_refuses_setting_the_weekly_check_before_touching_the_task(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = await _baseline(engine, tmp_path)
+    before = _files(workspace)
+    monkeypatch.setattr(workspace_files, "LOCK_TIMEOUT", 0.2)
+
+    with _held_by_another_process(Path(workspace)):
+        refusal = await engine.call_error("set_weekly_check", workspace=workspace,
+                                          export_folder=str(_exports(tmp_path)))
+
+    assert "busy, try again" in refusal and "Nothing changed" in refusal
+    assert _files(workspace) == before
+    assert windows.calls == [] and windows.tasks == {}
+    await engine.call("set_weekly_check", workspace=workspace,
+                      export_folder=str(_exports(tmp_path)))
 
 
 async def test_a_task_scheduler_refusal_records_nothing(
@@ -493,6 +513,27 @@ async def test_the_weekly_check_runs_without_windows(
     check = _yaml(Path(workspace) / "weekly_check.yaml")["checks"][-1]
     assert check["outcome"] == "measured"
     assert check["notification"].startswith("not shown")
+
+
+async def test_a_workspace_that_stays_busy_stops_the_weekly_check_plainly(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace, exports = await _with_weekly_check(engine, tmp_path)
+    month = generate_later_export("clean-baseline-3pl-next-month", tmp_path / "month", seed=1)
+    _save_attachment(month.data_sources["movements"], exports)
+    before = _files(workspace)
+    monkeypatch.setattr(workspace_files, "LOCK_TIMEOUT", 0.2)
+
+    with _held_by_another_process(Path(workspace)):
+        assert weekly_check([workspace]) == 1
+
+    assert "busy, try again" in capsys.readouterr().err
+    assert _files(workspace) == before
+    assert notifier.shown == []
+    # The file was never recorded as seen: the next check measures it.
+    assert weekly_check([workspace]) == 0
+    assert len(notifier.shown) == 1
 
 
 async def test_a_failed_notification_never_fails_the_weekly_check(

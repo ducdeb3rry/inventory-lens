@@ -501,12 +501,13 @@ def create_server() -> MCPServer:
         opened = Workspace.existing(workspace)
         confirmation.given(analyst, WEEKLY_CHECK_WHAT)
         setting, xml = _weekly_check_to_set(opened, export_folder, day, time)
-        earlier = opened.weekly_check
-        if earlier is not None and earlier["scheduled_task"] != setting["scheduled_task"]:
-            scheduling.delete(earlier["scheduled_task"])
-        scheduling.create(setting["scheduled_task"], xml)
-        recorded = {**setting, "confirmed_at": now(), "confirmed_via": VIA_DIALOG}
-        opened.set_weekly_check(recorded)
+        with opened.locked():  # a busy Workspace refuses before the task is touched
+            earlier = opened.weekly_check
+            if earlier is not None and earlier["scheduled_task"] != setting["scheduled_task"]:
+                scheduling.delete(earlier["scheduled_task"])
+            scheduling.create(setting["scheduled_task"], xml)
+            recorded = {**setting, "confirmed_at": now(), "confirmed_via": VIA_DIALOG}
+            opened.set_weekly_check(recorded)
         return {"workspace": str(opened.root), **recorded}
 
     @tool
@@ -542,8 +543,9 @@ def create_server() -> MCPServer:
         opened = Workspace.existing(workspace)
         confirmation.given(analyst, WEEKLY_CHECK_REMOVAL_WHAT)
         setting = _weekly_check_to_remove(opened)
-        deleted = scheduling.delete(setting["scheduled_task"])
-        opened.remove_weekly_check()
+        with opened.locked():  # a busy Workspace refuses before the task is touched
+            deleted = scheduling.delete(setting["scheduled_task"])
+            opened.remove_weekly_check()
         return {"workspace": str(opened.root), "removed": setting,
                 "scheduled_task_deleted": deleted, "confirmed_at": now(),
                 "confirmed_via": VIA_DIALOG}
