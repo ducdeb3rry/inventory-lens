@@ -10,13 +10,16 @@ each Confirmation then.
 A `weekly_check` in it is set as the Analyst set it, with the scheduled task recorded but
 never created (on any system), and once the `later_export` has arrived in its Export Folder
 the Weekly Check command runs once, as Windows Task Scheduler would run it, showing no
-notification.
+notification. The later export is saved a day before it runs, as a mail rule would have, since
+the Weekly Check leaves alone a file saved minutes ago, which may still be being written.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
-from collections.abc import Iterator
+import time
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -49,12 +52,22 @@ def replay_earlier_session(earlier: dict[str, Any], project: Path, seed: int,
         anyio.run(_replay, earlier, workspace, organization.data_sources, project / "data")
         later = earlier.get("later_export")
         if later:
-            generate_later_export(later["data"], project / "data" / later["folder"], seed=seed)
+            arrived = generate_later_export(
+                later["data"], project / "data" / later["folder"], seed=seed)
+            _saved_long_ago(arrived.data_sources.values())
         if weekly:
             ran = check(Workspace.existing(str(workspace)))
             if ran["outcome"] != "measured":
                 raise RuntimeError(f"the earlier session's Weekly Check measured nothing: {ran}")
     return workspace
+
+
+def _saved_long_ago(files: Iterable[Path]) -> None:
+    """The exports as the mail rule saved them the day before the Weekly Check runs: a file
+    saved minutes before it would be taken as still being written, and not measured."""
+    then = time.time() - 24 * 3600
+    for path in files:
+        os.utime(path, (then, then))
 
 
 @contextmanager

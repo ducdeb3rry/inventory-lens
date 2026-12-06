@@ -15,7 +15,9 @@ and changes nothing in the Workspace but the measurements waiting
 (`proposals/data_updates.yaml`) and its own record. A file is new when its contents (its
 fingerprint) are neither those of a file the Weekly Check already looked at nor those of a
 registered Data Source, so nothing is measured twice, also when the same attachment is
-saved again under another name. A notification that cannot be shown never fails the
+saved again under another name. A file modified within `SETTLING_WINDOW` before the check
+started may still be being written by the mail rule: it is neither read nor measured, is
+recorded as not measured and so is looked at again next time. A notification that cannot be shown never fails the
 Weekly Check: why is recorded instead. It runs on any system; only scheduling it needs
 Windows.
 """
@@ -24,11 +26,13 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from inventory_lens import data_sources, notifications
+from inventory_lens.errors import EngineError
 from inventory_lens.server import measure_export
 from inventory_lens.workspace import Workspace, now
 
@@ -36,6 +40,10 @@ from inventory_lens.workspace import Workspace, now
 MEASURED, NOTHING_MEASURED, NOTHING_NEW, SKIPPED = (
     "measured", "nothing_measured", "nothing_new", "skipped")
 UNMATCHED, NOT_MEASURED = "unmatched", "not_measured"
+# A file the mail rule saved to the Export Folder less than this many seconds before the check
+# started may still be being written: it is not read or measured, and is looked at again next
+# time. (Not a setting.)
+SETTLING_WINDOW = 5 * 60
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,7 +62,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"The Workspace at {workspace.root} has no Export Folder: skipped, nothing "
               "changed.")
         return 0
-    entry = check(workspace)
+    try:
+        entry = check(workspace)
+    except EngineError as error:  # such as a Workspace that stays busy: said plainly
+        print(f"Weekly Check of {workspace.root} stopped: {error}", file=sys.stderr)
+        return 1
     print(_summary(workspace, entry))
     return 0
 
@@ -73,7 +85,11 @@ def check(workspace: Workspace) -> dict[str, Any]:
         return entry
     files = []
     seen = _seen(workspace)
+    settled = time.time() - SETTLING_WINDOW
     for path in _exports(folder):
+        if (still := _still_being_written(path, settled)) is not None:
+            files.append(still)
+            continue
         try:
             fingerprint = data_sources.fingerprint(path)
         except OSError:
@@ -89,6 +105,24 @@ def check(workspace: Workspace) -> dict[str, Any]:
         entry["notification"] = _notify(workspace, measured)
     workspace.record_weekly_check_run(entry)
     return entry
+
+
+def _still_being_written(path: Path, settled: float) -> dict[str, Any] | None:
+    """The record of a file modified after `settled` (a time, in seconds since the epoch),
+    which the mail rule may still be writing, or None. Such a file is not read, so no
+    fingerprint is kept of it and it is not counted as seen."""
+    try:
+        modified = path.stat().st_mtime
+    except OSError:
+        return None  # gone: the fingerprint below fails the same way
+    if modified <= settled:
+        return None
+    minutes = SETTLING_WINDOW // 60
+    return {"file": path.name, "path": str(path.resolve()),
+            "modified_at": datetime.fromtimestamp(modified, UTC).isoformat(timespec="seconds"),
+            "outcome": NOT_MEASURED,
+            "reason": f"still being written: it was modified less than {minutes} minutes "
+                      "before the check started. It is looked at again next time."}
 
 
 def _cannot_check(workspace: Workspace, folder: Path) -> str | None:

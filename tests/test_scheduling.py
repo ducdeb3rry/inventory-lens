@@ -180,3 +180,14 @@ def test_a_failed_toast_or_another_system_raises_a_notification_error(
     monkeypatch.setattr(notifications, "on_windows", lambda: False)
     with pytest.raises(notifications.NotShown, match="Windows"):
         notifications.notify("Inventory Lens", "text")
+
+
+def test_the_version_a_task_pins_is_read_back_from_its_command() -> None:
+    program, arguments = scheduling.command(Path("C:/work/inventory-lens"), "0.3.2", "uvx")
+
+    assert scheduling.pinned_version([program, *arguments]) == "0.3.2"
+
+
+def test_a_command_that_pins_no_version_has_none_to_report() -> None:
+    assert scheduling.pinned_version(["uvx", "inventory-lens-weekly-check", "C:/work"]) is None
+    assert scheduling.pinned_version([]) is None

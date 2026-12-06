@@ -13,8 +13,11 @@ recorders; the real scheduled task is created and deleted by the Windows job of
 
 from __future__ import annotations
 
+import importlib.metadata
+import os
 import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,11 +27,13 @@ import pytest
 import yaml
 
 from conftest import Engine, accept, cancel, decline, new_session
-from inventory_lens import notifications, scheduling
+from inventory_lens import data_sources, notifications, scheduling, workspace_files
+from inventory_lens.weekly_check import SETTLING_WINDOW
 from inventory_lens.weekly_check import main as weekly_check
 from synthetic import generate_later_export
 from test_append_data_sources import _appended_mapping, _halves, _mapped
 from test_confirmation import _baseline
+from test_workspace_writes import _held_by_another_process
 
 pytestmark = pytest.mark.anyio
 
@@ -104,11 +109,12 @@ def _yaml(path: Path) -> dict[str, Any]:
 
 
 def _files(workspace: str) -> dict[str, bytes]:
-    """Everything the Workspace holds but its LLM log, which records every call."""
+    """Everything the Workspace holds but its LLM log, which records every call, and its
+    write lock, which is no data."""
     root = Path(workspace)
     return {path.relative_to(root).as_posix(): path.read_bytes()
             for path in sorted(root.rglob("*"))
-            if path.is_file() and path.name != "llm_log.jsonl"}
+            if path.is_file() and path.name not in ("llm_log.jsonl", workspace_files.LOCK_FILE)}
 
 
 def _exports(tmp_path: Path) -> Path:
@@ -125,9 +131,27 @@ async def _with_weekly_check(engine: Engine, tmp_path: Path) -> tuple[str, Path]
     return workspace, exports
 
 
-def _save_attachment(export: Path, exports: Path, name: str | None = None) -> Path:
-    """The mail rule saving an attachment into the Export Folder."""
-    return Path(shutil.copy(export, exports / (name or export.name)))
+SETTLED = 3600.0  # an hour, well outside the window in which a file may still be written
+
+
+def _modified(path: Path, seconds_ago: float) -> Path:
+    """`path` as if the mail rule last wrote to it `seconds_ago` seconds ago."""
+    then = time.time() - seconds_ago
+    os.utime(path, (then, then))
+    return path
+
+
+def _write_export(path: Path, text: str, seconds_ago: float = SETTLED) -> Path:
+    path.write_text(text, encoding="utf-8")
+    return _modified(path, seconds_ago)
+
+
+def _save_attachment(
+    export: Path, exports: Path, name: str | None = None, seconds_ago: float = SETTLED,
+) -> Path:
+    """The mail rule saving an attachment into the Export Folder, `seconds_ago` seconds ago:
+    by default long enough ago for the Weekly Check to take it as written."""
+    return _modified(Path(shutil.copy(export, exports / (name or export.name))), seconds_ago)
 
 
 # --- setting the Export Folder and its schedule ------------------------------------------
@@ -264,6 +288,24 @@ async def test_the_weekly_check_needs_a_confirmed_field_mapping(
     assert windows.calls == []
 
 
+async def test_a_busy_workspace_refuses_setting_the_weekly_check_before_touching_the_task(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = await _baseline(engine, tmp_path)
+    before = _files(workspace)
+    monkeypatch.setattr(workspace_files, "LOCK_TIMEOUT", 0.2)
+
+    with _held_by_another_process(Path(workspace)):
+        refusal = await engine.call_error("set_weekly_check", workspace=workspace,
+                                          export_folder=str(_exports(tmp_path)))
+
+    assert "busy, try again" in refusal and "Nothing changed" in refusal
+    assert _files(workspace) == before
+    assert windows.calls == [] and windows.tasks == {}
+    await engine.call("set_weekly_check", workspace=workspace,
+                      export_folder=str(_exports(tmp_path)))
+
+
 async def test_a_task_scheduler_refusal_records_nothing(
     engine: Engine, tmp_path: Path, windows: TaskScheduler
 ) -> None:
@@ -333,6 +375,96 @@ async def test_removing_the_weekly_check_needs_the_dialog_and_deletes_the_task(
     assert (await engine.call("open_workspace", workspace=workspace))["weekly_check"] is None
     assert "No Export Folder" in await engine.call_error("remove_weekly_check",
                                                          workspace=workspace)
+
+
+# --- the engine version the scheduled task runs ----------------------------------------------
+
+
+def _running_version() -> str:
+    return importlib.metadata.version("inventory-lens")
+
+
+async def _set_by_another_version(
+    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str,
+) -> tuple[str, Path]:
+    """A Workspace whose Weekly Check was set while the plugin ran engine `version`."""
+    workspace = await _baseline(engine, tmp_path)
+    exports = _exports(tmp_path)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(scheduling, "engine_version", lambda: version)
+        await engine.call("set_weekly_check", workspace=workspace, export_folder=str(exports),
+                          day="friday", time="16:30")
+    return workspace, exports
+
+
+async def test_a_weekly_check_pinned_to_another_engine_version_is_reported_by_every_tool(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, _ = await _set_by_another_version(engine, tmp_path, monkeypatch, "0.0.9")
+    running = _running_version()
+    assert running != "0.0.9"
+    shown = len(engine.dialogs)
+    before = _files(workspace)
+
+    opened = (await engine.call("open_workspace", workspace=workspace))["weekly_check"]
+    shown_check = (await engine.call("show_weekly_check", workspace=workspace))["weekly_check"]
+    (found,) = (await engine.call("find_workspaces", folder=str(tmp_path)))["workspaces"]
+
+    for weekly in (opened, shown_check, found["weekly_check"]):
+        assert weekly["engine_version_differs"] is True
+        assert weekly["recorded_version"] == "0.0.9"
+        assert weekly["running_version"] == running
+    assert f"runs engine 0.0.9, this is {running}" in found["step_reached"]
+    # Only reported: nothing is changed, and nothing is asked of the Analyst.
+    assert _files(workspace) == before
+    assert engine.dialogs[shown:] == []
+    # Nothing is created or deleted in Task Scheduler: only the one Create, then queries.
+    assert [call[1] for call in windows.calls if call[1] != "/Query"] == ["/Create"]
+
+
+async def test_a_weekly_check_set_by_the_running_engine_reports_no_difference(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler
+) -> None:
+    workspace, _ = await _with_weekly_check(engine, tmp_path)
+
+    opened = (await engine.call("open_workspace", workspace=workspace))["weekly_check"]
+    shown = (await engine.call("show_weekly_check", workspace=workspace))["weekly_check"]
+    (found,) = (await engine.call("find_workspaces", folder=str(tmp_path)))["workspaces"]
+
+    for weekly in (opened, shown, found["weekly_check"]):
+        assert weekly["engine_version_differs"] is False
+        assert weekly["recorded_version"] == weekly["running_version"] == _running_version()
+    assert "runs engine" not in found["step_reached"]
+
+
+async def test_a_workspace_without_a_weekly_check_reports_no_version_difference(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler
+) -> None:
+    workspace = await _baseline(engine, tmp_path)
+
+    opened = await engine.call("open_workspace", workspace=workspace)
+    shown = await engine.call("show_weekly_check", workspace=workspace)
+    (found,) = (await engine.call("find_workspaces", folder=str(tmp_path)))["workspaces"]
+
+    assert opened["weekly_check"] is None and shown["weekly_check"] is None
+    assert found["weekly_check"] is None
+    assert "runs engine" not in found["step_reached"]
+
+
+async def test_setting_the_weekly_check_again_with_the_dialog_pins_the_running_version(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, exports = await _set_by_another_version(engine, tmp_path, monkeypatch, "0.0.9")
+    shown = len(engine.dialogs)
+
+    again = await engine.call("set_weekly_check", workspace=workspace,
+                              export_folder=str(exports), day="friday", time="16:30")
+
+    assert len(engine.dialogs) == shown + 1  # the Analyst's own Confirmation
+    assert f"inventory-lens=={_running_version()}" in again["command"]
+    weekly = (await engine.call("open_workspace", workspace=workspace))["weekly_check"]
+    assert weekly["engine_version_differs"] is False
+    assert weekly["recorded_version"] == _running_version()
 
 
 # --- the Weekly Check command -----------------------------------------------------------------
@@ -425,7 +557,7 @@ async def test_a_file_matching_no_data_source_is_recorded_as_unmatched(
     engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier
 ) -> None:
     workspace, exports = await _with_weekly_check(engine, tmp_path)
-    (exports / "invoice.csv").write_text("invoice,amount\nINV-1,10\n", encoding="utf-8")
+    _write_export(exports / "invoice.csv", "invoice,amount\nINV-1,10\n")
     before = _files(workspace)
 
     weekly_check([workspace])
@@ -447,7 +579,7 @@ async def test_nothing_is_measured_twice(
     workspace, exports = await _with_weekly_check(engine, tmp_path)
     month = generate_later_export("clean-baseline-3pl-next-month", tmp_path / "month", seed=1)
     _save_attachment(month.data_sources["movements"], exports)
-    (exports / "invoice.csv").write_text("invoice,amount\nINV-1,10\n", encoding="utf-8")
+    _write_export(exports / "invoice.csv", "invoice,amount\nINV-1,10\n")
     weekly_check([workspace])
     measured = (Path(workspace) / "proposals" / "data_updates.yaml").read_bytes()
     # The Analyst saves the same attachment again under another name, and the export the
@@ -464,6 +596,107 @@ async def test_nothing_is_measured_twice(
     assert len(checks) == 2
     assert checks[-1]["outcome"] == "nothing_new" and checks[-1]["files"] == []
     assert len(notifier.shown) == 1
+
+
+# --- an export the mail rule is still writing -----------------------------------------------
+
+
+async def test_a_file_still_being_written_is_skipped_and_looked_at_again_next_time(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier
+) -> None:
+    workspace, exports = await _with_weekly_check(engine, tmp_path)
+    month = generate_later_export("clean-baseline-3pl-next-month", tmp_path / "month", seed=1)
+    saved = _save_attachment(month.data_sources["movements"], exports, seconds_ago=60)
+    before = _files(workspace)
+
+    assert weekly_check([workspace]) == 0
+
+    after = _files(workspace)
+    assert {name for name in after if after[name] != before.get(name)} == {"weekly_check.yaml"}
+    opened = await engine.call("open_workspace", workspace=workspace)
+    assert opened["data_updates_waiting"] == []
+    last = opened["weekly_check"]["last_check"]
+    assert last["outcome"] == "nothing_measured"
+    (entry,) = last["files"]
+    assert entry["file"] == saved.name and entry["outcome"] == "not_measured"
+    assert "still being written" in entry["reason"]
+    assert "fingerprint" not in entry  # the half-written contents were never read
+    assert notifier.shown == []
+    # The mail rule has finished: the same file, now older than the window, is measured.
+    _modified(saved, SETTLED)
+
+    assert weekly_check([workspace]) == 0
+
+    opened = await engine.call("open_workspace", workspace=workspace)
+    (waiting,) = opened["data_updates_waiting"]
+    assert Path(waiting["new"]["path"]).name == saved.name
+    (entry,) = opened["weekly_check"]["last_check"]["files"]
+    assert entry["outcome"] == "measured"
+    assert len(notifier.shown) == 1
+
+
+async def test_files_outside_the_window_are_measured_while_one_inside_it_waits(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier
+) -> None:
+    workspace, exports = await _with_weekly_check(engine, tmp_path)
+    first, second = _weekly_movements(tmp_path)
+    _save_attachment(first, exports)
+    _save_attachment(second, exports, seconds_ago=SETTLING_WINDOW / 2)
+
+    weekly_check([workspace])
+
+    checks = _yaml(Path(workspace) / "weekly_check.yaml")["checks"]
+    outcomes = {entry["file"]: entry["outcome"] for entry in checks[-1]["files"]}
+    assert outcomes == {"movements_2026_01_a.csv": "measured",
+                        "movements_2026_01_b.csv": "not_measured"}
+    (waiting,) = (await engine.call("open_workspace", workspace=workspace))[
+        "data_updates_waiting"]
+    assert Path(waiting["new"]["path"]).name == "movements_2026_01_a.csv"
+    assert len(notifier.shown) == 1 and "movements_2026_01_a.csv" in notifier.shown[0][1]
+    assert "movements_2026_01_b.csv" not in notifier.shown[0][1]
+
+
+def test_the_settling_window_is_five_minutes() -> None:
+    assert SETTLING_WINDOW == 5 * 60
+
+
+@pytest.mark.parametrize(("seconds_ago", "skipped"), [
+    (SETTLING_WINDOW - 5, True), (SETTLING_WINDOW + 5, False), (-120.0, True)],
+    ids=["just-inside", "just-outside", "dated-in-the-future"])
+async def test_a_file_modified_within_five_minutes_before_the_check_started_is_skipped(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier,
+    seconds_ago: float, skipped: bool
+) -> None:
+    workspace, exports = await _with_weekly_check(engine, tmp_path)
+    month = generate_later_export("clean-baseline-3pl-next-month", tmp_path / "month", seed=1)
+    _save_attachment(month.data_sources["movements"], exports, seconds_ago=seconds_ago)
+
+    weekly_check([workspace])
+
+    (entry,) = _yaml(Path(workspace) / "weekly_check.yaml")["checks"][-1]["files"]
+    assert entry["outcome"] == ("not_measured" if skipped else "measured")
+
+
+async def test_a_file_that_cannot_be_read_is_still_looked_at_again_next_time(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, exports = await _with_weekly_check(engine, tmp_path)
+    month = generate_later_export("clean-baseline-3pl-next-month", tmp_path / "month", seed=1)
+    _save_attachment(month.data_sources["movements"], exports)
+    real = data_sources.fingerprint
+
+    def locked_by_the_mail_rule(path: Path) -> str:
+        raise PermissionError(13, "The process cannot access the file")
+
+    monkeypatch.setattr(data_sources, "fingerprint", locked_by_the_mail_rule)
+    weekly_check([workspace])
+    monkeypatch.setattr(data_sources, "fingerprint", real)
+
+    assert _yaml(Path(workspace) / "weekly_check.yaml")["checks"][-1]["files"] == []
+    weekly_check([workspace])
+    assert len((await engine.call("open_workspace", workspace=workspace))[
+        "data_updates_waiting"]) == 1
 
 
 async def test_a_workspace_without_an_export_folder_is_skipped(
@@ -493,6 +726,27 @@ async def test_the_weekly_check_runs_without_windows(
     check = _yaml(Path(workspace) / "weekly_check.yaml")["checks"][-1]
     assert check["outcome"] == "measured"
     assert check["notification"].startswith("not shown")
+
+
+async def test_a_workspace_that_stays_busy_stops_the_weekly_check_plainly(
+    engine: Engine, tmp_path: Path, windows: TaskScheduler, notifier: Notifier,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace, exports = await _with_weekly_check(engine, tmp_path)
+    month = generate_later_export("clean-baseline-3pl-next-month", tmp_path / "month", seed=1)
+    _save_attachment(month.data_sources["movements"], exports)
+    before = _files(workspace)
+    monkeypatch.setattr(workspace_files, "LOCK_TIMEOUT", 0.2)
+
+    with _held_by_another_process(Path(workspace)):
+        assert weekly_check([workspace]) == 1
+
+    assert "busy, try again" in capsys.readouterr().err
+    assert _files(workspace) == before
+    assert notifier.shown == []
+    # The file was never recorded as seen: the next check measures it.
+    assert weekly_check([workspace]) == 0
+    assert len(notifier.shown) == 1
 
 
 async def test_a_failed_notification_never_fails_the_weekly_check(

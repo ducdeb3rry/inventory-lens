@@ -260,3 +260,17 @@ def test_the_weekly_checks_measurements_are_shown_as_returned_and_confirmed_by_t
     assert "in that same reply" in weekly
     assert "only be scheduled on Windows" in weekly
     assert "setting or removing the Weekly Check" in skill
+
+
+def test_a_weekly_check_running_another_engine_version_is_reported_and_set_again_only_if_agreed(
+) -> None:
+    skill = SKILL.read_text(encoding="utf-8")
+    resume = skill[skill.index("17. **Resume.**"):skill.index("18. **New")]
+    weekly = skill[skill.index("19. **The Weekly Check.**"):]
+
+    assert "`weekly_check.engine_version_differs`" in resume and "as in step 19" in resume
+    assert "`weekly_check.engine_version_differs`" in weekly
+    assert "`recorded_version` and the `running_version` as returned" in weekly
+    assert "set the Weekly Check again, with the same Export Folder, day and time" in weekly
+    assert "Once they agree, call `set_weekly_check` in that same reply" in weekly
+    assert "Never set it again without their agreement" in weekly
