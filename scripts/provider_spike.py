@@ -51,6 +51,7 @@ from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.context import ClientRequestContext  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
 from mcp.types import ElicitRequestParams, ElicitResult, ErrorData  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
 
 from synthetic import generate  # noqa: E402
 
@@ -202,7 +203,8 @@ async def mcp_tools(session: ClientSession) -> list[dict[str, Any]]:
     from litellm.mcp_client.tools import load_mcp_tools
 
     return [tool.model_dump(by_alias=True, exclude_none=True)
-            for tool in await load_mcp_tools(session, format="mcp")]
+            for tool in await load_mcp_tools(session, format="mcp")
+            if isinstance(tool, BaseModel)]
 
 
 def system_prompt(engine: Engine) -> str:
@@ -403,7 +405,7 @@ def _install_wire_capture() -> None:
     import litellm
     from litellm.integrations.custom_logger import CustomLogger
 
-    class Capture(CustomLogger):  # type: ignore[misc]
+    class Capture(CustomLogger):
         def log_pre_api_call(self, model: str, messages: Any, kwargs: dict[str, Any]) -> None:
             body = (kwargs.get("additional_args") or {}).get("complete_input_dict")
             if isinstance(body, dict):
@@ -414,6 +416,12 @@ def _install_wire_capture() -> None:
 
 def complete(name: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Any:
     import litellm
+    from litellm.exceptions import (
+        APIConnectionError,
+        InternalServerError,
+        RateLimitError,
+        ServiceUnavailableError,
+    )
 
     model = MODELS[name]
     extra: dict[str, Any] = {}
@@ -428,8 +436,7 @@ def complete(name: str, messages: list[dict[str, Any]], tools: list[dict[str, An
         try:
             return litellm.completion(model=model.litellm, api_key=_key(model), messages=messages,
                                       tools=tools, tool_choice="auto", timeout=300, **extra)
-        except (litellm.RateLimitError, litellm.ServiceUnavailableError, litellm.InternalServerError,
-                litellm.APIConnectionError):
+        except (RateLimitError, ServiceUnavailableError, InternalServerError, APIConnectionError):
             if attempt == 3 or model.vendor == "anthropic":
                 raise
             time.sleep(15 * (attempt + 1))
@@ -617,15 +624,16 @@ async def count(out: Path) -> dict[str, Any]:
         model_id = MODELS[name].litellm.split("/", 1)[1]
         if not os.environ.get(GEMINI_KEY):
             break
-        counts = {}
-        for label, body in {
+        counts: dict[str, Any] = {}
+        bodies: dict[str, dict[str, Any]] = {
             "message_only": {"contents": user},
             "tools": {"generateContentRequest": {"model": f"models/{model_id}", "contents": user,
                       "tools": [{"functionDeclarations": native_declarations(raw, "parametersJsonSchema")}]}},
             "tools_and_system": {"generateContentRequest": {"model": f"models/{model_id}", "contents": user,
                                  "systemInstruction": {"parts": [{"text": system}]},
                                  "tools": [{"functionDeclarations": native_declarations(raw, "parametersJsonSchema")}]}},
-        }.items():
+        }
+        for label, body in bodies.items():
             status, reply = gemini_post(model_id, "countTokens", body)
             counts[label] = reply.get("totalTokens") if status == 200 else {"status": status, "error": reply}
         report[name] = counts
@@ -633,8 +641,10 @@ async def count(out: Path) -> dict[str, Any]:
         anthropic_tools = [{"name": t["name"], "description": t.get("description", ""),
                             "input_schema": t["inputSchema"]} for t in raw]
         counts = {}
-        for label, extra in {"message_only": {}, "tools": {"tools": anthropic_tools},
-                             "tools_and_system": {"tools": anthropic_tools, "system": system}}.items():
+        extras: dict[str, dict[str, Any]] = {
+            "message_only": {}, "tools": {"tools": anthropic_tools},
+            "tools_and_system": {"tools": anthropic_tools, "system": system}}
+        for label, extra in extras.items():
             request = urllib.request.Request(
                 "https://api.anthropic.com/v1/messages/count_tokens",
                 data=json.dumps({"model": "claude-sonnet-5-5", "messages": [
