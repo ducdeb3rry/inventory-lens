@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="{{language}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inventory Lens</title>
+<style nonce="{{nonce}}">
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --text: #1d2330; --muted: #5b6475; --line: #dde1e8;
+  --accent: #1f5fbf; --accent-text: #ffffff; --warn-bg: #fff4e5; --warn-line: #f0b45c;
+  --error-bg: #fdecec; --error-line: #d9534f; --ok-bg: #e9f6ee; --ok-line: #3c9a5f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15181e; --surface: #1d2129; --text: #e6e9ef; --muted: #a2aab8; --line: #333a46;
+    --accent: #6ea2f2; --accent-text: #0e1420; --warn-bg: #3a2c15; --warn-line: #b5822f;
+    --error-bg: #3b1d1d; --error-line: #c9605c; --ok-bg: #18301f; --ok-line: #4f9a68;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 12px 20px;
+  background: var(--surface); border-bottom: 1px solid var(--line); }
+header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+#current { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; color: var(--muted); }
+#current strong { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#current button { flex-shrink: 0; white-space: nowrap; }
+.spacer { flex: 1; }
+label.inline { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+main { max-width: 960px; margin: 0 auto; padding: 20px; }
+h2 { font-size: 17px; margin: 0 0 6px; }
+p { margin: 0 0 12px; }
+.muted { color: var(--muted); }
+input, select, button { font: inherit; color: inherit; }
+input, select { background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 10px; min-width: 0; }
+button { border: 1px solid var(--line); background: var(--surface); border-radius: 6px;
+  padding: 6px 14px; cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+.row input { flex: 1 1 280px; }
+.field { display: grid; gap: 4px; margin-bottom: 10px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+#found { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+#found li { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between;
+  border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg); }
+#found dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
+#found dt { color: var(--muted); }
+#found dd { margin: 0; overflow-wrap: anywhere; }
+.path { font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.notice { border-left: 4px solid var(--warn-line); background: var(--warn-bg); padding: 10px 14px; border-radius: 6px; margin: 12px 20px 0; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.notice span { flex: 1 1 260px; }
+#message { margin: 12px 20px 0; padding: 10px 14px; border-radius: 6px; border-left: 4px solid var(--error-line); background: var(--error-bg); }
+#message.ok { border-left-color: var(--ok-line); background: var(--ok-bg); }
+details summary { cursor: pointer; font-weight: 600; }
+details[open] summary { margin-bottom: 8px; }
+[role=tablist] { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+[role=tab] { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 16px; color: var(--muted); }
+[role=tab][aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.empty { color: var(--muted); text-align: center; padding: 48px 16px; border: 1px dashed var(--line); border-radius: 8px; }
+footer { text-align: center; color: var(--muted); font-size: 13px; padding: 16px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1 data-t="app.title"></h1>
+  <div id="current" hidden>
+    <span data-t="workspace.current"></span>
+    <strong id="current-name"></strong>
+    <button type="button" id="change" data-t="workspace.change"></button>
+  </div>
+  <div class="spacer"></div>
+  <label class="inline"><span data-t="language.label"></span>
+    <select id="language"></select>
+  </label>
+</header>
+<div id="shortcut" class="notice" role="status" hidden>
+  <span data-t="shortcut.offer"></span>
+  <button type="button" class="primary" id="shortcut-add" data-t="shortcut.add"></button>
+  <button type="button" id="shortcut-decline" data-t="shortcut.decline"></button>
+</div>
+<div id="message" role="alert" hidden></div>
+<main>
+  <section id="picker">
+    <div class="card">
+      <h2 data-t="workspace.heading"></h2>
+      <p class="muted" data-t="workspace.intro"></p>
+      <form id="find-form">
+        <div class="field">
+          <label for="folder" data-t="workspace.folder"></label>
+          <div class="row">
+            <input id="folder" autocomplete="off" spellcheck="false">
+            <button type="button" id="browse" data-t="workspace.browse" hidden></button>
+            <button type="submit" class="primary" data-t="workspace.look"></button>
+          </div>
+        </div>
+      </form>
+      <p id="found-summary"></p>
+      <ul id="found"></ul>
+    </div>
+    <details class="card" id="create-section">
+      <summary data-t="create.heading"></summary>
+      <p class="muted" data-t="create.intro"></p>
+      <p id="create-existing" data-t="create.existing" hidden></p>
+      <form id="create-form">
+        <div class="field">
+          <label for="new-folder" data-t="create.folder"></label>
+          <input id="new-folder" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="organization" data-t="create.organization"></label>
+          <input id="organization" autocomplete="off">
+        </div>
+        <button type="submit" data-t="create.button"></button>
+      </form>
+    </details>
+  </section>
+  <section id="workspace" hidden>
+    <div role="tablist">
+      <button type="button" role="tab" id="tab-chat" aria-controls="panel-chat" aria-selected="true" data-t="tab.chat"></button>
+      <button type="button" role="tab" id="tab-data" aria-controls="panel-data" aria-selected="false" data-t="tab.data"></button>
+    </div>
+    <div role="tabpanel" id="panel-chat" aria-labelledby="tab-chat"><p class="empty" data-t="chat.empty"></p></div>
+    <div role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden><p class="empty" data-t="data.empty"></p></div>
+  </section>
+</main>
+<footer id="version"></footer>
+<script id="data" type="application/json">{{data}}</script>
+<script nonce="{{nonce}}">
+"use strict";
+const DATA = JSON.parse(document.getElementById("data").textContent);
+const TOKEN = new URLSearchParams(location.search).get("token");
+const $ = (id) => document.getElementById(id);
+let language = document.documentElement.lang;
+let version = "";
+let summary = null;   // the found-summary line, as {key, values}, redrawn in a new language
+let message = null;   // the message line, as {key, values, ok}
+let found = [];
+
+function t(key, values) {
+  const text = DATA.strings[language][key] ?? DATA.strings.en[key] ?? key;
+  return text.replace(/\{(\w+)\}/g, (all, name) => (values && name in values) ? String(values[name]) : all);
+}
+
+async function call(name, body) {
+  const response = await fetch("/api/" + name, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-Inventory-Lens-Token": TOKEN},
+    body: JSON.stringify(body || {}),
+  });
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  return response.json();
+}
+
+function say(key, values, ok) {
+  message = key ? {key, values, ok: !!ok} : null;
+  drawMessage();
+}
+
+function drawMessage() {
+  const box = $("message");
+  box.hidden = !message;
+  if (message) {
+    box.textContent = t(message.key, message.values);
+    box.classList.toggle("ok", message.ok);
+  }
+}
+
+async function attempt(work) {
+  try { await work(); } catch (error) { say("error.generic", {reason: error.message}); }
+}
+
+function drawText() {
+  document.documentElement.lang = language;
+  for (const element of document.querySelectorAll("[data-t]")) element.textContent = t(element.dataset.t);
+  $("version").textContent = version ? t("footer.version", {version}) : "";
+  $("found-summary").textContent = summary ? t(summary.key, summary.values) : "";
+  drawFound();
+  drawMessage();
+}
+
+function drawLanguages() {
+  const select = $("language");
+  for (const code of DATA.languages) {
+    const option = document.createElement("option");
+    option.value = code;
+    option.textContent = DATA.strings[code]["language." + code];
+    select.append(option);
+  }
+  select.value = language;
+}
+
+function entry(label, value) {
+  const term = document.createElement("dt");
+  term.textContent = t(label);
+  const detail = document.createElement("dd");
+  detail.textContent = value;
+  return [term, detail];
+}
+
+function drawFound() {
+  const list = $("found");
+  list.replaceChildren();
+  for (const workspace of found) {
+    const item = document.createElement("li");
+    const facts = document.createElement("div");
+    const details = document.createElement("dl");
+    details.append(
+      ...entry("workspace.organization", workspace.organization || t("workspace.organization_unknown")),
+      ...entry("workspace.step_reached", workspace.step_reached),
+      ...entry("workspace.last_activity", workspace.last_activity || t("workspace.last_activity_none")),
+    );
+    const path = document.createElement("div");
+    path.className = "path";
+    path.textContent = workspace.workspace;
+    facts.append(details, path);
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "primary";
+    open.textContent = t("workspace.open");
+    open.addEventListener("click", () => attempt(() => openWorkspace(workspace.workspace)));
+    item.append(facts, open);
+    list.append(item);
+  }
+  $("create-existing").hidden = found.length === 0;
+}
+
+function showWorkspace(workspace) {
+  $("picker").hidden = !!workspace;
+  $("workspace").hidden = !workspace;
+  $("current").hidden = !workspace;
+  if (workspace) {
+    $("current-name").textContent = workspace.organization || workspace.workspace;
+    $("current-name").title = workspace.workspace + " · " + workspace.step_reached;
+  }
+}
+
+async function look(folder) {
+  say(null);
+  summary = {key: "workspace.looking", values: {}};
+  found = [];
+  drawText();
+  const result = await call("find", {folder});
+  if (result.error === "no_folder") {
+    summary = {key: "workspace.no_folder", values: {folder}};
+  } else {
+    found = result.workspaces;
+    $("folder").value = result.folder;
+    $("new-folder").value = result.suggested;
+    const count = found.length;
+    summary = {key: count === 0 ? "workspace.found_none" : count === 1 ? "workspace.found_one" : "workspace.found_many",
+               values: {count, folder: result.folder}};
+  }
+  drawText();
+}
+
+async function openWorkspace(path) {
+  const result = await call("open", {workspace: path});
+  if (result.error === "not_a_workspace") { say("workspace.not_a_workspace", {path}); return; }
+  say(null);
+  showWorkspace(result.workspace);
+}
+
+function selectTab(name) {
+  for (const other of ["chat", "data"]) {
+    $("tab-" + other).setAttribute("aria-selected", String(other === name));
+    $("panel-" + other).hidden = other !== name;
+  }
+}
+
+$("find-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  attempt(() => look($("folder").value));
+});
+
+$("browse").addEventListener("click", () => attempt(async () => {
+  const result = await call("pick-folder", {folder: $("folder").value});
+  if (result.folder) await look(result.folder);
+}));
+
+$("create-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  attempt(async () => {
+    const result = await call("create", {workspace: $("new-folder").value, organization: $("organization").value});
+    if (result.error === "folder_missing") return say("create.folder_missing");
+    if (result.error === "organization_missing") return say("create.organization_missing");
+    if (result.error === "nested") return say("create.nested", {path: result.path});
+    if (result.error) return say("error.generic", {reason: result.reason || result.error});
+    if (result.created) say(null); else say("create.already_exists", {path: result.workspace.workspace}, true);
+    showWorkspace(result.workspace);
+  });
+});
+
+$("change").addEventListener("click", () => attempt(async () => {
+  await call("close");
+  showWorkspace(null);
+  await look($("folder").value);
+}));
+
+$("language").addEventListener("change", () => attempt(async () => {
+  const result = await call("language", {language: $("language").value});
+  language = result.language;
+  drawText();
+}));
+
+$("shortcut-add").addEventListener("click", () => attempt(async () => {
+  const result = await call("shortcut", {create: true});
+  if (result.error) return say("shortcut.failed", {reason: result.reason});
+  $("shortcut").hidden = true;
+  say("shortcut.created", {}, true);
+}));
+
+$("shortcut-decline").addEventListener("click", () => attempt(async () => {
+  await call("shortcut", {create: false});
+  $("shortcut").hidden = true;
+}));
+
+$("tab-chat").addEventListener("click", () => selectTab("chat"));
+$("tab-data").addEventListener("click", () => selectTab("data"));
+
+drawLanguages();
+drawText();
+attempt(async () => {
+  const state = await call("state");
+  version = state.version;
+  language = state.language;
+  $("language").value = language;
+  $("browse").hidden = !state.can_pick_folder;
+  $("shortcut").hidden = !state.shortcut.offer;
+  $("folder").value = state.folder;
+  drawText();
+  if (state.workspace) showWorkspace(state.workspace);
+  else await look(state.folder);
+});
+</script>
+</body>
+</html>

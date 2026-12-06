@@ -96,11 +96,7 @@ def create_server() -> MCPServer:
         was measured against and `measured_by` (`weekly_check` or `measure_data_update`),
         and `new_exports_not_confirmed` as open_workspace gives it; open_workspace gives
         their measurements. Looking changes nothing."""
-        return {
-            "folder": str(Path(folder).expanduser().resolve()),
-            "default_location": DEFAULT_LOCATION,
-            "workspaces": [_found(found) for found in _search(folder)],
-        }
+        return found_workspaces(folder)
 
     @tool
     def open_workspace(
@@ -194,7 +190,7 @@ def create_server() -> MCPServer:
             "workspace": str(opened.root),
             "created": created,
             "organization": opened.organization,
-            "other_workspaces": [_found(other) for other in opened.neighbours()],
+            "other_workspaces": [found_workspace(other) for other in opened.neighbours()],
             "notice": NOTICE,
             "notice_acknowledged": opened.notice_acknowledged,
             "output_language": opened.output_language,
@@ -2096,6 +2092,16 @@ def _item_identity(workspace: Workspace, name: str) -> tuple[str, str] | None:
     return None
 
 
+def found_workspaces(folder: str) -> dict[str, Any]:
+    """What find_workspaces returns for `folder`. The desktop app lists Workspaces with it
+    too, so both hosts show the Analyst the same Workspaces the same way."""
+    return {
+        "folder": str(Path(folder).expanduser().resolve()),
+        "default_location": DEFAULT_LOCATION,
+        "workspaces": [found_workspace(found) for found in _search(folder)],
+    }
+
+
 def _search(folder: str) -> list[Workspace]:
     root = Path(folder).expanduser().resolve()
     if not root.is_dir():
@@ -2116,7 +2122,7 @@ def _existing_or_nearby(path: str) -> Workspace:
         listed = "; ".join(
             f"{entry['workspace']} (organization: {entry['organization'] or 'not recorded'}; "
             f"{entry['step_reached']}; last activity {entry['last_activity'] or 'unknown'})"
-            for entry in map(_found, nearby)
+            for entry in map(found_workspace, nearby)
         )
         raise EngineError(
             f"No Workspace at {root}. Existing Workspaces found in {base}: {listed}. Open "
@@ -2130,7 +2136,7 @@ def _existing_or_nearby(path: str) -> Workspace:
     )
 
 
-def _found(workspace: Workspace) -> dict[str, Any]:
+def found_workspace(workspace: Workspace) -> dict[str, Any]:
     """A found Workspace as the Analyst picks one: whose it is, when it was last used,
     and how far it has got."""
     try:

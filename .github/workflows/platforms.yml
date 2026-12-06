@@ -4,7 +4,10 @@ name: Platforms
 # Analysts mostly use Windows or macOS. This builds the wheel, launches it the way the plugin
 # does and completes an MCP initialize and tool calls on both (the `packaging` tests). On
 # Windows it also creates, reads back and deletes a real Task Scheduler task for the Weekly
-# Check, as set_weekly_check does (tests/test_scheduled_task_windows.py).
+# Check, as set_weekly_check does (tests/test_scheduled_task_windows.py). It also starts the
+# desktop app from the wheel, headless, the way the Analyst starts it (`uvx --from
+# "inventory-lens[app]==<v>" inventory-lens-app`, tests/test_app_packaging.py), and on Windows
+# creates, reads back and deletes a real app shortcut (tests/test_app_shortcut_windows.py).
 # Release runs it before publishing (workflow_call). The full Seam 1 suite on Windows is the
 # costly part of a private repository's Actions allowance, so it runs on release and by hand only.
 on:
@@ -16,8 +19,11 @@ on:
       - src/inventory_lens/server.py
       - src/inventory_lens/scheduling.py
       - src/inventory_lens/weekly_check.py
+      - src/inventory_lens/app/**
       - tests/test_plugin_packaging.py
       - tests/test_scheduled_task_windows.py
+      - tests/test_app_packaging.py
+      - tests/test_app_shortcut_windows.py
       - .github/workflows/platforms.yml
   workflow_call:
   workflow_dispatch:
@@ -40,12 +46,19 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked
       - name: Plugin launches the engine
-        run: uv run pytest -m packaging -v
+        run: uv run pytest -m packaging -v --ignore=tests/test_app_packaging.py
+      - name: The app starts headless
+        run: uv run pytest tests/test_app_packaging.py -v
       - name: A real Weekly Check task is created and deleted
         if: runner.os == 'Windows'
         env:
           INVENTORY_LENS_REAL_SCHEDULED_TASK: "1"
         run: uv run pytest tests/test_scheduled_task_windows.py -v -rs
+      - name: A real app shortcut is created and deleted
+        if: runner.os == 'Windows'
+        env:
+          INVENTORY_LENS_REAL_SHORTCUT: "1"
+        run: uv run pytest tests/test_app_shortcut_windows.py -v -rs
 
   seam-1-windows:
     name: Seam 1 (windows-latest)

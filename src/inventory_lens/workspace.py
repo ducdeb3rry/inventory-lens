@@ -30,6 +30,14 @@ class WorkspaceError(EngineError):
     """A request the Workspace cannot satisfy, phrased for the Analyst."""
 
 
+class NestedWorkspaceError(WorkspaceError):
+    """Creating a Workspace refused because it would be inside or around `existing`."""
+
+    def __init__(self, message: str, existing: Path) -> None:
+        super().__init__(message)
+        self.existing = existing
+
+
 def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -97,17 +105,17 @@ class Workspace:
         root = workspace.root
         around = [ancestor for ancestor in root.parents if (ancestor / STATE_FILE).is_file()]
         if around:
-            raise WorkspaceError(
+            raise NestedWorkspaceError(
                 f"{root} is inside the existing Workspace {around[0]}, and a Workspace is "
                 f"never created inside another. Open {around[0]} instead, or ask the Analyst "
-                "for another folder outside it."
+                "for another folder outside it.", around[0],
             )
         inside = find_all(root) if root.is_dir() else []
         if inside:
-            raise WorkspaceError(
+            raise NestedWorkspaceError(
                 f"{root} already holds the Workspace {_listed(inside)} in it, and a Workspace "
                 "is never created around another. Open the existing one instead, or ask the "
-                "Analyst for another folder, such as one next to it."
+                "Analyst for another folder, such as one next to it.", inside[0].root,
             )
         root.mkdir(parents=True, exist_ok=True)
         state: dict[str, Any] = {"format_version": FORMAT_VERSION}
