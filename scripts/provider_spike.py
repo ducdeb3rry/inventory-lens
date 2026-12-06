@@ -428,7 +428,8 @@ def complete(name: str, messages: list[dict[str, Any]], tools: list[dict[str, An
         try:
             return litellm.completion(model=model.litellm, api_key=_key(model), messages=messages,
                                       tools=tools, tool_choice="auto", timeout=300, **extra)
-        except (litellm.RateLimitError, litellm.ServiceUnavailableError, litellm.InternalServerError):
+        except (litellm.RateLimitError, litellm.ServiceUnavailableError, litellm.InternalServerError,
+                litellm.APIConnectionError):
             if attempt == 3 or model.vendor == "anthropic":
                 raise
             time.sleep(15 * (attempt + 1))
