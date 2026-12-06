@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from inventory_lens import scheduling
 from inventory_lens import server as engine
 from inventory_lens.app import main as app_main
 from inventory_lens.app import settings as app_settings
@@ -365,8 +366,8 @@ def windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> PowerShell:
     powershell = PowerShell([])
     monkeypatch.setattr(shortcut, "on_windows", lambda: True)
     monkeypatch.setattr(shortcut, "run", powershell)
-    monkeypatch.setattr(shortcut.scheduling, "uvx", lambda: UVX)
-    monkeypatch.setattr(shortcut.scheduling, "engine_version", lambda: "0.5.0")
+    monkeypatch.setattr(scheduling, "uvx", lambda: UVX)
+    monkeypatch.setattr(scheduling, "engine_version", lambda: "0.5.0")
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
     return powershell
 
