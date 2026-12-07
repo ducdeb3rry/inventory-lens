@@ -6,3 +6,8 @@ __pycache__/
 dist/
 build/
 eval-runs/
+
+# Claude Code local settings and generated handoff artifacts
+.claude/settings.local.json
+.claude/handoff-backups/
+.claude/compaction.log
