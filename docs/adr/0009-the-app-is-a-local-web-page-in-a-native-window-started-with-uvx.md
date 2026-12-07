@@ -13,4 +13,5 @@ The desktop app of ADR-0007 is a Python web app that serves its own page on 127.
 - Like the Weekly Check's scheduled task, the shortcut pins the version the Analyst agreed from, so after an update it must be created again to start the newer version. The app does not yet notice a shortcut that pins an older version.
 - uvx's console window stays open, minimized, while the app runs; closing it closes the app.
 - The packaging tests start the app from the wheel without a window on Linux, macOS and Windows; the window itself is not tested in CI.
+- The Vietnamese screens keep Analyst, Workspace, Look-back Window, Lifecycle Class, New and Obsolete in English. What the engine reports in its own words, such as a Workspace's step reached, stays English there too, until the engine returns codes the app can translate (#101).
 - On Windows the app refuses pywebview's fallback to the old Internet Explorer engine, so a computer without WebView2 cannot show it.

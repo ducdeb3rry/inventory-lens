@@ -1,8 +1,8 @@
 """The text of the app's own screens, in English and Vietnamese, all of it in this file for
-review. Each key in VIETNAMESE translates the same key in ENGLISH. Analyst, Workspace names,
-folder paths and what the engine reports (such as a Workspace's step reached) are shown as
-they are. Analyst, Look-back Window, Lifecycle Class, New and Obsolete stay in English in
-Vietnamese text, as in the workbooks' Glossary Sheet.
+review. Each key in VIETNAMESE translates the same key in ENGLISH. Workspace names, folder
+paths and what the engine reports (such as a Workspace's step reached, issue #101) are shown
+as they are. Analyst, Workspace, Look-back Window, Lifecycle Class, New and Obsolete stay in
+English in Vietnamese text, as in the workbooks' Glossary Sheet.
 
 `{name}` marks a value the page fills in, and must appear in both languages."""
 
@@ -12,7 +12,9 @@ LANGUAGES = ("en", "vi")
 DEFAULT_LANGUAGE = "en"
 
 # Terms that stay in English in the Vietnamese text (CONTEXT.md, the issue's decisions).
-KEPT_IN_ENGLISH = ("Analyst", "Look-back Window", "Lifecycle Class", "New", "Obsolete")
+KEPT_IN_ENGLISH = (
+    "Analyst", "Workspace", "Look-back Window", "Lifecycle Class", "New", "Obsolete",
+)
 
 ENGLISH: dict[str, str] = {
     "app.title": "Inventory Lens",
@@ -91,25 +93,23 @@ VIETNAMESE: dict[str, str] = {
     "tab.data": "Dữ liệu",
     "chat.empty": "Cuộc trò chuyện với Inventory Lens sẽ hiển thị ở đây.",
     "data.empty": (
-        "Các nội dung đang chờ xác nhận, tình trạng của không gian làm việc, các lần chạy "
-        "phân nhóm và các so sánh giữa các lần chạy sẽ hiển thị ở đây."
+        "Các nội dung đang chờ xác nhận, tình trạng của Workspace, các lần chạy phân nhóm "
+        "và các so sánh giữa các lần chạy sẽ hiển thị ở đây."
     ),
 
-    "workspace.heading": "Mở không gian làm việc",
+    "workspace.heading": "Mở Workspace",
     "workspace.intro": (
-        "Không gian làm việc là thư mục chứa mọi kết quả Inventory Lens tạo ra cho một tổ "
-        "chức, thường là thư mục inventory-lens trong thư mục dự án của bạn."
+        "Workspace là thư mục chứa mọi kết quả Inventory Lens tạo ra cho một tổ chức, "
+        "thường là thư mục inventory-lens trong thư mục dự án của bạn."
     ),
     "workspace.folder": "Thư mục",
     "workspace.browse": "Chọn thư mục…",
-    "workspace.look": "Tìm không gian làm việc",
-    "workspace.looking": "Đang tìm không gian làm việc…",
-    "workspace.found_one": "Tìm thấy 1 không gian làm việc trong {folder}.",
-    "workspace.found_many": (
-        "Tìm thấy {count} không gian làm việc trong {folder}. Hãy chọn không gian cần mở."
-    ),
+    "workspace.look": "Tìm Workspace",
+    "workspace.looking": "Đang tìm Workspace…",
+    "workspace.found_one": "Tìm thấy 1 Workspace trong {folder}.",
+    "workspace.found_many": "Tìm thấy {count} Workspace trong {folder}. Hãy chọn Workspace cần mở.",
     "workspace.found_none": (
-        "Không tìm thấy không gian làm việc nào trong {folder} hoặc các thư mục con của nó."
+        "Không tìm thấy Workspace nào trong {folder} hoặc các thư mục con của nó."
     ),
     "workspace.no_folder": "Không có thư mục nào tại {folder}.",
     "workspace.organization": "Tổ chức",
@@ -118,31 +118,30 @@ VIETNAMESE: dict[str, str] = {
     "workspace.last_activity_none": "chưa có",
     "workspace.step_reached": "Bước đã đến",
     "workspace.open": "Mở",
-    "workspace.not_a_workspace": "Không có không gian làm việc nào tại {path}.",
-    "workspace.current": "Không gian làm việc",
-    "workspace.change": "Đổi không gian làm việc",
+    "workspace.not_a_workspace": "Không có Workspace nào tại {path}.",
+    "workspace.current": "Workspace",
+    "workspace.change": "Đổi Workspace",
 
-    "create.heading": "Không gian làm việc mới",
+    "create.heading": "Workspace mới",
     "create.intro": (
-        "Chỉ tạo không gian làm việc cho tổ chức chưa có. Inventory Lens không bao giờ tự "
-        "tạo, trừ khi bạn yêu cầu tại đây."
+        "Chỉ tạo Workspace cho tổ chức chưa có. Inventory Lens không bao giờ tự tạo "
+        "Workspace, trừ khi bạn yêu cầu tại đây."
     ),
     "create.existing": (
-        "Thư mục này đã có không gian làm việc. Để làm tiếp với một trong số đó, hãy mở nó "
-        "ở phía trên. Chỉ tạo không gian mới cho một tổ chức khác, trong một thư mục nằm "
+        "Thư mục này đã có Workspace. Để làm tiếp với một Workspace trong số đó, hãy mở nó "
+        "ở phía trên. Chỉ tạo Workspace mới cho một tổ chức khác, trong một thư mục nằm "
         "cạnh chúng."
     ),
-    "create.folder": "Thư mục của không gian làm việc mới",
-    "create.organization": "Tổ chức sử dụng không gian này",
-    "create.organization_missing": "Hãy cho biết tổ chức sử dụng không gian làm việc này.",
-    "create.folder_missing": "Hãy cho biết thư mục của không gian làm việc mới.",
-    "create.button": "Tạo không gian làm việc",
+    "create.folder": "Thư mục của Workspace mới",
+    "create.organization": "Tổ chức sử dụng Workspace này",
+    "create.organization_missing": "Hãy cho biết tổ chức sử dụng Workspace này.",
+    "create.folder_missing": "Hãy cho biết thư mục của Workspace mới.",
+    "create.button": "Tạo Workspace",
     "create.nested": (
-        "Không thể tạo không gian làm việc tại đó, vì nó sẽ nằm bên trong hoặc bao quanh "
-        "không gian làm việc hiện có tại {path}. Hãy mở không gian đó, hoặc chọn một thư "
-        "mục nằm cạnh nó."
+        "Không thể tạo Workspace tại đó, vì nó sẽ nằm bên trong hoặc bao quanh Workspace "
+        "hiện có tại {path}. Hãy mở Workspace đó, hoặc chọn một thư mục nằm cạnh nó."
     ),
-    "create.already_exists": "Đã có sẵn không gian làm việc tại {path}. Không gian đó đã được mở.",
+    "create.already_exists": "Đã có sẵn Workspace tại {path}. Workspace đó đã được mở.",
 
     "shortcut.offer": "Thêm Inventory Lens vào menu Start để mở ứng dụng từ đó?",
     "shortcut.add": "Thêm vào menu Start",
