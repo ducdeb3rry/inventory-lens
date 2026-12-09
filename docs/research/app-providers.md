@@ -7,6 +7,7 @@
 
 ## Short answer
 
+- **Decision (2026-12-07, the owner):** the Gemini mid tier is **Gemini 3.8 Flash**. Gemini 4 Carbon stays covered from documentation only. A paid-tier Gemini key comes with the full eval (#94).
 - **Gemini accepts the engine's schemas as they are, but only through `parametersJsonSchema`.** Sent through `parameters` (Gemini's OpenAPI subset), the same 39 tools are refused with `400 INVALID_ARGUMENT`, naming exactly the eight `additionalProperties` sites. Through `parametersJsonSchema` they are accepted and the model calls a tool (measured on Gemini 3.8 Flash).
 - **LiteLLM 1.110.2 does not use `parametersJsonSchema`.** It converts every tool to `parameters` and deletes what Gemini's OpenAPI subset lacks. The request goes through, but the free-form objects reach Gemini as a bare `{"type": "object"}`, the string maps lose their value type, and every `default` is dropped. The model then has only the tool's description to know the shape of `mapping` or `changes`.
 - **That is enough for Gemini 3.8 Flash on what I could measure.** On fixed prompts against a Synthetic Organization, Flash made an engine-valid call, at the first attempt, to all eight free-form parameters (`update_segmentation_plan.changes`, `look_up_items.classes`, `measure_data_update.columns`, `record_criticality_rules.rules`, `propose_ved_classes.proposals`, `confirm_ved_classes.confirmations`, `record_interview_answer.target_kpis`, `validate_field_mapping.mapping`), with all 39 tools offered, and never picked a wrong tool. One sample per task: a smoke test, not an eval.
