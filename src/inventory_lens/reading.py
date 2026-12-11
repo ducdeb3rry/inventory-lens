@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from inventory_lens import server
+from inventory_lens import notice, server
 from inventory_lens.workspace import Workspace
 
 
@@ -33,11 +33,15 @@ def workspaces(folder: str) -> dict[str, Any]:
     return server.found_workspaces(folder)
 
 
-def workspace(workspace: str) -> dict[str, Any]:
+def workspace(workspace: str, vendor: str | None = None) -> dict[str, Any]:
     """What open_workspace returns for the existing Workspace at `workspace`, all but
     `created`: its notice, Interview progress, Discrepancies, plan state, the Data Update
-    in progress, `data_updates_waiting`, `new_exports_not_confirmed` and its Weekly Check."""
-    return server.workspace_status(_opened(workspace))
+    in progress, `data_updates_waiting`, `new_exports_not_confirmed` and its Weekly Check.
+    As the engine started for `vendor` returns it (create_server(vendor)): the notice names
+    that vendor, and is acknowledged only if acknowledged for it. Without one, as the
+    plugin's engine returns it."""
+    with notice.serving(vendor):
+        return server.workspace_status(_opened(workspace))
 
 
 def data_landscape_summary(workspace: str) -> dict[str, Any]:

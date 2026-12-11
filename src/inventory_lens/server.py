@@ -16,7 +16,7 @@ from mcp.server.mcpserver.resolve import Elicit, Resolve
 
 from inventory_lens import (
     comparison, comparison_workbook, confirmation, criticality, data_sources, data_updates,
-    defaults, discrepancies, field_mapping, interview, landscape,
+    defaults, discrepancies, field_mapping, interview, landscape, notice,
     plans, policies, profiler, results, scheduling, segmentation,
 )
 from inventory_lens import report
@@ -25,7 +25,6 @@ from inventory_lens.canonical_model import ITEM_IDENTITY
 from inventory_lens.confirmation import VIA_DIALOG, Confirm
 from inventory_lens.errors import EngineError
 from inventory_lens.methods import REGISTRY
-from inventory_lens.notice import NOTICE
 from inventory_lens import workspace as workspace_module
 from inventory_lens.workspace import Workspace, now
 
@@ -49,11 +48,24 @@ INSTRUCTIONS = (
 )
 
 
-def create_server() -> MCPServer:
-    server = MCPServer(
-        "inventory-lens", instructions=INSTRUCTIONS,
-        version=importlib.metadata.version("inventory-lens"),
-    )
+class EngineServer(MCPServer[Any]):
+    """The engine's MCP server, for a host that sends tool results to `vendor` (None when
+    the host gives none, as the Claude Code plugin does)."""
+
+    def __init__(self, vendor: str | None) -> None:
+        super().__init__(
+            "inventory-lens", instructions=INSTRUCTIONS,
+            version=importlib.metadata.version("inventory-lens"),
+        )
+        self.vendor = vendor
+
+
+def create_server(vendor: str | None = None) -> MCPServer:
+    """The engine's MCP server. A host that sends every tool result to one LLM vendor it
+    knows, such as Inventory Lens's own app, gives that vendor's name: the one-time notice
+    then names it, and is acknowledged for it (see notice.py). Without one, the engine is
+    exactly the plugin's."""
+    server = EngineServer(vendor)
 
     def tool(fn: ToolFn) -> ToolFn:
         """Register `fn` as an MCP tool. Engine errors reach the LLM as tool errors, and
@@ -64,7 +76,8 @@ def create_server() -> MCPServer:
             given = {key: value for key, value in arguments.items()
                      if value is not None and key != ANALYST}
             try:
-                response = fn(**arguments)
+                with notice.serving(vendor):
+                    response = fn(**arguments)
             except EngineError as error:
                 _log(fn.__name__, given, str(error), is_error=True)
                 raise ToolError(str(error)) from error
@@ -200,7 +213,7 @@ def create_server() -> MCPServer:
         when they decline the dialog or the host cannot show it."""
         opened = Workspace.existing(workspace)
         confirmation.given(analyst, NOTICE_WHAT)
-        opened.acknowledge_notice(VIA_DIALOG)
+        opened.acknowledge_notice(VIA_DIALOG, vendor)
         return {"workspace": str(opened.root), "notice_acknowledged": opened.notice_acknowledged,
                 "confirmed_via": VIA_DIALOG}
 
@@ -1200,12 +1213,13 @@ def create_server() -> MCPServer:
 
 
 def workspace_status(workspace: Workspace) -> dict[str, Any]:
-    """What open_workspace returns about the opened `workspace`, all but `created`."""
+    """What open_workspace returns about the opened `workspace`, all but `created`, for the
+    host serving the call: its notice names that host's vendor (notice.host_vendor)."""
     return {
         "workspace": str(workspace.root),
         "organization": workspace.organization,
         "other_workspaces": [found_workspace(other) for other in workspace.neighbours()],
-        "notice": NOTICE,
+        "notice": notice.text(notice.host_vendor()),
         "notice_acknowledged": workspace.notice_acknowledged,
         "output_language": workspace.output_language,
         "interview": interview.progress(_interview(workspace)),
@@ -2338,7 +2352,8 @@ def _dialog(tool_name: str) -> Callable[[DialogFn], DialogFn]:
         @functools.wraps(fn)
         def wrapper(**arguments: Any) -> Any:
             try:
-                return fn(**arguments)
+                with notice.serving(_vendor(arguments)):
+                    return fn(**arguments)
             except EngineError as error:
                 given = {key: value for key, value in arguments.items()
                          if value is not None and not isinstance(value, Context)}
@@ -2348,10 +2363,19 @@ def _dialog(tool_name: str) -> Callable[[DialogFn], DialogFn]:
     return decorate
 
 
+def _vendor(arguments: dict[str, Any]) -> str | None:
+    """The vendor of the host a dialog is for, from the server its context names."""
+    for value in arguments.values():
+        if isinstance(value, Context) and isinstance(value.mcp_server, EngineServer):
+            return value.mcp_server.vendor
+    return None
+
+
 @_dialog("acknowledge_notice")
 def _notice_dialog(workspace: str, ctx: Context) -> Elicit[Confirm]:
     opened = Workspace.existing(workspace)
-    return confirmation.ask(ctx, NOTICE_WHAT, confirmation.notice(str(opened.root), NOTICE))
+    return confirmation.ask(ctx, NOTICE_WHAT, confirmation.notice(
+        str(opened.root), notice.text(notice.host_vendor())))
 
 
 def _field_mapping_to_confirm(workspace: Workspace) -> dict[str, Any]:

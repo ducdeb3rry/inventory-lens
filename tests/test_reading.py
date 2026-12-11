@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from conftest import Engine
+from conftest import Engine, new_session
 from inventory_lens import reading
 from inventory_lens.errors import EngineError
 from test_run_results import _baseline_run, _second_run
@@ -82,6 +82,28 @@ async def test_it_returns_what_the_tools_return_and_writes_nothing(
                                 if key not in ("files", "output_language")}
     assert read["compared"]["segmentations"]["ABC"]["changed"] > 0
     assert read["changed"] == tools["changed"] and read["changed"]["total"] > 0
+
+
+async def test_the_workspace_reads_as_the_engine_for_a_vendor_returns_it(
+    engine: Engine, tmp_path: Path
+) -> None:
+    """The app's Data tab reads a Workspace as its own engine, started for the Workspace's
+    vendor, opens it: the notice names that vendor, and counts only if acknowledged for it."""
+    workspace = await _two_runs(engine, tmp_path)  # acknowledged with no vendor (the plugin)
+    async with new_session(vendor="Google") as app:
+        for_google = await app.call("open_workspace", workspace=workspace)
+    plugin = await engine.call("open_workspace", workspace=workspace)
+    before = _contents(workspace)
+
+    read_for_google = reading.workspace(workspace, "Google")
+    read_plain = reading.workspace(workspace)
+
+    assert _contents(workspace) == before
+    assert read_for_google == {k: v for k, v in for_google.items() if k != "created"}
+    assert read_plain == {k: v for k, v in plugin.items() if k != "created"}
+    assert "Google" in read_for_google["notice"]
+    assert read_for_google["notice_acknowledged"] is False
+    assert read_plain["notice_acknowledged"] is True
 
 
 async def test_a_run_comparison_writes_no_item_list(engine: Engine, tmp_path: Path) -> None:

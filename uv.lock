@@ -1099,6 +1099,7 @@ dependencies = [
 
 [package.optional-dependencies]
 app = [
+    { name = "cryptography" },
     { name = "pywebview" },
 ]
 
@@ -1115,6 +1116,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", marker = "extra == 'app'", specifier = ">=50.0.2" },
     { name = "duckdb", specifier = ">=2.0,<3" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "openpyxl", specifier = ">=3.1,<4" },
