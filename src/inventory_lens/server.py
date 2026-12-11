@@ -199,24 +199,8 @@ def create_server(vendor: str | None = None) -> MCPServer:
         else:
             opened = _existing_or_nearby(workspace)
             created = False
-        return {
-            "workspace": str(opened.root),
-            "created": created,
-            "organization": opened.organization,
-            "other_workspaces": [found_workspace(other) for other in opened.neighbours()],
-            "notice": notice.text(vendor),
-            "notice_acknowledged": opened.notice_acknowledged,
-            "output_language": opened.output_language,
-            "interview": interview.progress(_interview(opened)),
-            "discrepancies": discrepancies.recorded(opened.interview()),
-            "data_landscape_confirmed": _confirmation_holds(opened),
-            "discovery_complete": opened.discovery_complete and _confirmation_holds(opened),
-            "segmentation_plan": _plan_state(opened),
-            "data_update": _data_update(opened),
-            "data_updates_waiting": _waiting(opened),
-            "new_exports_not_confirmed": _not_confirmed(opened),
-            "weekly_check": _weekly_check(opened),
-        }
+        status = workspace_status(opened)
+        return {"workspace": status["workspace"], "created": created, **status}
 
     @tool
     def acknowledge_notice(
@@ -719,18 +703,13 @@ def create_server(vendor: str | None = None) -> MCPServer:
         """
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
-        confirmed = _confirmed_mapping(opened)
-        summary = _summary(confirmed)
+        confirmed, summary = measured_landscape(opened)
         opened.record_landscape_summary({
             **summary,
             "field_mapping": confirmed.digest,
             "data_sources": confirmed.fingerprints,
         })
-        return {
-            **summary,
-            "discrepancies": discrepancies.recorded(opened.interview()),
-            "confirmed": _confirmation_holds(opened),
-        }
+        return landscape_view(opened, summary)
 
     @tool
     def record_discrepancy(workspace: str, measure: str, statement: str) -> dict[str, Any]:
@@ -1100,19 +1079,7 @@ def create_server(vendor: str | None = None) -> MCPServer:
         plan it used: each choice's value, and each method's inclusion, Feasibility
         Verdict and parameter values, or who left it out. Each run is summarized from the
         frozen copy of its own plan, not the plan as it is now. Report them as returned."""
-        opened = Workspace.existing(workspace)
-        return {"runs": [
-            {
-                "run": run["run"],
-                "ran_at": run["ran_at"],
-                "defaults_version": run["defaults_version"],
-                "policy_library_version": run.get("policy_library_version"),
-                "folder": str(opened.run_folder(run["run"])),
-                "overrides": run.get("overrides", {}),
-                "plan_summary": plans.summary(run["plan"]),
-            }
-            for run in opened.runs()
-        ]}
+        return segmentation_runs(Workspace.existing(workspace))
 
     @tool
     def read_segmentation_run(workspace: str, run: str | None = None) -> dict[str, Any]:
@@ -1128,28 +1095,7 @@ def create_server(vendor: str | None = None) -> MCPServer:
         returned; for the Items or Stocking Points in a class, call look_up_items."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
-        run_id = results.run_id(run) if run is not None else opened.latest_run()
-        kept = opened.run(run_id)
-        has_policies = opened.has_class_policies(run_id)
-        policy_text = None if has_policies else (
-            f"Segmentation Run {run_id} was made before runs kept Class Policies, so it has "
-            "none. Run the Segmentation Plan again for Class Policies."
-        )
-        return {
-            "run": run_id,
-            "ran_at": kept["ran_at"],
-            "folder": str(opened.run_folder(run_id)),
-            "segmentation_level": kept["plan"]["choices"]["segmentation_level"]["value"],
-            "defaults_version": kept["defaults_version"],
-            "policy_library_version": kept.get("policy_library_version"),
-            "overrides": kept.get("overrides", {}),
-            "plan_summary": plans.summary(kept["plan"]),
-            "class_summary": opened.class_summary(run_id),
-            "class_policies": opened.class_policies(run_id) if has_policies else None,
-            **({"no_class_policies": policy_text} if policy_text else {}),
-            "advice": results.advice(opened.advice(run_id)),
-            "runs": [str(entry["run"]) for entry in opened.runs()],
-        }
+        return segmentation_run(opened, run)
 
     @tool
     def look_up_items(
@@ -1180,18 +1126,10 @@ def create_server(vendor: str | None = None) -> MCPServer:
         in all when only a page is shown."""
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
-        run_id = results.run_id(run) if run is not None else opened.latest_run()
-        kept = opened.run(run_id)
-        header, rows = opened.classes(run_id)
-        found = results.ClassesFile(kept["plan"], header, rows).look_up(
-            client=client, item_code=item_code, site=site, classes=classes,
+        return looked_up_items(
+            opened, run, client=client, item_code=item_code, site=site, classes=classes,
             lifecycle_class=lifecycle_class, page=page,
         )
-        return {
-            "run": run_id,
-            "segmentation_level": kept["plan"]["choices"]["segmentation_level"]["value"],
-            **found,
-        }
 
     @tool
     def compare_segmentation_runs(
@@ -1246,19 +1184,13 @@ def create_server(vendor: str | None = None) -> MCPServer:
         opened = Workspace.existing(workspace)
         opened.require_notice_acknowledged()
         language = opened.require_output_language()
-        earlier_id, later_id = _runs_to_compare(opened, earlier, later)
-        compared = comparison.compare(
-            comparison.load(opened, earlier_id), comparison.load(opened, later_id)
-        )
+        later_id, compared = compared_runs(opened, earlier, later)
         if not compared.result["comparable"]:
             return compared.result
-        asked = page is not None or any(
-            given is not None for given in (segmentation, from_class, to_class, change)
+        found = compared_items(
+            compared, segmentation=segmentation, from_class=from_class, to_class=to_class,
+            change=change, page=page,
         )
-        found = compared.look_up(
-            segmentation=segmentation, from_class=from_class, to_class=to_class,
-            change=change, page=page or 1,
-        ) if asked else None
         csv_path, xlsx_path = opened.write_class_changes(
             later_id, compared.header, compared.rows,
             comparison_workbook.sheets(language, compared),
@@ -1270,6 +1202,142 @@ def create_server(vendor: str | None = None) -> MCPServer:
         }}
 
     return server
+
+
+# --- What the tools show, shared with the read-only `reading` API ------------------------------
+#
+# The tools that show a Workspace build their results with these functions, and so does
+# `inventory_lens.reading`, which the desktop app's Data tab reads through, so the two cannot
+# drift. None of them writes anything: what a tool records or writes, and its LLM log entry,
+# stay in the tool.
+
+
+def workspace_status(workspace: Workspace) -> dict[str, Any]:
+    """What open_workspace returns about the opened `workspace`, all but `created`, for the
+    host serving the call: its notice names that host's vendor (notice.host_vendor)."""
+    return {
+        "workspace": str(workspace.root),
+        "organization": workspace.organization,
+        "other_workspaces": [found_workspace(other) for other in workspace.neighbours()],
+        "notice": notice.text(notice.host_vendor()),
+        "notice_acknowledged": workspace.notice_acknowledged,
+        "output_language": workspace.output_language,
+        "interview": interview.progress(_interview(workspace)),
+        "discrepancies": discrepancies.recorded(workspace.interview()),
+        "data_landscape_confirmed": _confirmation_holds(workspace),
+        "discovery_complete": workspace.discovery_complete and _confirmation_holds(workspace),
+        "segmentation_plan": _plan_state(workspace),
+        "data_update": _data_update(workspace),
+        "data_updates_waiting": _waiting(workspace),
+        "new_exports_not_confirmed": _not_confirmed(workspace),
+        "weekly_check": _weekly_check(workspace),
+    }
+
+
+def measured_landscape(workspace: Workspace) -> tuple[ConfirmedMapping, dict[str, Any]]:
+    """The Data Landscape Summary measured now through the confirmed Field Mapping, and that
+    Field Mapping. Refused when none is confirmed or its Data Sources changed since."""
+    confirmed = _confirmed_mapping(workspace)
+    return confirmed, _summary(confirmed)
+
+
+def landscape_view(workspace: Workspace, summary: dict[str, Any]) -> dict[str, Any]:
+    """What summarize_data_landscape returns: the summary, every Discrepancy and whether the
+    Data Landscape is confirmed."""
+    return {
+        **summary,
+        "discrepancies": discrepancies.recorded(workspace.interview()),
+        "confirmed": _confirmation_holds(workspace),
+    }
+
+
+def segmentation_runs(workspace: Workspace) -> dict[str, Any]:
+    """What list_segmentation_runs returns."""
+    return {"runs": [
+        {
+            "run": run["run"],
+            "ran_at": run["ran_at"],
+            "defaults_version": run["defaults_version"],
+            "policy_library_version": run.get("policy_library_version"),
+            "folder": str(workspace.run_folder(run["run"])),
+            "overrides": run.get("overrides", {}),
+            "plan_summary": plans.summary(run["plan"]),
+        }
+        for run in workspace.runs()
+    ]}
+
+
+def segmentation_run(workspace: Workspace, run: str | None) -> dict[str, Any]:
+    """What read_segmentation_run returns for run `run`, or the latest."""
+    run_id = results.run_id(run) if run is not None else workspace.latest_run()
+    kept = workspace.run(run_id)
+    has_policies = workspace.has_class_policies(run_id)
+    policy_text = None if has_policies else (
+        f"Segmentation Run {run_id} was made before runs kept Class Policies, so it has "
+        "none. Run the Segmentation Plan again for Class Policies."
+    )
+    return {
+        "run": run_id,
+        "ran_at": kept["ran_at"],
+        "folder": str(workspace.run_folder(run_id)),
+        "segmentation_level": kept["plan"]["choices"]["segmentation_level"]["value"],
+        "defaults_version": kept["defaults_version"],
+        "policy_library_version": kept.get("policy_library_version"),
+        "overrides": kept.get("overrides", {}),
+        "plan_summary": plans.summary(kept["plan"]),
+        "class_summary": workspace.class_summary(run_id),
+        "class_policies": workspace.class_policies(run_id) if has_policies else None,
+        **({"no_class_policies": policy_text} if policy_text else {}),
+        "advice": results.advice(workspace.advice(run_id)),
+        "runs": [str(entry["run"]) for entry in workspace.runs()],
+    }
+
+
+def looked_up_items(
+    workspace: Workspace, run: str | None, *, client: str | None = None,
+    item_code: str | None = None, site: str | None = None,
+    classes: dict[str, str] | None = None, lifecycle_class: str | None = None, page: int = 1,
+) -> dict[str, Any]:
+    """What look_up_items returns for run `run`, or the latest."""
+    run_id = results.run_id(run) if run is not None else workspace.latest_run()
+    kept = workspace.run(run_id)
+    header, rows = workspace.classes(run_id)
+    found = results.ClassesFile(kept["plan"], header, rows).look_up(
+        client=client, item_code=item_code, site=site, classes=classes,
+        lifecycle_class=lifecycle_class, page=page,
+    )
+    return {
+        "run": run_id,
+        "segmentation_level": kept["plan"]["choices"]["segmentation_level"]["value"],
+        **found,
+    }
+
+
+def compared_runs(
+    workspace: Workspace, earlier: str | None, later: str | None
+) -> tuple[str, comparison.Comparison]:
+    """The Run Comparison compare_segmentation_runs makes, and the later run's number. Its
+    `result` is what the tool returns, but the files it writes and the Output Language."""
+    earlier_id, later_id = _runs_to_compare(workspace, earlier, later)
+    return later_id, comparison.compare(
+        comparison.load(workspace, earlier_id), comparison.load(workspace, later_id)
+    )
+
+
+def compared_items(
+    compared: comparison.Comparison, *, segmentation: str | None = None,
+    from_class: str | None = None, to_class: str | None = None, change: str | None = None,
+    page: int | None = None,
+) -> dict[str, Any] | None:
+    """The page of the Item list compare_segmentation_runs returns when it is asked for
+    Items (any filter or a page), else None."""
+    asked = page is not None or any(
+        given is not None for given in (segmentation, from_class, to_class, change)
+    )
+    return compared.look_up(
+        segmentation=segmentation, from_class=from_class, to_class=to_class,
+        change=change, page=page or 1,
+    ) if asked else None
 
 
 def _runs_to_compare(

@@ -34,6 +34,7 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, R
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from inventory_lens import reading
 from inventory_lens import server as engine
 from inventory_lens.app import keys as key_store
 from inventory_lens.app import providers
@@ -158,7 +159,8 @@ class AppState:
 def _page(state: AppState) -> Response:
     nonce = secrets.token_urlsafe(16)
     template = importlib.resources.files("inventory_lens.app").joinpath("page.html")
-    data = json.dumps({"strings": strings.TABLES, "languages": list(strings.LANGUAGES)})
+    data = json.dumps({"strings": strings.TABLES, "languages": list(strings.LANGUAGES),
+                       "columns": strings.COLUMNS})
     html = (template.read_text(encoding="utf-8")
             .replace("{{nonce}}", nonce)
             .replace("{{language}}", state.settings.language)
@@ -297,6 +299,72 @@ def _quit(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
         state.on_quit()
     return {"quitting": True}
 
+
+# --- The Data tab: the open Workspace read through `inventory_lens.reading` -----------------
+#
+# Each call reads the Workspace open in the app and returns what the engine's matching tool
+# returns, as the engine built it. Nothing here writes to the Workspace or its LLM log, and
+# nothing confirms or changes anything (ADR-0006). A refusal reaches the page as the
+# engine's own words, with `error` "generic".
+
+
+def _text(body: dict[str, Any], key: str) -> str | None:
+    value = body.get(key)
+    return (str(value).strip() or None) if value is not None else None
+
+
+def _page_number(body: dict[str, Any]) -> int | None:
+    value = body.get("page")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _reading(handler: Callable[[str, dict[str, Any]], dict[str, Any]]) -> Handler:
+    def read(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+        if state.workspace is None or Workspace.find(state.workspace) is None:
+            state.workspace = None
+            return {"error": "no_workspace"}
+        return handler(state.workspace, body)
+    return read
+
+
+def _data(workspace: str, _: dict[str, Any]) -> dict[str, Any]:
+    """The Workspace as find_workspaces lists it, its status as open_workspace gives it to
+    this Workspace's engine (the one for its chosen vendor, if any: its notice names that
+    vendor), and its Segmentation Runs."""
+    opened = Workspace.find(workspace)
+    chosen = providers.choice(opened.llm_choice) if opened is not None else None
+    vendor = chosen[0].vendor if chosen is not None else None
+    return {"workspace": _workspace(workspace), "status": reading.workspace(workspace, vendor),
+            "runs": reading.segmentation_runs(workspace)["runs"]}
+
+
+def _landscape(workspace: str, _: dict[str, Any]) -> dict[str, Any]:
+    return {"landscape": reading.data_landscape_summary(workspace)}
+
+
+def _run(workspace: str, body: dict[str, Any]) -> dict[str, Any]:
+    return {"run": reading.segmentation_run(workspace, _text(body, "run"))}
+
+
+def _items(workspace: str, body: dict[str, Any]) -> dict[str, Any]:
+    given = body.get("classes")
+    classes = ({str(key): str(value) for key, value in given.items() if value}
+               if isinstance(given, dict) else None)
+    return {"items": reading.items(
+        workspace, _text(body, "run"), client=_text(body, "client"),
+        item_code=_text(body, "item_code"), site=_text(body, "site"),
+        classes=classes or None, lifecycle_class=_text(body, "lifecycle_class"),
+        page=_page_number(body) or 1,
+    )}
+
+
+def _comparison(workspace: str, body: dict[str, Any]) -> dict[str, Any]:
+    return {"comparison": reading.run_comparison(
+        workspace, _text(body, "earlier"), _text(body, "later"),
+        segmentation=_text(body, "segmentation"), from_class=_text(body, "from_class"),
+        to_class=_text(body, "to_class"), change=_text(body, "change"),
+        page=_page_number(body),
+    )}
 
 # --- API keys (keys.py): the page is only ever told whether each provider's key is set ---
 
@@ -470,6 +538,11 @@ CALLS: dict[str, Handler] = {
     "pick-folder": _pick_folder,
     "shortcut": _shortcut,
     "quit": _quit,
+    "data": _reading(_data),
+    "landscape": _reading(_landscape),
+    "run": _reading(_run),
+    "items": _reading(_items),
+    "comparison": _reading(_comparison),
     "keys-create": _keys_create,
     "keys-unlock": _keys_unlock,
     "keys-set": _keys_set,

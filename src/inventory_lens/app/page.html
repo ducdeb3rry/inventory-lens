@@ -61,6 +61,29 @@ details[open] summary { margin-bottom: 8px; }
 [role=tab] { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 16px; color: var(--muted); }
 [role=tab][aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .empty { color: var(--muted); text-align: center; padding: 48px 16px; border: 1px dashed var(--line); border-radius: 8px; }
+.data-bar { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 12px; }
+.data-bar p { margin: 0; }
+h3 { font-size: 15px; margin: 18px 0 6px; }
+h4 { font-size: 14px; margin: 14px 0 6px; }
+.facts { margin: 0 0 8px; display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.facts .facts { margin: 0; }
+.scroll { overflow-x: auto; margin: 4px 0 10px; }
+table { border-collapse: collapse; font-size: 14px; }
+th, td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+th { background: var(--bg); font-weight: 600; white-space: nowrap; }
+td .scroll { margin: 0; }
+.cell-fact { display: block; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.warn { border-left: 4px solid var(--warn-line); background: var(--warn-bg); padding: 8px 12px; border-radius: 6px; }
+.refused { border-left: 4px solid var(--error-line); background: var(--error-bg); padding: 8px 12px; border-radius: 6px; }
+.reading { font-weight: 600; }
+details.segmentation { border-top: 1px solid var(--line); padding: 8px 0; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin-bottom: 8px; }
+.filters .field { margin: 0; }
+.pager { align-items: center; margin: 6px 0; }
+button.count { padding: 2px 10px; }
+button[aria-pressed=true] { border-color: var(--accent); font-weight: 600; }
 footer { text-align: center; color: var(--muted); font-size: 13px; padding: 16px; }
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .steps li { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg); }
@@ -210,7 +233,20 @@ dialog form { display: grid; gap: 12px; padding: 18px; }
       </div>
       <p class="empty" data-t="chat.empty"></p>
     </div>
-    <div role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden><p class="empty" data-t="data.empty"></p></div>
+    <div role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden>
+      <div class="data-bar">
+        <p class="muted" data-t="data.intro"></p>
+        <button type="button" id="data-refresh" data-t="data.refresh"></button>
+      </div>
+      <section class="card" id="pending">
+        <h2 data-t="data.pending.heading"></h2>
+        <p class="muted" data-t="data.pending.empty"></p>
+      </section>
+      <section class="card"><h2 data-t="data.status.heading"></h2><div id="data-status"></div></section>
+      <section class="card"><h2 data-t="data.landscape.heading"></h2><div id="data-landscape"></div></section>
+      <section class="card"><h2 data-t="data.runs.heading"></h2><div id="data-runs"></div></section>
+      <section class="card"><h2 data-t="data.comparison.heading"></h2><div id="data-comparison"></div></section>
+    </div>
   </section>
 </main>
 <dialog id="engine-dialog" aria-labelledby="dialog-heading">
@@ -286,6 +322,7 @@ function drawText() {
   $("found-summary").textContent = summary ? t(summary.key, summary.values) : "";
   drawFound();
   drawMessage();
+  drawData();
   drawKeys();
   drawSetup();
 }
@@ -551,8 +588,11 @@ function drawFound() {
 
 function showWorkspace(workspace, choice) {
   if (choice !== undefined) { llm = choice; drawProviders(); drawSetup(); }
+  const before = currentWorkspace ? currentWorkspace.workspace : null;
   currentWorkspace = workspace;
+  if ((workspace ? workspace.workspace : null) !== before) { resetData(); drawData(); }
   if (!$("keys-panel").hidden) return;
+  if (workspace && !$("panel-data").hidden && !view.loaded && !view.loading) attempt(loadData);
   $("picker").hidden = !!workspace;
   $("workspace").hidden = !workspace;
   $("current").hidden = !workspace;
@@ -593,6 +633,7 @@ function selectTab(name) {
     $("tab-" + other).setAttribute("aria-selected", String(other === name));
     $("panel-" + other).hidden = other !== name;
   }
+  if (name === "data" && !view.loaded && !view.loading) attempt(loadData);
 }
 
 $("find-form").addEventListener("submit", (event) => {
@@ -712,6 +753,521 @@ $("engine-dialog").addEventListener("cancel", (event) => {
 
 $("tab-chat").addEventListener("click", () => selectTab("chat"));
 $("tab-data").addEventListener("click", () => selectTab("data"));
+
+// --- The Data tab -------------------------------------------------------------------------
+// What the engine returns for the open Workspace, read through its read-only API. Every
+// number and date is shown as the engine returned it: nothing is rounded, re-formatted or
+// counted here. Nothing on this tab confirms or changes anything (ADR-0006).
+
+let view = null;
+
+function resetData() {
+  view = {loaded: false, loading: false, error: null, workspace: null, status: null, runs: [],
+          landscape: null, landscapeState: "idle", landscapeError: null,
+          run: null, runId: null, runError: null, runLoading: false,
+          items: null, itemsError: null, itemFilters: {},
+          pair: null, comparison: null, comparisonError: null, comparisonLoading: false,
+          changes: null, changesError: null, changeFilters: null};
+}
+resetData();
+
+const has = (key) => key in DATA.strings.en;
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function labelFor(key) {
+  const own = "data.key." + key;
+  return has(own) ? t(own) : columnHeader(key);
+}
+const named = (prefix, code) => has(prefix + code) ? t(prefix + code) : String(code);
+const yesNo = (value) => t(value ? "data.yes" : "data.no");
+
+function el(tag, props, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(props || {})) {
+    if (name === "class") node.className = value;
+    else if (name === "text") node.textContent = value;
+    else if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else node.setAttribute(name, value);
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child !== null && child !== undefined && child !== false) node.append(child);
+  }
+  return node;
+}
+
+// A value as the engine returned it: numbers and dates unchanged, lists joined.
+function shown(value) {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "boolean") return yesNo(value);
+  if (Array.isArray(value)) return value.length ? value.map(shown).join(", ") : t("data.none");
+  if (isObject(value)) return Object.entries(value).map(([key, item]) => key + ": " + shown(item)).join(", ");
+  return String(value);
+}
+
+function facts(pairs) {
+  return el("dl", {class: "facts"}, pairs.map(([label, value]) => [
+    el("dt", {text: label}), el("dd", {}, value instanceof Node ? value : shown(value))]));
+}
+
+function table(headers, rows) {
+  return el("div", {class: "scroll"}, el("table", {},
+    el("thead", {}, el("tr", {}, headers.map((header) => el("th", {scope: "col", text: header})))),
+    el("tbody", {}, rows.map((row) => el("tr", {}, row.map((cell) =>
+      el("td", {}, cell instanceof Node ? cell : shown(cell))))))));
+}
+
+const muted = (text) => el("p", {class: "muted", text});
+const warning = (text) => el("p", {class: "warn", text});
+const refusal = (reason) => el("p", {class: "refused", text: t("error.generic", {reason})});
+const path = (text) => el("span", {class: "path", text});
+
+function objectTable(rows, header) {
+  const keys = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  return table(keys.map(header || labelFor), rows.map((row) => keys.map((key) => valueNode(row[key], key))));
+}
+
+// A Combined Segmentation's grid: one row per class of its first method, one column per
+// class of its second, each cell with its class and what the engine counted for it.
+function gridNode(grid) {
+  const rows = Object.keys(grid);
+  const columns = [...new Set(rows.flatMap((row) => Object.keys(grid[row])))];
+  return table(["", ...columns], rows.map((row) => [el("strong", {text: row}), ...columns.map((column) => {
+    const cell = grid[row][column];
+    if (!isObject(cell)) return shown(cell);
+    return el("span", {}, el("strong", {text: cell.class ?? ""}),
+      Object.entries(cell).filter(([key]) => key !== "class")
+        .map(([key, value]) => el("span", {class: "cell-fact", text: labelFor(key) + ": " + shown(value)})));
+  })]));
+}
+
+function valueNode(value, key) {
+  if (key === "grid" && isObject(value)) return gridNode(value);
+  if (key === "segmentation_level" && typeof value === "string") return document.createTextNode(named("data.level.", value));
+  if (key === "by_client" && isObject(value)) {
+    return el("details", {}, el("summary", {text: t("data.show")}),
+      facts(Object.entries(value).map(([client, part]) => [client, valueNode(part)])));
+  }
+  if (Array.isArray(value) && value.length && value.every(isObject)) return objectTable(value);
+  if (isObject(value)) {
+    if (!Object.keys(value).length) return document.createTextNode(t("data.none"));
+    return facts(Object.entries(value).map(([name, item]) => [labelFor(name), valueNode(item, name)]));
+  }
+  return document.createTextNode(shown(value));
+}
+
+function pager(found, go) {
+  return el("div", {class: "row pager"},
+    el("span", {class: "muted", text: t("data.items.found", {total: found.total, page: found.page, pages: found.pages})}),
+    found.page > 1 ? el("button", {type: "button", text: t("data.previous"), onclick: () => go(found.page - 1)}) : null,
+    found.next_page ? el("button", {type: "button", text: t("data.next"), onclick: () => go(found.next_page)}) : null);
+}
+
+function columnHeader(column) {
+  return DATA.columns[language][column] ?? DATA.columns.en[column] ?? column;
+}
+
+// --- Loading ------------------------------------------------------------------------------
+
+async function read(name, body) {
+  const result = await call(name, body);
+  if (result.error === "no_workspace") throw new Error(t("workspace.not_a_workspace", {path: view.workspace ? view.workspace.workspace : ""}));
+  return result;
+}
+
+async function loadData() {
+  view.loading = true;
+  view.error = null;
+  drawData();
+  try {
+    const result = await read("data");
+    if (result.error) { view.error = result.reason || result.error; return; }
+    view.workspace = result.workspace;
+    view.status = result.status;
+    view.runs = result.runs;
+    const runs = view.runs.map((entry) => String(entry.run));
+    if (runs.length >= 2 && !(view.pair && runs.includes(view.pair.earlier) && runs.includes(view.pair.later))) {
+      view.pair = {earlier: runs[runs.length - 2], later: runs[runs.length - 1]};
+    }
+    if (!runs.includes(view.runId)) view.runId = runs.length ? runs[runs.length - 1] : null;
+    view.loaded = true;
+  } catch (error) {
+    view.error = error.message;
+    return;
+  } finally {
+    view.loading = false;
+    drawData();
+  }
+  const work = [loadLandscape()];
+  if (view.runId) work.push(loadRun(view.runId));
+  if (view.pair) work.push(loadComparison());
+  await Promise.all(work);
+}
+
+async function loadLandscape() {
+  view.landscape = null;
+  view.landscapeError = null;
+  const progress = view.workspace && view.workspace.progress;
+  if (!progress || !progress.field_mapping_confirmed) { view.landscapeState = "not_yet"; drawLandscape(); return; }
+  view.landscapeState = "measuring";
+  drawLandscape();
+  try {
+    const result = await read("landscape");
+    if (result.error) { view.landscapeState = "error"; view.landscapeError = result.reason || result.error; }
+    else { view.landscapeState = "done"; view.landscape = result.landscape; }
+  } catch (error) {
+    view.landscapeState = "error";
+    view.landscapeError = error.message;
+  }
+  drawLandscape();
+}
+
+async function loadRun(run) {
+  view.runId = run;
+  view.runLoading = true;
+  view.run = null;
+  view.runError = null;
+  view.items = null;
+  view.itemsError = null;
+  view.itemFilters = {};
+  drawRuns();
+  try {
+    const result = await read("run", {run});
+    if (result.error) view.runError = result.reason || result.error;
+    else view.run = result.run;
+  } catch (error) {
+    view.runError = error.message;
+  }
+  view.runLoading = false;
+  drawRuns();
+  if (view.run) await loadItems(1);
+}
+
+async function loadItems(page) {
+  view.itemsError = null;
+  try {
+    const result = await read("items", {run: view.runId, ...view.itemFilters, page});
+    if (result.error) view.itemsError = result.reason || result.error;
+    else view.items = result.items;
+  } catch (error) {
+    view.itemsError = error.message;
+  }
+  drawItems();
+}
+
+async function loadComparison() {
+  view.comparisonLoading = true;
+  view.comparison = null;
+  view.comparisonError = null;
+  view.changes = null;
+  view.changesError = null;
+  view.changeFilters = null;
+  drawComparison();
+  try {
+    const result = await read("comparison", view.pair);
+    if (result.error) view.comparisonError = result.reason || result.error;
+    else view.comparison = result.comparison;
+  } catch (error) {
+    view.comparisonError = error.message;
+  }
+  view.comparisonLoading = false;
+  drawComparison();
+}
+
+async function loadChanges(filters, page) {
+  view.changeFilters = filters;
+  view.changesError = null;
+  try {
+    const result = await read("comparison", {...view.pair, ...filters, page});
+    if (result.error) view.changesError = result.reason || result.error;
+    else view.changes = result.comparison;
+  } catch (error) {
+    view.changesError = error.message;
+  }
+  drawChanges();
+}
+
+// --- Drawing ------------------------------------------------------------------------------
+
+function drawData() {
+  drawStatus();
+  drawLandscape();
+  drawRuns();
+  drawComparison();
+}
+
+function drawStatus() {
+  const box = $("data-status");
+  box.replaceChildren();
+  if (view.error) { box.append(refusal(view.error)); return; }
+  if (!view.status) { box.append(muted(t("data.loading"))); return; }
+  const status = view.status;
+  const found = view.workspace;
+  const plan = status.segmentation_plan;
+  box.append(facts([
+    [t("workspace.organization"), found.organization || t("workspace.organization_unknown")],
+    [t("workspace.step_reached"), found.step_reached],
+    [t("workspace.last_activity"), found.last_activity || t("workspace.last_activity_none")],
+    [t("data.status.notice"), yesNo(status.notice_acknowledged)],
+    [t("data.status.output_language"), status.output_language
+      ? named("data.output_language.", status.output_language) : t("data.output_language.none")],
+    [t("data.status.landscape_confirmed"), yesNo(status.data_landscape_confirmed)],
+    [t("data.status.discovery_complete"), yesNo(status.discovery_complete)],
+    [t("data.status.plan"), plan ? named("data.plan.", plan.status) : t("data.plan.none")],
+  ]));
+  if (plan) {
+    if (plan.stale) box.append(warning(t("data.plan.stale", {data_sources: plan.changed_data_sources.join(", ")})));
+    if (plan.edited_since_confirmation) box.append(warning(t("data.plan.edited")));
+    if (plan.status === "confirmed" && plan.confirmation_recorded === false) box.append(warning(t("data.plan.not_recorded")));
+    if (plan.problem) box.append(warning(t("data.plan.problem", {problem: plan.problem})));
+  }
+
+  const update = status.data_update;
+  if (update) {
+    box.append(el("h3", {text: t("data.update.heading")}), el("ul", {}, update.data_sources.map((entry) =>
+      el("li", {text: entry.how === "appended"
+        ? t("data.update.appended", {...entry, appended_to: shown(entry.appended_to)})
+        : t("data.update.replaced", entry)}))),
+    el("h4", {text: t("data.update.steps")}), el("ul", {}, update.to_do_again.map((step) =>
+      el("li", {text: step.what + " — " + t(step.done ? "data.update.done" : "data.update.not_done")}))));
+  }
+
+  box.append(el("h3", {text: t("data.waiting.heading")}));
+  if (!status.data_updates_waiting.length) box.append(muted(t("data.waiting.none")));
+  else box.append(table(
+    [t("data.column.data_source"), t("data.column.file"), t("data.column.measured_by"), t("data.column.measured_at")],
+    status.data_updates_waiting.map((entry) => [entry.data_source, path(entry.new && entry.new.path),
+      named("data.measured_by.", entry.measured_by), entry.measured_at])));
+
+  if (status.new_exports_not_confirmed.length) {
+    box.append(el("h3", {text: t("data.exports.heading")}));
+    for (const exports of status.new_exports_not_confirmed) {
+      box.append(el("h4", {text: exports.data_source}));
+      if (exports.more_than_one) box.append(warning(t("data.exports.more_than_one", {data_source: exports.data_source})));
+      box.append(table(
+        [t("data.column.file"), t("data.column.first_date"), t("data.column.last_date"), t("data.column.measured_at"), t("data.column.waiting")],
+        exports.files.map((file) => [path(file.path), file.first, file.last, file.measured_at, yesNo(file.waiting)])));
+    }
+  }
+
+  const weekly = status.weekly_check;
+  box.append(el("h3", {text: t("data.weekly.heading")}));
+  if (!weekly) { box.append(muted(t("data.weekly.none"))); return; }
+  const last = weekly.last_check;
+  box.append(facts([
+    [t("data.weekly.export_folder"), path(weekly.export_folder)],
+    [t("data.weekly.schedule"), t("data.weekly.when", {day: named("data.day.", weekly.day), time: weekly.time})],
+    [t("data.weekly.last_check"), last ? last.checked_at : t("data.weekly.never")],
+    ...(last ? [[t("data.weekly.outcome"), outcome(last)]] : []),
+  ]));
+  if (weekly.engine_version_differs) box.append(warning(t("data.weekly.version_differs", weekly)));
+}
+
+function outcome(check) {
+  const key = "data.weekly.outcome." + check.outcome;
+  return has(key) ? t(key, {reason: check.reason ?? ""}) : check.outcome;
+}
+
+function drawLandscape() {
+  const box = $("data-landscape");
+  box.replaceChildren();
+  if (view.error) return;
+  if (view.landscapeState === "not_yet") { box.append(muted(t("data.landscape.not_yet"))); return; }
+  if (view.landscapeState === "error") { box.append(warning(t("data.landscape.unavailable", {reason: view.landscapeError}))); return; }
+  if (!view.landscape) { box.append(muted(t(view.status ? "data.landscape.measuring" : "data.loading"))); return; }
+  const summary = view.landscape;
+  box.append(facts([[t("data.status.landscape_confirmed"), yesNo(summary.confirmed)]]),
+    el("h3", {text: t("data.landscape.parts")}),
+    table([t("data.column.part"), t("data.column.data_source"), t("data.column.rows"), t("data.column.fields")],
+      Object.entries(summary.parts).map(([part, spec]) => [named("data.part.", part),
+        spec.data_sources ? table(
+          [t("data.column.data_source"), t("data.column.rows"), t("data.column.first_date"), t("data.column.last_date"), t("data.column.rows_left_out")],
+          spec.data_sources.map((each) => [each.data_source, each.rows, each.first_date, each.last_date, each.rows_left_out]))
+          : spec.data_source,
+        spec.rows, spec.fields])),
+    el("h3", {text: t("data.landscape.measures")}),
+    table([t("data.column.measure"), t("data.column.value"), t("data.column.description")],
+      Object.entries(summary.measures).map(([measure, entry]) => [named("data.measure.", measure), entry.value, entry.description])));
+  if (summary.discrepancies.length) {
+    box.append(el("h3", {text: t("data.landscape.discrepancies")}), table(
+      [t("data.column.measure"), t("data.column.statement"), t("data.column.measured"), t("data.column.status")],
+      summary.discrepancies.map((entry) => [named("data.measure.", entry.measure), entry.statement,
+        entry.measured, named("data.discrepancy.", entry.status)])));
+  }
+}
+
+function drawRuns() {
+  const box = $("data-runs");
+  box.replaceChildren();
+  if (view.error) return;
+  if (!view.loaded) { box.append(muted(t("data.loading"))); return; }
+  if (!view.runs.length) { box.append(muted(t("data.runs.none"))); return; }
+  box.append(table(
+    [t("data.column.run"), t("data.column.ran_at"), t("data.column.segmentation_level"), t("data.column.defaults_version"), ""],
+    view.runs.map((entry) => {
+      const run = String(entry.run);
+      const level = entry.plan_summary.choices.segmentation_level;
+      return [run, entry.ran_at, named("data.level.", level), entry.defaults_version,
+        el("button", {type: "button", text: t("data.show"), "aria-pressed": String(run === view.runId),
+          onclick: () => attempt(() => loadRun(run))})];
+    })));
+  const detail = el("div", {class: "run"});
+  box.append(detail);
+  if (view.runId) detail.append(el("h3", {text: t("data.run.heading", {run: view.runId})}));
+  if (view.runLoading) { detail.append(muted(t("data.run.loading"))); return; }
+  if (view.runError) { detail.append(refusal(view.runError)); return; }
+  if (!view.run) return;
+  const run = view.run;
+  detail.append(facts([
+    [t("data.column.ran_at"), run.ran_at],
+    [t("data.column.segmentation_level"), named("data.level.", run.segmentation_level)],
+    [t("data.column.defaults_version"), run.defaults_version],
+    [t("workspace.folder"), path(run.folder)],
+    ...(Object.keys(run.overrides).length ? [[t("data.key.overrides"), valueNode(run.overrides)]] : []),
+  ]));
+  detail.append(el("h4", {text: t("data.run.class_summary")}));
+  for (const [name, summary] of Object.entries(run.class_summary)) {
+    detail.append(el("details", {class: "segmentation", open: ""}, el("summary", {text: name}), valueNode(summary)));
+  }
+  detail.append(el("details", {class: "segmentation"}, el("summary", {text: t("data.run.plan")}), valueNode(run.plan_summary)),
+    el("div", {id: "data-items"}));
+  drawItems();
+}
+
+function classesOf(summary) {
+  if (Array.isArray(summary.classes)) return summary.classes.map((entry) => entry.class);
+  if (isObject(summary.grid)) return Object.values(summary.grid).flatMap((row) => Object.values(row).map((cell) => cell.class));
+  return [];
+}
+
+function drawItems() {
+  const box = $("data-items");
+  if (!box || !view.run) return;
+  box.replaceChildren();
+  const stockingPoints = view.run.segmentation_level.startsWith("stocking_points");
+  const filters = view.itemFilters;
+  const input = (name, label) => {
+    const field = el("input", {autocomplete: "off", spellcheck: "false", id: "item-" + name});
+    field.value = filters[name] || "";
+    return el("label", {class: "field"}, el("span", {text: t(label)}), field);
+  };
+  const choice = (id, label, options, value) => {
+    const select = el("select", {id}, el("option", {value: "", text: t("data.items.any")}),
+      options.map((option) => el("option", {value: option, text: option})));
+    select.value = value || "";
+    return el("label", {class: "field"}, el("span", {text: label}), select);
+  };
+  const segmentations = Object.entries(view.run.class_summary);
+  const form = el("form", {class: "filters"},
+    input("client", "data.items.client"), input("item_code", "data.items.item_code"),
+    stockingPoints ? input("site", "data.items.site") : null,
+    segmentations.map(([name, summary]) => choice("item-class-" + name, name, classesOf(summary), (filters.classes || {})[name])),
+    choice("item-lifecycle", t("data.items.lifecycle_class"), ["New", "Obsolete"], filters.lifecycle_class),
+    el("div", {class: "row"}, el("button", {type: "submit", class: "primary", text: t("data.items.look_up")}),
+      el("button", {type: "button", text: t("data.items.clear"), onclick: () => { view.itemFilters = {}; attempt(() => loadItems(1)); }})));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const classes = {};
+    for (const [name] of segmentations) {
+      const value = $("item-class-" + name).value;
+      if (value) classes[name] = value;
+    }
+    view.itemFilters = {client: $("item-client").value, item_code: $("item-item_code").value,
+      site: stockingPoints ? $("item-site").value : "", classes, lifecycle_class: $("item-lifecycle").value};
+    attempt(() => loadItems(1));
+  });
+  box.append(el("h4", {text: t(stockingPoints ? "data.items.heading_stocking_points" : "data.items.heading")}), form);
+  if (view.itemsError) { box.append(refusal(view.itemsError)); return; }
+  const found = view.items;
+  if (!found) return;
+  const rows = found.items || found.stocking_points || [];
+  box.append(pager(found, (page) => attempt(() => loadItems(page))));
+  if (rows.length) box.append(objectTable(rows, columnHeader));
+}
+
+function drawComparison() {
+  const box = $("data-comparison");
+  box.replaceChildren();
+  if (view.error) return;
+  if (!view.loaded) { box.append(muted(t("data.loading"))); return; }
+  const runs = view.runs.map((entry) => String(entry.run));
+  if (runs.length < 2) { box.append(muted(t("data.comparison.need_two"))); return; }
+  const picker = (id, label, value) => {
+    const select = el("select", {id}, runs.map((run) => el("option", {value: run, text: run})));
+    select.value = value;
+    return el("label", {class: "field"}, el("span", {text: t(label)}), select);
+  };
+  const form = el("form", {class: "filters"},
+    picker("compare-earlier", "data.comparison.earlier", view.pair.earlier),
+    picker("compare-later", "data.comparison.later", view.pair.later),
+    el("div", {class: "row"}, el("button", {type: "submit", class: "primary", text: t("data.comparison.compare")})));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    view.pair = {earlier: $("compare-earlier").value, later: $("compare-later").value};
+    attempt(loadComparison);
+  });
+  box.append(form);
+  if (view.comparisonLoading) { box.append(muted(t("data.comparison.loading"))); return; }
+  if (view.comparisonError) { box.append(refusal(view.comparisonError)); return; }
+  const compared = view.comparison;
+  if (!compared) return;
+  if (!compared.comparable) { box.append(warning(t("data.comparison.not_comparable", {reason: compared.reason}))); return; }
+  box.append(el("h3", {text: t("data.comparison.title", compared)}),
+    el("p", {class: "reading", text: named("data.comparison.reading.", compared.reading)}));
+  if (compared.plan_changes.length) {
+    box.append(el("h4", {text: t("data.comparison.plan_changes")}), table(
+      [t("data.column.area"), t("data.column.method"), t("data.column.setting"), t("data.column.earlier"), t("data.column.later")],
+      compared.plan_changes.map((change) => [change.area, change.method, change.setting, change.earlier, change.later])));
+  }
+  box.append(facts([
+    [t("data.comparison.data_changes"), compared.data_changes],
+    [t("data.comparison.in_both"), compared.items_in_both],
+    [t("data.comparison.new_in_later"), compared.items_new_in_later],
+    [t("data.comparison.gone_from_earlier"), compared.items_gone_from_earlier],
+    ...(compared.only_in_earlier.length ? [[t("data.comparison.only_in_earlier"), compared.only_in_earlier]] : []),
+    ...(compared.only_in_later.length ? [[t("data.comparison.only_in_later"), compared.only_in_later]] : []),
+  ]), muted(t("data.comparison.cell_hint")));
+  for (const [name, segmentation] of Object.entries(compared.segmentations)) {
+    const order = [...segmentation.classes, "no_class"];
+    const seen = (side) => order.filter((value) => segmentation.grid.some((cell) => cell[side] === value));
+    const counts = new Map(segmentation.grid.map((cell) => [cell.from + "\u0000" + cell.to, cell.items]));
+    const columns = seen("to");
+    box.append(el("details", {class: "segmentation", open: ""}, el("summary", {text: name}),
+      facts([[t("data.comparison.compared"), segmentation.items_compared],
+             [t("data.comparison.changed"), segmentation.changed],
+             [t("data.comparison.unchanged"), segmentation.unchanged]]),
+      el("p", {class: "muted", text: t("data.comparison.from_to")}),
+      table(["", ...columns], seen("from").map((from) => [el("strong", {text: from}), ...columns.map((to) => {
+        const count = counts.get(from + "\u0000" + to);
+        return count === undefined ? "" : el("button", {type: "button", class: "count", text: String(count),
+          onclick: () => attempt(() => loadChanges({segmentation: name, from_class: from, to_class: to}, 1))});
+      })])),
+      segmentation.changed ? el("button", {type: "button", text: t("data.comparison.show_changed"),
+        onclick: () => attempt(() => loadChanges({segmentation: name}, 1))}) : null));
+  }
+  box.append(el("div", {id: "data-changes"}));
+  drawChanges();
+}
+
+function drawChanges() {
+  const box = $("data-changes");
+  if (!box) return;
+  box.replaceChildren();
+  if (!view.changeFilters) return;
+  box.append(el("h3", {text: t("data.comparison.items_heading")}));
+  if (view.changesError) { box.append(refusal(view.changesError)); return; }
+  const found = view.changes;
+  if (!found) return;
+  box.append(muted(shown(found.filters)), pager(found, (page) => attempt(() => loadChanges(view.changeFilters, page))));
+  const rows = found.items || found.stocking_points || [];
+  if (!rows.length) return;
+  const identity = Object.keys(rows[0]).filter((key) => key !== "change" && key !== "classes");
+  const segmentations = Object.keys(rows[0].classes);
+  box.append(table(
+    [...identity.map(columnHeader), t("data.column.change"), ...segmentations],
+    rows.map((row) => [...identity.map((key) => row[key]), named("data.change.", row.change),
+      ...segmentations.map((name) => shown(row.classes[name].from) + " → " + shown(row.classes[name].to))])));
+}
+
+$("data-refresh").addEventListener("click", () => attempt(loadData));
 
 drawLanguages();
 drawText();

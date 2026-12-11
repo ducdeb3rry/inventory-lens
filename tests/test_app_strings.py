@@ -35,9 +35,10 @@ def test_both_languages_fill_in_the_same_values() -> None:
 def test_the_vietnamese_text_is_translated() -> None:
     same = {key for key, english in strings.ENGLISH.items()
             if strings.VIETNAMESE[key] == english}
-    # The same in both: the app's own name, each language's own name, and the label that
-    # is only the term Workspace, which stays English.
-    assert same == {"app.title", "language.en", "language.vi", "workspace.current"}
+    # The same in both: the app's own name, each language's own name, and the labels that
+    # are only a term that stays English (Workspace, Look-back Window, Lifecycle Class).
+    assert same == {"app.title", "language.en", "language.vi", "workspace.current",
+                    "data.key.look_back_window", "data.items.lifecycle_class"}
 
 
 def test_the_terms_kept_in_english_stay_in_english() -> None:
