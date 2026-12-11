@@ -405,3 +405,192 @@ def test_prices_are_dated_and_thinking_is_billed_as_output() -> None:
 def agent_providers() -> Any:
     from inventory_lens.app import providers
     return providers.PROVIDERS
+
+
+# --- Confirmation only in the engine's dialog, in the page (ADR-0006) ---------------------------
+
+MAPPING: dict[str, Any] = {
+    "item_master": {"data_source": "item_master", "columns": {
+        "client": "client", "item_code": "item_code", "description": "description",
+        "category": "category", "handling_attributes": "handling"}},
+    "movements": {"data_source": "movements", "columns": {
+        "date": "movement_date", "client": "client", "item_code": "item_code",
+        "movement_type": "movement_type", "quantity": "quantity", "order_ref": "order_ref"},
+        "movement_types": {"PICK": "pick", "RCV": "receipt"}},
+}
+
+
+def mapped(workspace: Path) -> None:
+    """The Field Mapping validated and waiting for the Analyst's Confirmation, set up through
+    the engine directly (no model, nothing logged)."""
+
+    async def accept(context: ClientRequestContext, params: ElicitRequestParams) -> ElicitResult:
+        return ElicitResult(action="accept", content={"confirm": True})
+
+    async def setup() -> None:
+        async with Client(engine.create_server("Google", llm_log=False),
+                          elicitation_callback=accept) as client:
+            for path in sorted((workspace.parent / "data").iterdir()):
+                result = await client.call_tool(
+                    "register_data_source", {"workspace": str(workspace), "path": str(path)})
+                assert not result.is_error, result
+            result = await client.call_tool(
+                "validate_field_mapping", {"workspace": str(workspace), "mapping": MAPPING})
+            assert not result.is_error, result
+
+    asyncio.run(setup())
+
+
+def test_a_confirmation_is_asked_in_the_page_and_the_model_sees_only_the_result(
+        app: Running) -> None:
+    workspace = ready_workspace(app, data="criticality-rules")
+    mapped(workspace)
+    model = FakeModel([calling(call("c1", "confirm_field_mapping", workspace=str(workspace))),
+                       saying("The Field Mapping is confirmed.")])
+    use_model(app, model)
+    shown: list[dict[str, Any]] = []
+
+    def analyst(dialog: dict[str, Any]) -> dict[str, Any]:
+        shown.append(dialog)
+        assert app.call("state")["dialog"] == dialog  # a reloaded page shows it too
+        return {"action": "accept", "content": {"confirm": True}}
+
+    events = until_idle(app, send(app, "Yes, confirm the mapping.")["chat"], answer=analyst)
+
+    (dialog,) = shown
+    assert "Field Mapping" in dialog["message"]
+    assert [e["type"] for e in events if e["type"].startswith("dialog")] == [
+        "dialog", "dialog_closed"]
+    assert [e["state"] for e in events if e["type"] == "tool"] == ["done"]
+    result = json.loads(model.requests[1]["messages"][-1]["content"])
+    assert result["confirmed_via"] == "elicitation"
+    # The model never sees the dialog, only the tool's result.
+    for request in model.requests:
+        assert dialog["message"] not in json.dumps(request)
+        assert dialog["id"] not in json.dumps(request)
+    assert app.call("state")["dialog"] is None
+
+
+def test_a_declined_confirmation_reaches_the_model_as_a_refusal_and_changes_nothing(
+        app: Running) -> None:
+    workspace = ready_workspace(app, data="criticality-rules")
+    mapped(workspace)
+    model = FakeModel([calling(call("c1", "confirm_field_mapping", workspace=str(workspace))),
+                       saying("Nothing was confirmed. What is wrong?")])
+    use_model(app, model)
+    events = until_idle(app, send(app, "Confirm it")["chat"],
+                        answer=lambda dialog: {"action": "decline"})
+    assert [e["state"] for e in events if e["type"] == "tool"] == ["error"]
+    refusal = model.requests[1]["messages"][-1]["content"]
+    assert "declined" in refusal.lower() or "not confirmed" in refusal.lower(), refusal
+    assert not (workspace / "field_mapping.yaml").exists() or "confirmed" not in (
+        workspace / "field_mapping.yaml").read_text()
+
+
+# --- stopping ------------------------------------------------------------------------------------
+
+
+def test_stop_ends_the_reply_and_closes_an_open_dialog(app: Running) -> None:
+    workspace = ready_workspace(app, data="criticality-rules")
+    mapped(workspace)
+    model = FakeModel([calling(call("c1", "confirm_field_mapping", workspace=str(workspace)),
+                               call("c2", "open_workspace", workspace=str(workspace))),
+                       saying("Back again.")])
+    use_model(app, model)
+    view = send(app, "Confirm it")["chat"]
+    cursor, deadline = view["cursor"], time.monotonic() + 30
+    while app.call("state")["dialog"] is None:
+        assert time.monotonic() < deadline, "no dialog was shown"
+        time.sleep(0.1)
+
+    assert app.call("chat-stop") == {"stopped": True}
+
+    shown = app.call("chat")["chat"]
+    assert shown["busy"] is False
+    assert app.call("state")["dialog"] is None
+    assert [t["state"] for t in shown["items"][-1]["tools"]] == ["not_run", "not_run"]
+    events = app.call("chat-events", {"feed": view["feed"], "after": cursor})["events"]
+    assert "stopped" in [e["type"] for e in events]
+    # Every call got a result, so the next message carries on with a valid conversation.
+    until_idle(app, send(app, "Never mind, carry on.")["chat"])
+    sent = model.requests[1]["messages"]
+    assert [m.get("tool_call_id") for m in sent if m["role"] == "tool"] == ["c1", "c2"]
+    assert sent[-3]["content"] == agent.NOT_RUN
+
+
+def test_only_one_reply_at_a_time(app: Running) -> None:
+    ready_workspace(app)
+    model = FakeModel([saying("Slow.")], hold=asyncio.Event())
+    use_model(app, model)
+    send(app, "First")
+    assert app.call("chat-send", {"text": "Second"})["error"] == "chat_busy"
+    assert app.call("chat-new").get("chat", {}).get("busy") is False  # stops it
+    assert app.call("chat")["chat"]["busy"] is False
+
+
+# --- keys never leave the key file -----------------------------------------------------------------
+
+
+def test_the_api_key_never_reaches_the_chat_file_the_log_or_the_page(app: Running) -> None:
+    workspace = ready_workspace(app)
+    model = FakeModel([
+        calling(call("c1", "open_workspace", workspace=str(workspace))),
+        llm.ProviderError("key", f"AuthenticationError: invalid key {GEMINI_KEY} given"),
+    ])
+    use_model(app, model)
+    answers = [send(app, "Hello")]
+    events = until_idle(app, answers[0]["chat"])
+    assert model.keys == [GEMINI_KEY]  # the model was given the Analyst's key
+    (error,) = [e for e in events if e["type"] == "error"]
+    assert error["code"] == "key"
+    answers += [app.call(name) for name in ("state", "chat")]
+    assert GEMINI_KEY not in json.dumps(events) + json.dumps(answers)
+    for path in workspace.rglob("*"):
+        if path.is_file():
+            assert GEMINI_KEY not in path.read_text(encoding="utf-8", errors="replace"), path
+
+
+def test_a_model_error_ends_the_turn_and_the_next_message_carries_on(app: Running) -> None:
+    ready_workspace(app)
+    model = FakeModel([llm.ProviderError("busy", "503 UNAVAILABLE"), saying("Back.")])
+    use_model(app, model)
+    events = until_idle(app, send(app, "Hello")["chat"])
+    assert [(e["code"], e["reason"]) for e in events if e["type"] == "error"] == [
+        ("busy", "503 UNAVAILABLE")]
+    until_idle(app, send(app, "Hello again")["chat"])
+    assert [m["content"] for m in model.requests[1]["messages"]] == ["Hello", "Hello again"]
+
+
+# --- what is sent when the conversation grows long -------------------------------------------------
+
+
+def _exchange(index: int, size: int) -> list[dict[str, Any]]:
+    return [{"role": "user", "content": f"question {index}"},
+            {"role": "assistant", "content": None,
+             "tool_calls": [call(f"c{index}", "look_up_items")]},
+            {"role": "tool", "tool_call_id": f"c{index}", "content": "x" * size},
+            {"role": "assistant", "content": f"answer {index}"}]
+
+
+def test_old_tool_results_are_trimmed_first_and_recent_messages_never() -> None:
+    messages = [m for index in range(20) for m in _exchange(index, 1000)]
+    assert agent.for_model(messages, limit=10**9) is messages
+    sent = agent.for_model(messages, limit=15_000)
+    assert len(sent) == len(messages)  # nothing left out: only old results trimmed
+    trimmed = [m for m in sent if m.get("content") == agent.TRIMMED]
+    assert trimmed and all(m["role"] == "tool" for m in trimmed)
+    assert sent[-agent.KEEP_RECENT:] == messages[-agent.KEEP_RECENT:]
+    assert sum(len(json.dumps(m)) for m in sent) <= 15_000
+    # Trimming goes by steps, so what is sent stays the same while the chat grows a little.
+    assert agent.for_model(messages + _exchange(20, 10), limit=15_000)[:40] == sent[:40]
+    assert messages[2]["content"] == "x" * 1000  # the saved chat keeps everything
+
+
+def test_when_trimming_results_is_not_enough_the_oldest_exchanges_are_left_out() -> None:
+    messages = [m for index in range(30) for m in _exchange(index, 10)]
+    sent = agent.for_model(messages, limit=3_000)
+    assert sent[0]["role"] == "user"
+    assert len(sent) < len(messages)
+    assert sent[-agent.KEEP_RECENT:] == messages[-agent.KEEP_RECENT:]
+    calls = {c["id"] for m in sent for c in m.get("tool_calls", [])}
+    assert {m["tool_call_id"] for m in sent if m["role"] == "tool"} == calls

@@ -55,6 +55,8 @@ cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }, { file = "s
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["packaging: launches the engine the way the plugin does (stdio via uvx); not part of Seam 1"]
+# LiteLLM silences this pydantic notice about its own types when imported; pytest shows it again.
+filterwarnings = ["ignore:.*using the `ReadOnly` qualifier:UserWarning"]
 
 [tool.mypy]
 strict = true
