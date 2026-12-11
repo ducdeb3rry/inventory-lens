@@ -36,7 +36,6 @@ async def test_it_returns_what_the_tools_return_and_writes_nothing(
 ) -> None:
     workspace = await _two_runs(engine, tmp_path)
     tools: dict[str, Any] = {
-        "find": await engine.call("find_workspaces", folder=str(tmp_path)),
         "open": await engine.call("open_workspace", workspace=workspace),
         "landscape": await engine.call("summarize_data_landscape", workspace=workspace),
         "runs": await engine.call("list_segmentation_runs", workspace=workspace),
@@ -50,6 +49,8 @@ async def test_it_returns_what_the_tools_return_and_writes_nothing(
             "compare_segmentation_runs", workspace=workspace, earlier="1", later="2",
             segmentation="ABC", from_class="A", to_class="B"),
     }
+    # Last, since a Workspace's `last_activity` is the time of its latest LLM log entry.
+    tools["find"] = await engine.call("find_workspaces", folder=str(tmp_path))
     before = _contents(workspace)
 
     read: dict[str, Any] = {
