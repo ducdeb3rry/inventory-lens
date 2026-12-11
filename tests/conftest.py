@@ -171,14 +171,16 @@ async def complete_discovery(engine: Engine, workspace: str) -> None:
 
 @asynccontextmanager
 async def new_session(
-    elicitation: bool = True, protocol: str = "auto"
+    elicitation: bool = True, protocol: str = "auto", vendor: str | None = None
 ) -> AsyncIterator[Engine]:
     """A fresh engine, as a later host session would start it: by default a host that
-    shows the engine's dialogs, on the latest protocol. Without `elicitation` the host
-    declares no elicitation capability; `protocol` "legacy" negotiates 2025-11-25 or older
-    with an `initialize` handshake."""
+    shows the engine's dialogs, on the latest protocol, and gives no LLM vendor (as the
+    plugin). Without `elicitation` the host declares no elicitation capability; `protocol`
+    "legacy" negotiates 2025-11-25 or older with an `initialize` handshake; `vendor` is the
+    LLM vendor a host such as the app sends tool results to."""
     dialogs = Dialogs() if elicitation else None
-    async with Client(create_server(), mode=protocol, elicitation_callback=dialogs) as client:
+    async with Client(create_server(vendor), mode=protocol,
+                      elicitation_callback=dialogs) as client:
         yield Engine(client, dialogs)
 
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hmac
 import importlib.resources
+import inspect
 import json
 import secrets
 import socket
@@ -34,8 +35,11 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from inventory_lens import server as engine
+from inventory_lens.app import keys as key_store
+from inventory_lens.app import providers
 from inventory_lens.app import settings as app_settings
 from inventory_lens.app import shortcut, strings
+from inventory_lens.app.engine_host import EngineHost
 from inventory_lens.errors import EngineError
 from inventory_lens.workspace import NestedWorkspaceError, Workspace
 
@@ -115,8 +119,9 @@ class Guard:
 
 @dataclass
 class AppState:
-    """What one launch of the app holds: its token and port, the Analyst's settings, and
-    the Workspace open in it. `pick_folder` shows a folder dialog when there is a window."""
+    """What one launch of the app holds: its token and port, the Analyst's settings, their
+    key file (unlocked once per launch), the Workspace open in it, and the engine tool it
+    runs as host. `pick_folder` shows a folder dialog when there is a window."""
 
     token: str
     port: int
@@ -127,6 +132,19 @@ class AppState:
     workspace: str | None = None
     pick_folder: Callable[[str], str | None] | None = None
     on_quit: Callable[[], None] | None = field(default=None, repr=False)
+    keys: key_store.KeyStore | None = field(default=None, repr=False)
+    host: EngineHost = field(default_factory=EngineHost, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.keys is None:
+            folder = (self.settings_path.parent if self.settings_path is not None
+                      else app_settings.folder())
+            self.keys = key_store.KeyStore(folder / key_store.FILE_NAME)
+
+    @property
+    def key_store(self) -> key_store.KeyStore:
+        assert self.keys is not None
+        return self.keys
 
     @property
     def url(self) -> str:
@@ -169,7 +187,7 @@ def _offer_shortcut(state: AppState) -> bool:
             and not shortcut.exists())
 
 
-Handler = Callable[[AppState, dict[str, Any]], dict[str, Any]]
+Handler = Callable[[AppState, dict[str, Any]], dict[str, Any] | Awaitable[dict[str, Any]]]
 
 
 def _state(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
@@ -187,6 +205,10 @@ def _state(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
         "can_pick_folder": state.pick_folder is not None,
         "shortcut": {"supported": shortcut.supported(), "offer": _offer_shortcut(state),
                      "exists": shortcut.supported() and shortcut.exists()},
+        "providers": providers.listed(),
+        "keys": _keys_state(state),
+        "llm": _llm_state(state),
+        "dialog": state.host.pending(),
     }
 
 
@@ -218,7 +240,7 @@ def _open(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
     if opened is None:
         return {"error": "not_a_workspace", "path": path}
     state.workspace = opened["workspace"]
-    return {"workspace": opened}
+    return {"workspace": opened, "llm": _llm_state(state)}
 
 
 def _close(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
@@ -238,13 +260,15 @@ def _create(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
     existing = Workspace.find(path)
     if existing is not None:
         state.workspace = str(existing.root)
-        return {"workspace": engine.found_workspace(existing), "created": False}
+        return {"workspace": engine.found_workspace(existing), "created": False,
+                "llm": _llm_state(state)}
     try:
         created = Workspace.create(path, organization)
     except NestedWorkspaceError as error:
         return {"error": "nested", "path": str(error.existing)}
     state.workspace = str(created.root)
-    return {"workspace": engine.found_workspace(created), "created": True}
+    return {"workspace": engine.found_workspace(created), "created": True,
+            "llm": _llm_state(state)}
 
 
 def _pick_folder(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
@@ -274,6 +298,168 @@ def _quit(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
     return {"quitting": True}
 
 
+# --- API keys (keys.py): the page is only ever told whether each provider's key is set ---
+
+
+def _keys_state(state: AppState) -> dict[str, Any]:
+    store = state.key_store
+    status: dict[str, bool] | None = None
+    if store.unlocked:
+        try:
+            saved = store.status()
+            status = {provider.id: saved.get(provider.id, False)
+                      for provider in providers.PROVIDERS}
+        except key_store.KeyStoreError:
+            status = None
+    return {"file": store.exists, "unlocked": status is not None, "set": status,
+            "minimum": key_store.MINIMUM_PASSWORD_LENGTH}
+
+
+def _keys_failure(error: key_store.KeyStoreError) -> dict[str, Any]:
+    if isinstance(error, key_store.WrongPassword):
+        return {"error": "wrong_password"}
+    if isinstance(error, key_store.Locked):
+        return {"error": "keys_locked"}
+    return {"error": "keys_failed", "reason": str(error)}
+
+
+def _keys_create(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+    password = body.get("password")
+    if not isinstance(password, str) or len(password) < key_store.MINIMUM_PASSWORD_LENGTH:
+        return {"error": "password_short", "minimum": key_store.MINIMUM_PASSWORD_LENGTH}
+    if body.get("repeat") != password:
+        return {"error": "password_mismatch"}
+    if state.key_store.exists:
+        return {"error": "keys_exist", "keys": _keys_state(state)}
+    try:
+        state.key_store.create(password)
+    except key_store.KeyStoreError as error:
+        return _keys_failure(error)
+    return {"keys": _keys_state(state)}
+
+
+def _keys_unlock(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+    password = body.get("password")
+    if not isinstance(password, str) or not password:
+        return {"error": "wrong_password"}
+    try:
+        state.key_store.unlock(password)
+    except key_store.KeyStoreError as error:
+        return _keys_failure(error)
+    return {"keys": _keys_state(state), "llm": _llm_state(state)}
+
+
+def _keys_set(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+    chosen = providers.provider(body.get("provider"))
+    key = body.get("key")
+    if chosen is None:
+        return {"error": "bad_request"}
+    if not isinstance(key, str) or not key.strip():
+        return {"error": "key_empty"}
+    try:
+        state.key_store.set(chosen.id, key)
+    except key_store.KeyStoreError as error:
+        return _keys_failure(error)
+    return {"keys": _keys_state(state), "llm": _llm_state(state)}
+
+
+def _keys_remove(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+    chosen = providers.provider(body.get("provider"))
+    if chosen is None:
+        return {"error": "bad_request"}
+    try:
+        state.key_store.remove(chosen.id)
+    except key_store.KeyStoreError as error:
+        return _keys_failure(error)
+    return {"keys": _keys_state(state), "llm": _llm_state(state)}
+
+
+def _keys_lock(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
+    state.key_store.lock()
+    return {"keys": _keys_state(state), "llm": _llm_state(state)}
+
+
+def _keys_forget(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+    """Delete the key file, for an Analyst who forgot the password: only when they confirm
+    in the page that every saved key is to be removed."""
+    if body.get("confirm") is not True:
+        return {"error": "bad_request"}
+    state.key_store.remove_file()
+    return {"keys": _keys_state(state), "llm": _llm_state(state)}
+
+
+# --- the Workspace's LLM provider and model, and its notice ---------------------------------
+
+
+def _open_workspace(state: AppState) -> Workspace | None:
+    return Workspace.find(state.workspace) if state.workspace is not None else None
+
+
+def _llm_state(state: AppState) -> dict[str, Any] | None:
+    """The open Workspace's provider and model, whether its notice is acknowledged for that
+    vendor, whether that provider's key is set (None while the key file is locked), and
+    whether all three are done, which the chat needs."""
+    opened = _open_workspace(state)
+    if opened is None:
+        return None
+    chosen = providers.choice(opened.llm_choice)
+    if chosen is None:
+        return {"chosen": False, "provider": None, "model": None, "vendor": None,
+                "status": None, "notice_acknowledged": False, "key_set": None,
+                "ready": False}
+    provider, model = chosen
+    key_set: bool | None = None if state.key_store.exists else False
+    if state.key_store.unlocked:
+        try:
+            key_set = state.key_store.status().get(provider.id, False)
+        except key_store.KeyStoreError:
+            key_set = None
+    acknowledged = opened.notice_acknowledged_for(provider.vendor)
+    return {"chosen": True, "provider": provider.id, "model": model.id,
+            "vendor": provider.vendor, "status": provider.status,
+            "notice_acknowledged": acknowledged, "key_set": key_set,
+            "ready": acknowledged and key_set is True}
+
+
+def _llm(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+    """The Analyst's choice of provider and model for the open Workspace: only ever from the
+    page, never from the engine's tools, so no LLM can change it. A new vendor means the
+    notice is asked again, naming it."""
+    opened = _open_workspace(state)
+    if opened is None:
+        return {"error": "no_workspace"}
+    chosen = providers.provider(body.get("provider"))
+    model = chosen.model(str(body.get("model"))) if chosen is not None else None
+    if chosen is None or model is None:
+        return {"error": "bad_request"}
+    before = providers.choice(opened.llm_choice)
+    opened.record_llm_choice(chosen.id, model.id)
+    vendor_changed = before is not None and before[0].vendor != chosen.vendor
+    return {"llm": _llm_state(state), "vendor_changed": vendor_changed}
+
+
+async def _notice(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
+    """Ask for the notice naming the Workspace's vendor, in the engine's own dialog: the app
+    calls the engine's acknowledge_notice as its host, and the page shows the dialog."""
+    opened = _open_workspace(state)
+    if opened is None:
+        return {"error": "no_workspace"}
+    chosen = providers.choice(opened.llm_choice)
+    if chosen is None:
+        return {"error": "no_provider"}
+    if opened.notice_acknowledged_for(chosen[0].vendor):
+        return {"llm": _llm_state(state)}
+    step = await state.host.run("acknowledge_notice", {"workspace": str(opened.root)},
+                                chosen[0].vendor)
+    return {**step, "llm": _llm_state(state)}
+
+
+async def _dialog(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+    """The Analyst's answer, in the page, to the engine's dialog."""
+    step = await state.host.answer(body.get("id"), body.get("action"), body.get("content"))
+    return {**step, "llm": _llm_state(state)}
+
+
 CALLS: dict[str, Handler] = {
     "state": _state,
     "language": _language,
@@ -284,6 +470,15 @@ CALLS: dict[str, Handler] = {
     "pick-folder": _pick_folder,
     "shortcut": _shortcut,
     "quit": _quit,
+    "keys-create": _keys_create,
+    "keys-unlock": _keys_unlock,
+    "keys-set": _keys_set,
+    "keys-remove": _keys_remove,
+    "keys-lock": _keys_lock,
+    "keys-forget": _keys_forget,
+    "llm": _llm,
+    "notice": _notice,
+    "dialog": _dialog,
 }
 
 
@@ -302,7 +497,11 @@ def create_app(state: AppState) -> ASGIApp:
             if not isinstance(body, dict):
                 return JSONResponse({"error": "bad_request"}, status_code=400)
             try:
-                return JSONResponse(await run_in_threadpool(handler, state, body))
+                if inspect.iscoroutinefunction(handler):
+                    answer = await handler(state, body)
+                else:
+                    answer = await run_in_threadpool(handler, state, body)
+                return JSONResponse(answer)
             except EngineError as error:
                 return JSONResponse({"error": "generic", "reason": str(error)})
         return endpoint
