@@ -13,10 +13,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The desktop app (ADR-0009): its native window, and the encryption of the Analyst's API
-# keys (Argon2id and AES-GCM, app/keys.py). Its web server, Starlette on uvicorn, comes with
-# the MCP SDK. The engine and the plugin never install this extra.
-app = ["pywebview==6.2.1", "cryptography>=50.0.2"]
+# The desktop app (ADR-0009): its native window, the encryption of the Analyst's API keys
+# (Argon2id and AES-GCM, app/keys.py), and LiteLLM, through which its agent loop calls the
+# Workspace's vendor directly (app/llm.py, ADR-0007). Its web server, Starlette on uvicorn,
+# comes with the MCP SDK. The engine and the plugin never install this extra.
+app = ["pywebview==6.2.1", "cryptography>=50.0.2", "litellm==1.110.2"]
 
 [project.scripts]
 inventory-lens-mcp = "inventory_lens.server:main"
@@ -30,8 +31,7 @@ dev = [
     "types-PyYAML",
     "types-openpyxl>=3.1.5.20261017",
     "claude-agent-sdk==0.2.189",  # bundles Claude Code CLI 2.1.332
-    "litellm==1.110.2",
-    "inventory-lens[app]",  # so mypy and the tests see the app's window library
+    "inventory-lens[app]",  # so mypy and the tests see the app's window library and LiteLLM
 ]
 
 [build-system]
@@ -41,15 +41,22 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/inventory_lens"]
 
+[tool.hatch.build.targets.wheel.force-include]
+# The app's agent loop uses the plugin's own Discovery instructions: one SKILL.md for both
+# hosts, carried in the wheel (app/agent.py reads it from here, or from the checkout).
+"skills/discovery/SKILL.md" = "inventory_lens/app/discovery/SKILL.md"
+
 [tool.uv]
 # Rebuild whenever the engine source or the Defaults change, not only when pyproject.toml
 # does, so `uvx --from <checkout>` and `uv sync` never run stale code or stale Defaults.
 cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }, { file = "src/**/*.yaml" },
-              { file = "src/**/*.html" }]
+              { file = "src/**/*.html" }, { file = "skills/**/SKILL.md" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["packaging: launches the engine the way the plugin does (stdio via uvx); not part of Seam 1"]
+# LiteLLM silences this pydantic notice about its own types when imported; pytest shows it again.
+filterwarnings = ["ignore:.*using the `ReadOnly` qualifier:UserWarning"]
 
 [tool.mypy]
 strict = true

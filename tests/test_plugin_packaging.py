@@ -46,6 +46,18 @@ def test_the_wheel_carries_the_defaults_and_the_server_entry_point(wheel: Path) 
     assert wheel.name.startswith(f"inventory_lens-{manifest['version']}-")
 
 
+def test_the_plugins_engine_installs_none_of_the_apps_parts(wheel: Path) -> None:
+    """The plugin's engine, installed as the plugin installs it, has no window library and
+    no LiteLLM: those come only with the app's extra."""
+    assert shutil.which("uvx")
+    found = subprocess.run(
+        ["uvx", "--from", str(wheel), "python", "-c",
+         "import importlib.util as u; print([m for m in ('litellm', 'webview', 'mcp') "
+         "if u.find_spec(m)])"],
+        check=True, capture_output=True, text=True)
+    assert found.stdout.strip().splitlines()[-1] == "['mcp']"
+
+
 async def test_the_plugin_mcp_config_launches_the_engine_with_its_tools(
     wheel: Path, tmp_path: Path,
 ) -> None:

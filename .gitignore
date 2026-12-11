@@ -7,3 +7,4 @@ dist/
 build/
 eval-runs/
 .provider-spike/
+.app-smoke/

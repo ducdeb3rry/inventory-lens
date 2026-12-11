@@ -218,6 +218,19 @@ def test_the_notice_naming_the_vendor_is_shown_in_the_engines_dialog(app: Runnin
     notice = _state_file(workspace)["notice"]
     assert (notice["vendor"], notice["confirmed_via"]) == ("Google", "elicitation")
     assert app.call("state")["dialog"] is None
+    # The app asked from its setup card, and nothing went to an LLM: the LLM log, the record
+    # of what an LLM was sent, stays empty.
+    assert not (Path(workspace) / "llm_log.jsonl").exists()
+
+
+def test_the_plugins_engine_still_logs_every_response() -> None:
+    """Only a server created with `llm_log=False` (the app's own calls) logs nothing; the
+    plugin's, created with no arguments, logs as it always did."""
+    from inventory_lens import server as engine
+
+    assert engine.create_server().llm_log is True  # type: ignore[attr-defined]
+    assert engine.create_server("Google").llm_log is True  # type: ignore[attr-defined]
+    assert engine.create_server("Google", llm_log=False).llm_log is False  # type: ignore[attr-defined]
 
 
 def test_a_declined_or_closed_notice_records_nothing(app: Running) -> None:
