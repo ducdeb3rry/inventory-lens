@@ -17,7 +17,7 @@ from typing import Any, Concatenate, ParamSpec, TypeVar
 
 import yaml
 
-from inventory_lens import classes_workbook, excel, output_text, workspace_files
+from inventory_lens import classes_workbook, excel, notice, output_text, workspace_files
 from inventory_lens.errors import EngineError
 
 FORMAT_VERSION = 1
@@ -167,13 +167,19 @@ class Workspace:
             return None
 
     @_exclusive
-    def acknowledge_notice(self, confirmed_via: str) -> None:
-        """Record the Analyst's agreement to the notice, and how they gave it."""
+    def acknowledge_notice(self, confirmed_via: str, vendor: str | None = None) -> None:
+        """Record the Analyst's agreement to the notice, and how they gave it. With a
+        `vendor`, the notice named it, and the agreement is recorded for that vendor,
+        replacing one for another vendor or for none; without, nothing changes once the
+        notice is acknowledged at all."""
         state = self._read_yaml(self._state_file)
-        if not state["notice"]["acknowledged"]:
-            state["notice"] = {"acknowledged": True, "acknowledged_at": now(),
-                               "confirmed_via": confirmed_via}
-            self._write_yaml(self._state_file, state)
+        if self._notice_holds(state["notice"], vendor):
+            return
+        state["notice"] = {"acknowledged": True, "acknowledged_at": now(),
+                           "confirmed_via": confirmed_via}
+        if vendor is not None:
+            state["notice"]["vendor"] = vendor
+        self._write_yaml(self._state_file, state)
 
     @_exclusive
     def record_data_sources(self, records: list[dict[str, Any]]) -> None:
@@ -416,12 +422,20 @@ class Workspace:
         )
 
     def require_notice_acknowledged(self) -> None:
-        if not self.notice_acknowledged:
+        if self.notice_acknowledged:
+            return
+        vendor = notice.host_vendor()
+        if vendor is None:
             raise WorkspaceError(
                 "The Analyst has not acknowledged the notice about what is sent to the LLM. "
                 "Show them the notice from open_workspace and call acknowledge_notice once "
                 "they agree, before profiling any Data Source."
             )
+        raise WorkspaceError(
+            f"The Analyst has not acknowledged the notice that names {vendor}, this "
+            "Workspace's LLM vendor. Show them the notice from open_workspace and call "
+            "acknowledge_notice once they agree, before profiling any Data Source."
+        )
 
     def record_profile(self, profile: dict[str, Any]) -> None:
         self._write_yaml(self.root / "profiles" / f"{profile['data_source']}.yaml", profile)
@@ -802,7 +816,41 @@ class Workspace:
 
     @property
     def notice_acknowledged(self) -> bool:
-        return bool(self._read_yaml(self._state_file)["notice"]["acknowledged"])
+        """Whether the Analyst acknowledged the notice the host serving this call shows:
+        for a host that gave a vendor, the notice naming that vendor."""
+        return self.notice_acknowledged_for(notice.host_vendor())
+
+    def notice_acknowledged_for(self, vendor: str | None) -> bool:
+        """Whether the notice is acknowledged for a host sending tool results to `vendor`:
+        when `vendor` is None, acknowledged at all, whichever vendor it named."""
+        return self._notice_holds(self._read_yaml(self._state_file)["notice"], vendor)
+
+    @staticmethod
+    def _notice_holds(recorded: dict[str, Any], vendor: str | None) -> bool:
+        if not recorded["acknowledged"]:
+            return False
+        return vendor is None or recorded.get("vendor") == vendor
+
+    @property
+    def llm_choice(self) -> dict[str, Any] | None:
+        """The LLM provider and model the Analyst chose for this Workspace in the app, as
+        recorded (`provider`, `model`, `chosen_at`), or None before they chose. The engine
+        never changes it: only the app does, when the Analyst chooses."""
+        choice = self._read_yaml(self._state_file).get("llm")
+        if not isinstance(choice, dict) or not isinstance(choice.get("provider"), str) \
+                or not isinstance(choice.get("model"), str):
+            return None
+        return dict(choice)
+
+    @_exclusive
+    def record_llm_choice(self, provider: str, model: str) -> dict[str, Any] | None:
+        """Record the provider and model the Analyst chose in the app; returns the choice it
+        replaces."""
+        state = self._read_yaml(self._state_file)
+        previous = state.get("llm")
+        state["llm"] = {"provider": provider, "model": model, "chosen_at": now()}
+        self._write_yaml(self._state_file, state)
+        return dict(previous) if isinstance(previous, dict) else None
 
     @property
     def _state_file(self) -> Path:
