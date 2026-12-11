@@ -101,6 +101,24 @@ dialog form { display: grid; gap: 12px; padding: 18px; }
 .check { display: flex; gap: 8px; align-items: flex-start; }
 .check input { margin-top: 4px; }
 [hidden] { display: none !important; }
+.chat-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.chat-bar p { margin: 0; }
+#chat-log { display: grid; gap: 12px; margin-bottom: 12px; }
+.bubble { border-radius: 10px; padding: 10px 14px; max-width: 100%; overflow-wrap: anywhere; min-width: 0; }
+.bubble.user { background: var(--accent); color: var(--accent-text); justify-self: end; max-width: 85%; white-space: pre-wrap; }
+.bubble.assistant { background: var(--surface); border: 1px solid var(--line); }
+.bubble.assistant > :last-child { margin-bottom: 0; }
+.bubble.assistant ul, .bubble.assistant ol { margin: 0 0 12px; padding-left: 22px; }
+.bubble.assistant pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow-x: auto; white-space: pre-wrap; }
+.bubble.assistant code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+.bubble.assistant h3, .bubble.assistant h4 { margin-top: 6px; }
+.tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.tool { font: 12px ui-monospace, Consolas, monospace; border: 1px solid var(--line); border-radius: 10px; padding: 1px 8px; background: var(--bg); color: var(--muted); }
+.tool.error, .tool.not_run { border-color: var(--error-line); }
+.tool.done { border-color: var(--ok-line); }
+#chat-form textarea { width: 100%; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; margin-bottom: 8px; }
+#chat-status.failed { border-left: 4px solid var(--error-line); background: var(--error-bg); padding: 8px 12px; border-radius: 6px; color: var(--text); }
+.cost { font-size: 13px; }
 </style>
 </head>
 <body>
@@ -231,7 +249,27 @@ dialog form { display: grid; gap: 12px; padding: 18px; }
         </ol>
         <p id="setup-ready" class="muted" hidden></p>
       </div>
-      <p class="empty" data-t="chat.empty"></p>
+      <section id="chat" hidden>
+        <div class="chat-bar">
+          <p id="chat-using" class="muted"></p>
+          <div class="row">
+            <button type="button" id="chat-settings" data-t="chat.settings"></button>
+            <button type="button" id="chat-new" data-t="chat.new"></button>
+          </div>
+        </div>
+        <p id="chat-intro" class="muted"></p>
+        <div id="chat-log" aria-live="polite"></div>
+        <p id="chat-status" role="status"></p>
+        <form id="chat-form">
+          <textarea id="chat-input" rows="3" spellcheck="true"></textarea>
+          <div class="row">
+            <button type="submit" class="primary" id="chat-send" data-t="chat.send"></button>
+            <button type="button" id="chat-stop" data-t="chat.stop" hidden></button>
+          </div>
+        </form>
+        <p class="muted cost" id="chat-cost"></p>
+      </section>
+      <p class="empty" id="chat-empty" data-t="chat.empty"></p>
     </div>
     <div role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden>
       <div class="data-bar">
@@ -325,6 +363,7 @@ function drawText() {
   drawData();
   drawKeys();
   drawSetup();
+  drawChat();
 }
 
 function providerOf(id) { return providers.find((p) => p.id === id) || null; }
@@ -406,6 +445,7 @@ function takeKeys(result) {
   if (result.keys) keys = result.keys;
   if ("llm" in result) llm = result.llm;
   drawText();
+  chatChanged();
 }
 
 function showKeys(shown) {
@@ -468,6 +508,13 @@ function drawSetup() {
   $("setup-ready").textContent = model ? t("setup.ready", {model: model.label, vendor}) : "";
 }
 
+// After anything that may change whether the chat is ready, or for which Workspace.
+function afterSetup() {
+  drawSetup();
+  chatChanged();
+  drawChat();
+}
+
 function drawDialog() {
   const box = $("engine-dialog");
   if (!dialog) { if (box.open) box.close(); return; }
@@ -518,6 +565,9 @@ function dialogContent() {
 // What a call to the engine came back with: its next dialog, or the end of the call.
 function engineStep(result) {
   if ("llm" in result) llm = result.llm;
+  // The chat's dialog was answered: the chat goes on in its events, which may already have
+  // brought its next dialog.
+  if (result.answered) { afterSetup(); return; }
   dialog = result.dialog || null;
   drawDialog();
   if (result.error === "no_dialog") {
@@ -527,7 +577,7 @@ function engineStep(result) {
     if (declined) say("setup.notice_declined", {vendor: chosenNames().vendor});
     else say("error.engine", {reason: result.error});
   }
-  drawSetup();
+  afterSetup();
 }
 
 async function answerDialog(action) {
@@ -600,6 +650,7 @@ function showWorkspace(workspace, choice) {
     $("current-name").textContent = workspace.organization || workspace.workspace;
     $("current-name").title = workspace.workspace + " · " + workspace.step_reached;
   }
+  chatChanged();
 }
 
 async function look(folder) {
@@ -730,7 +781,8 @@ $("llm-form").addEventListener("submit", (event) => {
     llm = result.llm;
     const {model, vendor} = chosenNames();
     say(result.vendor_changed ? "llm.vendor_changed" : "llm.saved", {model: model ? model.label : "", vendor}, true);
-    drawSetup();
+    showSetup = false;
+    afterSetup();
   });
 });
 
@@ -753,6 +805,278 @@ $("engine-dialog").addEventListener("cancel", (event) => {
 
 $("tab-chat").addEventListener("click", () => selectTab("chat"));
 $("tab-data").addEventListener("click", () => selectTab("data"));
+
+// --- The Chat tab ----------------------------------------------------------------------------
+// The Workspace's model, over the engine's tools (agent.py). The page sends the Analyst's
+// message, then follows what happens as events: the reply's text as it streams, each tool
+// call and how it went, the engine's dialogs (shown in the same modal as the notice's, and
+// answered there, never by the model) and the session's estimated cost.
+
+let chat = null;        // the chat as the app holds it: {feed, cursor, busy, items, partial, cost, ...}
+let chatKey = null;     // which Workspace and model the chat drawn is for
+let following = 0;      // the follower now running; an older one stops
+let chatStatus = null;  // {key, values, failed}
+let showSetup = false;  // the setup card shown again over a ready chat
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Markdown, as models write it, drawn with DOM nodes only: no HTML from the model is ever
+// interpreted. Headings, paragraphs, lists, tables, code, bold, italic and inline code.
+function inline(text) {
+  const out = [];
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*|_[^_\s][^_]*_)/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > last) out.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith("`")) out.push(el("code", {text: token.slice(1, -1)}));
+    else if (token.startsWith("**") || token.startsWith("__")) out.push(el("strong", {}, inline(token.slice(2, -2))));
+    else out.push(el("em", {}, inline(token.slice(1, -1))));
+    last = match.index + token.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+function cells(line) {
+  let row = line.trim();
+  if (row.startsWith("|")) row = row.slice(1);
+  if (row.endsWith("|")) row = row.slice(0, -1);
+  return row.split("|").map((cell) => cell.trim());
+}
+
+function markdown(text) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const blocks = [];
+  let index = 0;
+  const isTableRule = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line || "");
+  while (index < lines.length) {
+    const line = lines[index];
+    if (/^\s*```/.test(line)) {
+      const code = [];
+      index++;
+      while (index < lines.length && !/^\s*```/.test(lines[index])) code.push(lines[index++]);
+      index++;
+      blocks.push(el("pre", {}, el("code", {text: code.join("\n")})));
+    } else if (!line.trim()) {
+      index++;
+    } else if (/^#{1,6}\s/.test(line)) {
+      const level = Math.min(line.match(/^#+/)[0].length + 2, 4);
+      blocks.push(el("h" + level, {}, inline(line.replace(/^#+\s*/, ""))));
+      index++;
+    } else if (line.includes("|") && isTableRule(lines[index + 1])) {
+      const head = cells(line);
+      index += 2;
+      const rows = [];
+      while (index < lines.length && lines[index].includes("|") && lines[index].trim()) rows.push(cells(lines[index++]));
+      blocks.push(el("div", {class: "scroll"}, el("table", {},
+        el("thead", {}, el("tr", {}, head.map((cell) => el("th", {}, inline(cell))))),
+        el("tbody", {}, rows.map((row) => el("tr", {}, row.map((cell) => el("td", {}, inline(cell)))))))));
+    } else if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
+      const ordered = /^\s*\d+[.)]\s+/.test(line);
+      const list = el(ordered ? "ol" : "ul");
+      while (index < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[index])) {
+        const item = [lines[index++].replace(/^\s*([-*+]|\d+[.)])\s+/, "")];
+        while (index < lines.length && /^\s{2,}\S/.test(lines[index]) && !/^\s*([-*+]|\d+[.)])\s+/.test(lines[index])) item.push(lines[index++].trim());
+        list.append(el("li", {}, inline(item.join(" "))));
+      }
+      blocks.push(list);
+    } else {
+      const paragraph = [];
+      while (index < lines.length && lines[index].trim() && !/^\s*```/.test(lines[index]) && !/^#{1,6}\s/.test(lines[index])
+             && !/^\s*([-*+]|\d+[.)])\s+/.test(lines[index]) && !(lines[index].includes("|") && isTableRule(lines[index + 1]))) {
+        paragraph.push(lines[index++]);
+      }
+      const parts = [];
+      paragraph.forEach((part, at) => { if (at) parts.push(el("br")); parts.push(...inline(part)); });
+      blocks.push(el("p", {}, parts));
+    }
+  }
+  return blocks;
+}
+
+function chatVendor() { return chosenNames().vendor || ""; }
+
+function toolChip(tool) {
+  const state = tool.state || "running";
+  const label = t("chat.tool." + state, {name: tool.name});
+  return el("span", {class: "tool " + state, title: label, "aria-label": label, "data-tool": tool.id},
+    (state === "done" ? "✓ " : state === "running" ? "… " : "✗ ") + tool.name);
+}
+
+function bubble(item) {
+  if (item.role === "user") return el("div", {class: "bubble user", text: item.text});
+  return el("div", {class: "bubble assistant"}, item.text ? markdown(item.text) : null,
+    item.tools && item.tools.length ? el("div", {class: "tools"}, item.tools.map(toolChip)) : null);
+}
+
+function drawPartial() {
+  const log = $("chat-log");
+  let partial = $("chat-partial");
+  const text = chat && chat.partial;
+  if (!text) { if (partial) partial.remove(); return; }
+  if (!partial) { partial = el("div", {class: "bubble assistant", id: "chat-partial"}); log.append(partial); }
+  partial.replaceChildren(...markdown(text));
+}
+
+function drawChatStatus() {
+  const box = $("chat-status");
+  let status = chatStatus;
+  if (!status && chat && chat.busy && !chat.partial) status = {key: "chat.working", values: {}};
+  box.hidden = !status;
+  box.className = status && status.failed ? "failed" : "muted";
+  box.textContent = status ? t(status.key, {vendor: chatVendor(), ...status.values}) : "";
+}
+
+function drawCost() {
+  const cost = chat ? chat.cost : null;
+  const box = $("chat-cost");
+  box.replaceChildren();
+  if (!cost || !cost.calls) return;
+  const vendor = chatVendor();
+  box.append(t("chat.cost", {usd: cost.usd.toFixed(4), calls: cost.calls, vendor}), " ", t("chat.cost_note", {vendor}));
+  if (cost.unpriced_calls) box.append(" ", t("chat.cost_unpriced", {count: cost.unpriced_calls}));
+}
+
+function drawChat() {
+  const ready = !!(llm && llm.ready);
+  $("chat").hidden = !ready;
+  $("chat-empty").hidden = ready;
+  $("setup").hidden = ready && !showSetup;
+  if (!ready) return;
+  const {model, vendor} = chosenNames();
+  $("chat-using").textContent = model ? t("chat.using", {model: model.label, vendor}) : "";
+  $("chat-input").placeholder = t("chat.placeholder");
+  const busy = !!(chat && chat.busy);
+  $("chat-send").disabled = busy || !chat;
+  $("chat-stop").hidden = !busy;
+  $("chat-new").disabled = busy || !chat || !chat.items.length;
+  const items = chat ? chat.items : [];
+  $("chat-intro").textContent = !chat ? "" : items.length ? t("chat.resumed", {started: chat.started_at || ""}) : t("chat.start");
+  const log = $("chat-log");
+  const nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
+  log.replaceChildren(...items.map(bubble));
+  drawPartial();
+  drawChatStatus();
+  drawCost();
+  if (nearBottom) window.scrollTo(0, document.body.scrollHeight);
+}
+
+function chatFor() {
+  return llm && llm.ready && currentWorkspace ? [currentWorkspace.workspace, llm.provider, llm.model].join("\u0000") : null;
+}
+
+// Load the chat when the Workspace's chat becomes ready, or is for another Workspace or model.
+function chatChanged() {
+  const key = chatFor();
+  if (key === chatKey) return;
+  chatKey = key;
+  chat = null;
+  chatStatus = null;
+  following++;
+  if (key) attempt(loadChat);
+  drawChat();
+}
+
+async function loadChat() {
+  const result = await call("chat");
+  if ("llm" in result) llm = result.llm;
+  takeChat(result.chat);
+}
+
+function takeChat(view) {
+  chat = view;
+  drawSetup();
+  drawChat();
+  if (chat && chat.dialog && !dialog) { dialog = chat.dialog; drawDialog(); }
+  follow(++following);
+}
+
+async function follow(mine) {
+  while (mine === following && chat) {
+    let result;
+    try {
+      result = await call("chat-events", {feed: chat.feed, after: chat.cursor});
+    } catch (error) {
+      await sleep(2000);
+      continue;
+    }
+    if (mine !== following) return;
+    if (result.reset) { await loadChat(); return; }
+    let structural = false;
+    for (const event of result.events) structural = applyEvent(event) || structural;
+    if (structural) drawChat(); else { drawPartial(); drawChatStatus(); }
+  }
+}
+
+// One event from the chat; true when the whole chat must be drawn again.
+function applyEvent(event) {
+  chat.cursor = Math.max(chat.cursor, event.seq);
+  switch (event.type) {
+    case "user":
+      chat.items.push(event.item); chat.busy = true; chat.partial = ""; chatStatus = null; return true;
+    case "text":
+      chat.partial = (chat.partial || "") + event.text; chatStatus = null; return false;
+    case "retry":
+      chat.partial = ""; chatStatus = {key: "chat.retry", values: {seconds: Math.round(event.wait)}}; return true;
+    case "reply":
+      chat.partial = ""; chat.items.push(event.item); return true;
+    case "tool":
+      for (const item of chat.items) for (const tool of item.tools || []) if (tool.id === event.id) tool.state = event.state;
+      return true;
+    case "cost":
+      chat.cost = event.cost; return true;
+    case "dialog":
+      dialog = event.dialog; lastAnswer = null; drawDialog(); return false;
+    case "dialog_closed":
+      if (dialog && dialog.id === event.id) { dialog = null; drawDialog(); }
+      return false;
+    case "error":
+      chatStatus = {key: "chat.error." + event.code, values: {reason: event.reason}, failed: true}; return true;
+    case "stopped":
+      chatStatus = {key: "chat.stopped", values: {}}; return true;
+    case "limit":
+      chatStatus = {key: "chat.limit", values: {calls: event.calls}}; return true;
+    case "idle":
+      chat.busy = false; chat.partial = ""; if (event.cost) chat.cost = event.cost; return true;
+    default:
+      return false;
+  }
+}
+
+async function sendChat() {
+  const input = $("chat-input");
+  const text = input.value.trim();
+  if (!text || !chat || chat.busy) return;
+  chatStatus = null;
+  const result = await call("chat-send", {text});
+  if (result.error === "chat_busy" || result.error === "not_ready") {
+    chatStatus = {key: "chat.error." + result.error, values: {}, failed: true};
+    if (result.llm) llm = result.llm;
+    drawSetup(); drawChat();
+    return;
+  }
+  if (result.error) {
+    if (result.llm) { llm = result.llm; drawSetup(); }
+    if (result.error === "keys_locked" || result.error === "wrong_password") return say("keys.locked");
+    return say("error.generic", {reason: result.reason || result.error});
+  }
+  input.value = "";
+  takeChat(result.chat);
+  chat.busy = true;
+  drawChat();
+}
+
+$("chat-form").addEventListener("submit", (event) => { event.preventDefault(); attempt(sendChat); });
+$("chat-input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); attempt(sendChat); }
+});
+$("chat-stop").addEventListener("click", () => attempt(async () => { await call("chat-stop"); }));
+$("chat-new").addEventListener("click", () => attempt(async () => {
+  const result = await call("chat-new");
+  if (result.chat) { chatStatus = null; takeChat(result.chat); }
+}));
+$("chat-settings").addEventListener("click", () => { showSetup = !showSetup; drawChat(); });
 
 // --- The Data tab -------------------------------------------------------------------------
 // What the engine returns for the open Workspace, read through its read-only API. Every
