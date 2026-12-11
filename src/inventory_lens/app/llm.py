@@ -79,6 +79,12 @@ class Model(Protocol):
                        on_retry: RetrySink) -> Reply: ...
 
 
+def load() -> None:
+    """Import LiteLLM, which takes a couple of seconds the first time."""
+    import litellm  # noqa: F401
+    import litellm.mcp_client.tools  # noqa: F401
+
+
 def tools_for(mcp_tools: list[Any]) -> list[dict[str, Any]]:
     """The engine's MCP tools in the OpenAI function shape LiteLLM takes for every vendor,
     converted as LiteLLM's MCP client converts them (and as the spike measured)."""

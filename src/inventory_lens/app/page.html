@@ -897,9 +897,22 @@ function markdown(text) {
 
 function chatVendor() { return chosenNames().vendor || ""; }
 
+// A time the app recorded (UTC), in the Analyst's own time and language.
+function when(recorded) {
+  const date = new Date(recorded || "");
+  return isNaN(date) ? (recorded || "") : date.toLocaleString(language === "vi" ? "vi-VN" : "en-GB");
+}
+
+const TOOL_STATES = {running: "chat.tool.running", done: "chat.tool.done", error: "chat.tool.error",
+                     not_run: "chat.tool.not_run"};
+const CHAT_ERRORS = {key: "chat.error.key", quota: "chat.error.quota", busy: "chat.error.busy",
+                     connection: "chat.error.connection", refused: "chat.error.refused",
+                     engine: "chat.error.engine", failed: "chat.error.failed",
+                     chat_busy: "chat.error.chat_busy", not_ready: "chat.error.not_ready"};
+
 function toolChip(tool) {
-  const state = tool.state || "running";
-  const label = t("chat.tool." + state, {name: tool.name});
+  const state = tool.state in TOOL_STATES ? tool.state : "running";
+  const label = t(TOOL_STATES[state], {name: tool.name});
   return el("span", {class: "tool " + state, title: label, "aria-label": label, "data-tool": tool.id},
     (state === "done" ? "✓ " : state === "running" ? "… " : "✗ ") + tool.name);
 }
@@ -952,7 +965,7 @@ function drawChat() {
   $("chat-stop").hidden = !busy;
   $("chat-new").disabled = busy || !chat || !chat.items.length;
   const items = chat ? chat.items : [];
-  $("chat-intro").textContent = !chat ? "" : items.length ? t("chat.resumed", {started: chat.started_at || ""}) : t("chat.start");
+  $("chat-intro").textContent = !chat ? "" : items.length ? t("chat.resumed", {started: when(chat.started_at)}) : t("chat.start");
   const log = $("chat-log");
   const nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
   log.replaceChildren(...items.map(bubble));
@@ -1032,7 +1045,8 @@ function applyEvent(event) {
       if (dialog && dialog.id === event.id) { dialog = null; drawDialog(); }
       return false;
     case "error":
-      chatStatus = {key: "chat.error." + event.code, values: {reason: event.reason}, failed: true}; return true;
+      chatStatus = {key: CHAT_ERRORS[event.code] || CHAT_ERRORS.failed, values: {reason: event.reason}, failed: true};
+      return true;
     case "stopped":
       chatStatus = {key: "chat.stopped", values: {}}; return true;
     case "limit":
@@ -1051,7 +1065,7 @@ async function sendChat() {
   chatStatus = null;
   const result = await call("chat-send", {text});
   if (result.error === "chat_busy" || result.error === "not_ready") {
-    chatStatus = {key: "chat.error." + result.error, values: {}, failed: true};
+    chatStatus = {key: CHAT_ERRORS[result.error], values: {}, failed: true};
     if (result.llm) llm = result.llm;
     drawSetup(); drawChat();
     return;

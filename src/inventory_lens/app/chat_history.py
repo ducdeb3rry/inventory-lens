@@ -37,7 +37,7 @@ from inventory_lens.workspace import Workspace
 from inventory_lens.workspace_files import write_atomically
 
 FOLDER = "chat"
-_NAME = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{6}$")
+_NAME = re.compile(r"^\d{8}T\d{12}Z-[0-9a-f]{6}$")
 
 
 def _now() -> str:
@@ -45,8 +45,8 @@ def _now() -> str:
 
 
 def new_id() -> str:
-    """A session id that sorts by when it started."""
-    return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+    """A session id that sorts by when it started, to the microsecond."""
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + "-" + secrets.token_hex(3)
 
 
 @dataclass

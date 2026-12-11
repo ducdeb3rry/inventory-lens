@@ -59,6 +59,8 @@ NOT_ANSWERED = ("No result: the engine stopped before answering this tool call. 
                 "may not have run; check with a reading tool before calling it again.")
 
 LANGUAGE_NAMES = {"en": "English", "vi": "Vietnamese"}
+# How long the engine may take to start before the chat says it could not.
+ENGINE_START_TIMEOUT = 120.0
 
 
 # --- the system prompt -------------------------------------------------------------------
@@ -148,7 +150,11 @@ class Engine:
     async def start(self) -> None:
         self._ready = asyncio.get_running_loop().create_future()
         self._task = asyncio.create_task(self._serve())
-        await asyncio.shield(self._ready)
+        try:
+            await asyncio.wait_for(asyncio.shield(self._ready), ENGINE_START_TIMEOUT)
+        except asyncio.TimeoutError:
+            await self.close()
+            raise EngineUnavailable("The engine did not start in time.") from None
 
     async def _serve(self) -> None:
         assert self._ready is not None
@@ -527,6 +533,7 @@ class Chat:
             except EngineUnavailable as error:
                 feed.emit("error", code="engine", reason=str(error))
                 return
+            await asyncio.to_thread(llm.load)  # slow the first time: off the event loop
             system = system_prompt(engine.instructions, session.workspace.parent,
                                    session.workspace, language)
             turn = Turn(session, self.model_factory(session.provider, litellm_name, key),
