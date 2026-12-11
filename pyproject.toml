@@ -13,9 +13,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The desktop app (ADR-0009): its native window. Its web server, Starlette on uvicorn, comes
-# with the MCP SDK. The engine and the plugin never install this extra.
-app = ["pywebview==6.2.1"]
+# The desktop app (ADR-0009): its native window, and the encryption of the Analyst's API
+# keys (Argon2id and AES-GCM, app/keys.py). Its web server, Starlette on uvicorn, comes with
+# the MCP SDK. The engine and the plugin never install this extra.
+app = ["pywebview==6.2.1", "cryptography>=50.0.2"]
 
 [project.scripts]
 inventory-lens-mcp = "inventory_lens.server:main"

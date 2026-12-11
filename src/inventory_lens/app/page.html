@@ -61,6 +61,21 @@ details[open] summary { margin-bottom: 8px; }
 [role=tab][aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .empty { color: var(--muted); text-align: center; padding: 48px 16px; border: 1px dashed var(--line); border-radius: 8px; }
 footer { text-align: center; color: var(--muted); font-size: 13px; padding: 16px; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.steps li { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg); }
+.steps li.done { border-left: 4px solid var(--ok-line); }
+.steps li.todo { border-left: 4px solid var(--warn-line); }
+.steps p:last-child { margin-bottom: 0; }
+.tag { font-size: 12px; border: 1px solid var(--warn-line); background: var(--warn-bg); border-radius: 10px; padding: 0 8px; margin-left: 6px; white-space: nowrap; }
+#key-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; }
+#key-list li { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg); }
+#key-list .head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+dialog { border: 1px solid var(--line); border-radius: 10px; padding: 0; background: var(--surface); color: var(--text); width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
+dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+dialog form { display: grid; gap: 12px; padding: 18px; }
+#dialog-message { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 50vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 12px; background: var(--bg); }
+.check { display: flex; gap: 8px; align-items: flex-start; }
+.check input { margin-top: 4px; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -73,6 +88,7 @@ footer { text-align: center; color: var(--muted); font-size: 13px; padding: 16px
     <button type="button" id="change" data-t="workspace.change"></button>
   </div>
   <div class="spacer"></div>
+  <button type="button" id="keys-open" data-t="keys.open"></button>
   <label class="inline"><span data-t="language.label"></span>
     <select id="language"></select>
   </label>
@@ -84,6 +100,44 @@ footer { text-align: center; color: var(--muted); font-size: 13px; padding: 16px
 </div>
 <div id="message" role="alert" hidden></div>
 <main>
+  <section id="keys-panel" class="card" hidden>
+    <h2 data-t="keys.heading"></h2>
+    <p class="muted" data-t="keys.intro"></p>
+    <form id="keys-create" hidden>
+      <h3 data-t="keys.create_heading"></h3>
+      <div class="field">
+        <label for="keys-new-password" data-t="keys.password"></label>
+        <input id="keys-new-password" type="password" autocomplete="new-password">
+      </div>
+      <div class="field">
+        <label for="keys-repeat" data-t="keys.repeat"></label>
+        <input id="keys-repeat" type="password" autocomplete="new-password">
+      </div>
+      <p class="muted" id="keys-create-hint"></p>
+      <button type="submit" class="primary" data-t="keys.create"></button>
+    </form>
+    <form id="keys-unlock" hidden>
+      <h3 data-t="keys.unlock_heading"></h3>
+      <div class="field">
+        <label for="keys-password" data-t="keys.password"></label>
+        <div class="row">
+          <input id="keys-password" type="password" autocomplete="current-password">
+          <button type="submit" class="primary" data-t="keys.unlock"></button>
+        </div>
+      </div>
+      <details id="keys-forgot">
+        <summary data-t="keys.forgot"></summary>
+        <p data-t="keys.forgot_warning"></p>
+        <button type="button" id="keys-forget" data-t="keys.forget"></button>
+      </details>
+    </form>
+    <div id="keys-unlocked" hidden>
+      <p class="muted" data-t="keys.unlocked"></p>
+      <ul id="key-list"></ul>
+      <button type="button" id="keys-lock" data-t="keys.lock"></button>
+    </div>
+    <p><button type="button" id="keys-back" data-t="keys.back"></button></p>
+  </section>
   <section id="picker">
     <div class="card">
       <h2 data-t="workspace.heading"></h2>
@@ -123,10 +177,52 @@ footer { text-align: center; color: var(--muted); font-size: 13px; padding: 16px
       <button type="button" role="tab" id="tab-chat" aria-controls="panel-chat" aria-selected="true" data-t="tab.chat"></button>
       <button type="button" role="tab" id="tab-data" aria-controls="panel-data" aria-selected="false" data-t="tab.data"></button>
     </div>
-    <div role="tabpanel" id="panel-chat" aria-labelledby="tab-chat"><p class="empty" data-t="chat.empty"></p></div>
+    <div role="tabpanel" id="panel-chat" aria-labelledby="tab-chat">
+      <div class="card" id="setup">
+        <h2 data-t="setup.heading"></h2>
+        <ol class="steps">
+          <li id="step-llm">
+            <h3 data-t="llm.heading"></h3>
+            <p class="muted" data-t="llm.intro"></p>
+            <form id="llm-form">
+              <div class="row">
+                <label class="field"><span data-t="llm.provider"></span><select id="llm-provider"></select></label>
+                <label class="field"><span data-t="llm.model"></span><select id="llm-model"></select></label>
+              </div>
+              <p class="muted" id="llm-experimental" data-t="llm.experimental_note" hidden></p>
+              <button type="submit" data-t="llm.save"></button>
+            </form>
+            <p id="llm-status"></p>
+          </li>
+          <li id="step-key" hidden>
+            <p id="key-status"></p>
+            <button type="button" id="setup-keys" data-t="setup.manage_keys"></button>
+          </li>
+          <li id="step-notice" hidden>
+            <p id="notice-status"></p>
+            <button type="button" class="primary" id="notice-show" data-t="setup.notice_show"></button>
+          </li>
+        </ol>
+        <p id="setup-ready" class="muted" hidden></p>
+      </div>
+      <p class="empty" data-t="chat.empty"></p>
+    </div>
     <div role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden><p class="empty" data-t="data.empty"></p></div>
   </section>
 </main>
+<dialog id="engine-dialog" aria-labelledby="dialog-heading">
+  <form method="dialog" id="dialog-form">
+    <h2 id="dialog-heading" data-t="dialog.heading"></h2>
+    <p class="muted" data-t="dialog.note"></p>
+    <pre id="dialog-message"></pre>
+    <div id="dialog-fields"></div>
+    <div class="row">
+      <button type="submit" class="primary" id="dialog-accept" data-t="dialog.accept"></button>
+      <button type="button" id="dialog-decline" data-t="dialog.decline"></button>
+      <button type="button" id="dialog-close" data-t="dialog.close"></button>
+    </div>
+  </form>
+</dialog>
 <footer id="version"></footer>
 <script id="data" type="application/json">{{data}}</script>
 <script nonce="{{nonce}}">
@@ -139,6 +235,12 @@ let version = "";
 let summary = null;   // the found-summary line, as {key, values}, redrawn in a new language
 let message = null;   // the message line, as {key, values, ok}
 let found = [];
+let providers = [];
+let keys = null;      // {file, unlocked, set: {provider: bool} or null}
+let llm = null;       // the open Workspace's provider, model, notice and key, or null
+let minimum = 8;      // the shortest password the key file takes
+let dialog = null;    // the engine's dialog waiting for the Analyst
+let lastAnswer = null;
 
 function t(key, values) {
   const text = DATA.strings[language][key] ?? DATA.strings.en[key] ?? key;
@@ -180,6 +282,219 @@ function drawText() {
   $("found-summary").textContent = summary ? t(summary.key, summary.values) : "";
   drawFound();
   drawMessage();
+  drawKeys();
+  drawSetup();
+}
+
+function providerOf(id) { return providers.find((p) => p.id === id) || null; }
+
+function providerLabel(provider) {
+  return provider.status === "experimental" ? t("llm.experimental", {label: provider.label}) : provider.label;
+}
+
+function modelOf(provider, id) { return provider ? provider.models.find((m) => m.id === id) || null : null; }
+
+function drawKeys() {
+  $("keys-create-hint").textContent = t("keys.create_hint", {minimum});
+  const state = keys || {file: false, unlocked: false, set: null};
+  $("keys-create").hidden = state.file;
+  $("keys-unlock").hidden = !state.file || state.unlocked;
+  $("keys-unlocked").hidden = !state.unlocked;
+  const list = $("key-list");
+  list.replaceChildren();
+  if (!state.unlocked) return;
+  for (const provider of providers) {
+    const isSet = !!state.set[provider.id];
+    const item = document.createElement("li");
+    const head = document.createElement("div");
+    head.className = "head";
+    const name = document.createElement("strong");
+    name.textContent = providerLabel(provider);
+    const status = document.createElement("span");
+    status.className = "muted";
+    status.textContent = t(isSet ? "keys.set" : "keys.not_set");
+    head.append(name, status);
+    const row = document.createElement("div");
+    row.className = "row";
+    const input = document.createElement("input");
+    input.type = "password";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = t("keys.placeholder");
+    input.setAttribute("aria-label", providerLabel(provider) + " · " + t("keys.placeholder"));
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "primary";
+    save.textContent = t(isSet ? "keys.replace" : "keys.save");
+    save.addEventListener("click", () => attempt(async () => {
+      const result = await call("keys-set", {provider: provider.id, key: input.value});
+      input.value = "";
+      if (result.error) return keysFailed(result);
+      takeKeys(result);
+      say("keys.saved", {provider: provider.label}, true);
+    }));
+    row.append(input, save);
+    if (isSet) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = t("keys.remove");
+      remove.addEventListener("click", () => attempt(async () => {
+        const result = await call("keys-remove", {provider: provider.id});
+        if (result.error) return keysFailed(result);
+        takeKeys(result);
+        say("keys.removed", {provider: provider.label}, true);
+      }));
+      row.append(remove);
+    }
+    item.append(head, row);
+    list.append(item);
+  }
+}
+
+function keysFailed(result) {
+  if (result.error === "wrong_password") return say("keys.wrong_password");
+  if (result.error === "password_short") return say("keys.password_short", {minimum: result.minimum});
+  if (result.error === "password_mismatch") return say("keys.password_mismatch");
+  if (result.error === "key_empty") return say("keys.key_empty");
+  if (result.error === "keys_locked") { keys = {...(keys || {}), unlocked: false, set: null}; drawText(); return say("keys.locked"); }
+  return say("keys.failed", {reason: result.reason || result.error});
+}
+
+function takeKeys(result) {
+  if (result.keys) keys = result.keys;
+  if ("llm" in result) llm = result.llm;
+  drawText();
+}
+
+function showKeys(shown) {
+  $("keys-panel").hidden = !shown;
+  $("keys-open").hidden = shown;
+  if (shown) $("keys-panel").scrollIntoView({block: "start"});
+}
+
+function drawProviders() {
+  const select = $("llm-provider");
+  const chosen = select.value || (llm && llm.provider) || (providers[0] && providers[0].id);
+  select.replaceChildren();
+  for (const provider of providers) {
+    const option = document.createElement("option");
+    option.value = provider.id;
+    option.textContent = providerLabel(provider);
+    select.append(option);
+  }
+  if (chosen) select.value = chosen;
+  drawModels();
+}
+
+function drawModels() {
+  const provider = providerOf($("llm-provider").value);
+  const select = $("llm-model");
+  const chosen = select.value;
+  select.replaceChildren();
+  for (const model of provider ? provider.models : []) {
+    const option = document.createElement("option");
+    option.value = model.id;
+    option.textContent = model.label;
+    select.append(option);
+  }
+  if (modelOf(provider, chosen)) select.value = chosen;
+  else if (llm && llm.provider === (provider && provider.id) && llm.model) select.value = llm.model;
+  $("llm-experimental").hidden = !provider || provider.status !== "experimental";
+}
+
+function chosenNames() {
+  const provider = llm && llm.chosen ? providerOf(llm.provider) : null;
+  const model = modelOf(provider, llm && llm.model);
+  return {provider, model, vendor: llm && llm.vendor};
+}
+
+function drawSetup() {
+  const {provider, model, vendor} = chosenNames();
+  $("llm-status").textContent = provider && model ? t("llm.saved", {model: model.label, vendor}) : t("llm.none");
+  $("step-llm").className = provider ? "done" : "todo";
+  $("step-key").hidden = !provider;
+  $("step-notice").hidden = !provider;
+  $("setup-ready").hidden = !(llm && llm.ready);
+  if (!provider) return;
+  const keyState = llm.key_set === null ? "setup.keys_locked" : llm.key_set ? "setup.key_set" : "setup.key_missing";
+  $("key-status").textContent = t(keyState, {provider: provider.label});
+  $("step-key").className = llm.key_set ? "done" : "todo";
+  $("notice-status").textContent = t(llm.notice_acknowledged ? "setup.notice_done" : "setup.notice_needed", {vendor});
+  $("notice-show").hidden = llm.notice_acknowledged;
+  $("step-notice").className = llm.notice_acknowledged ? "done" : "todo";
+  $("setup-ready").textContent = model ? t("setup.ready", {model: model.label, vendor}) : "";
+}
+
+function drawDialog() {
+  const box = $("engine-dialog");
+  if (!dialog) { if (box.open) box.close(); return; }
+  $("dialog-message").textContent = dialog.message;
+  const fields = $("dialog-fields");
+  fields.replaceChildren();
+  for (const field of dialog.fields) {
+    const id = "dialog-field-" + field.name;
+    const wrapper = document.createElement("div");
+    const label = document.createElement("label");
+    label.htmlFor = id;
+    const input = document.createElement("input");
+    input.id = id;
+    input.name = field.name;
+    if (field.type === "boolean") {
+      wrapper.className = "check";
+      input.type = "checkbox";
+      input.checked = field.default === true;
+      label.textContent = field.title;
+      wrapper.append(input, label);
+    } else {
+      wrapper.className = "field";
+      input.type = "text";
+      input.value = field.default ?? "";
+      label.textContent = field.title;
+      wrapper.append(label, input);
+    }
+    if (field.description) {
+      const help = document.createElement("span");
+      help.className = "muted";
+      help.textContent = field.description;
+      wrapper.append(help);
+    }
+    fields.append(wrapper);
+  }
+  if (!box.open) box.showModal();
+}
+
+function dialogContent() {
+  const content = {};
+  for (const field of dialog.fields) {
+    const input = $("dialog-field-" + field.name);
+    content[field.name] = field.type === "boolean" ? input.checked : input.value;
+  }
+  return content;
+}
+
+// What a call to the engine came back with: its next dialog, or the end of the call.
+function engineStep(result) {
+  if ("llm" in result) llm = result.llm;
+  dialog = result.dialog || null;
+  drawDialog();
+  if (result.error === "no_dialog") {
+    say("dialog.gone");
+  } else if (!dialog && result.error) {
+    const declined = lastAnswer === "decline" || lastAnswer === "cancel";
+    if (declined) say("setup.notice_declined", {vendor: chosenNames().vendor});
+    else say("error.engine", {reason: result.error});
+  }
+  drawSetup();
+}
+
+async function answerDialog(action) {
+  if (!dialog) return;
+  const content = action === "accept" ? dialogContent() : {};
+  const id = dialog.id;
+  lastAnswer = action;
+  dialog = null;
+  drawDialog();
+  engineStep(await call("dialog", {id, action, content}));
 }
 
 function drawLanguages() {
@@ -228,7 +543,8 @@ function drawFound() {
   $("create-existing").hidden = found.length === 0;
 }
 
-function showWorkspace(workspace) {
+function showWorkspace(workspace, choice) {
+  if (choice !== undefined) { llm = choice; drawProviders(); drawSetup(); }
   $("picker").hidden = !!workspace;
   $("workspace").hidden = !workspace;
   $("current").hidden = !workspace;
@@ -261,7 +577,7 @@ async function openWorkspace(path) {
   const result = await call("open", {workspace: path});
   if (result.error === "not_a_workspace") { say("workspace.not_a_workspace", {path}); return; }
   say(null);
-  showWorkspace(result.workspace);
+  showWorkspace(result.workspace, result.llm);
 }
 
 function selectTab(name) {
@@ -290,13 +606,13 @@ $("create-form").addEventListener("submit", (event) => {
     if (result.error === "nested") return say("create.nested", {path: result.path});
     if (result.error) return say("error.generic", {reason: result.reason || result.error});
     if (result.created) say(null); else say("create.already_exists", {path: result.workspace.workspace}, true);
-    showWorkspace(result.workspace);
+    showWorkspace(result.workspace, result.llm);
   });
 });
 
 $("change").addEventListener("click", () => attempt(async () => {
   await call("close");
-  showWorkspace(null);
+  showWorkspace(null, null);
   await look($("folder").value);
 }));
 
@@ -318,6 +634,74 @@ $("shortcut-decline").addEventListener("click", () => attempt(async () => {
   $("shortcut").hidden = true;
 }));
 
+$("keys-open").addEventListener("click", () => showKeys(true));
+$("setup-keys").addEventListener("click", () => showKeys(true));
+$("keys-back").addEventListener("click", () => { showKeys(false); say(null); });
+
+$("keys-create").addEventListener("submit", (event) => {
+  event.preventDefault();
+  attempt(async () => {
+    const result = await call("keys-create", {password: $("keys-new-password").value, repeat: $("keys-repeat").value});
+    if (result.error === "keys_exist") { takeKeys(result); return; }
+    if (result.error) return keysFailed(result);
+    $("keys-new-password").value = "";
+    $("keys-repeat").value = "";
+    say(null);
+    takeKeys(result);
+  });
+});
+
+$("keys-unlock").addEventListener("submit", (event) => {
+  event.preventDefault();
+  attempt(async () => {
+    const result = await call("keys-unlock", {password: $("keys-password").value});
+    $("keys-password").value = "";
+    if (result.error) return keysFailed(result);
+    say(null);
+    takeKeys(result);
+  });
+});
+
+$("keys-forget").addEventListener("click", () => attempt(async () => {
+  const result = await call("keys-forget", {confirm: true});
+  $("keys-forgot").open = false;
+  takeKeys(result);
+  say("keys.forgotten", {}, true);
+}));
+
+$("keys-lock").addEventListener("click", () => attempt(async () => takeKeys(await call("keys-lock"))));
+
+$("llm-provider").addEventListener("change", drawModels);
+
+$("llm-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  attempt(async () => {
+    const result = await call("llm", {provider: $("llm-provider").value, model: $("llm-model").value});
+    if (result.error) return say("error.generic", {reason: result.error});
+    llm = result.llm;
+    const {model, vendor} = chosenNames();
+    say(result.vendor_changed ? "llm.vendor_changed" : "llm.saved", {model: model ? model.label : "", vendor}, true);
+    drawSetup();
+  });
+});
+
+$("notice-show").addEventListener("click", () => attempt(async () => {
+  lastAnswer = null;
+  say(null);
+  engineStep(await call("notice"));
+}));
+
+$("dialog-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  attempt(() => answerDialog("accept"));
+});
+$("dialog-decline").addEventListener("click", () => attempt(() => answerDialog("decline")));
+$("dialog-close").addEventListener("click", () => attempt(() => answerDialog("cancel")));
+$("engine-dialog").addEventListener("cancel", (event) => {
+  event.preventDefault();
+  attempt(() => answerDialog("cancel"));
+});
+
 $("tab-chat").addEventListener("click", () => selectTab("chat"));
 $("tab-data").addEventListener("click", () => selectTab("data"));
 
@@ -331,8 +715,15 @@ attempt(async () => {
   $("browse").hidden = !state.can_pick_folder;
   $("shortcut").hidden = !state.shortcut.offer;
   $("folder").value = state.folder;
+  providers = state.providers;
+  keys = state.keys;
+  minimum = state.keys.minimum || minimum;
+  llm = state.llm;
+  dialog = state.dialog;
+  drawProviders();
   drawText();
-  if (state.workspace) showWorkspace(state.workspace);
+  drawDialog();
+  if (state.workspace) showWorkspace(state.workspace, state.llm);
   else await look(state.folder);
 });
 </script>
