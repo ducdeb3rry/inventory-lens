@@ -12,9 +12,15 @@ dependencies = [
     "openpyxl>=3.1,<4",
 ]
 
+[project.optional-dependencies]
+# The desktop app (ADR-0009): its native window. Its web server, Starlette on uvicorn, comes
+# with the MCP SDK. The engine and the plugin never install this extra.
+app = ["pywebview==6.2.1"]
+
 [project.scripts]
 inventory-lens-mcp = "inventory_lens.server:main"
 inventory-lens-weekly-check = "inventory_lens.weekly_check:main"
+inventory-lens-app = "inventory_lens.app.main:main"
 
 [dependency-groups]
 dev = [
@@ -24,6 +30,7 @@ dev = [
     "types-openpyxl>=3.1.5.20261017",
     "claude-agent-sdk==0.2.189",  # bundles Claude Code CLI 2.1.332
     "litellm==1.110.2",
+    "inventory-lens[app]",  # so mypy and the tests see the app's window library
 ]
 
 [build-system]
@@ -36,7 +43,8 @@ packages = ["src/inventory_lens"]
 [tool.uv]
 # Rebuild whenever the engine source or the Defaults change, not only when pyproject.toml
 # does, so `uvx --from <checkout>` and `uv sync` never run stale code or stale Defaults.
-cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }, { file = "src/**/*.yaml" }]
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }, { file = "src/**/*.yaml" },
+              { file = "src/**/*.html" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

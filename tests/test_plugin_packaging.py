@@ -41,6 +41,8 @@ def test_the_wheel_carries_the_defaults_and_the_server_entry_point(wheel: Path) 
     assert "inventory_lens/defaults/base.yaml" in names
     assert "inventory-lens-mcp = inventory_lens.server:main" in entry_points
     assert "inventory-lens-weekly-check = inventory_lens.weekly_check:main" in entry_points
+    assert "inventory-lens-app = inventory_lens.app.main:main" in entry_points
+    assert "inventory_lens/app/page.html" in names
     assert wheel.name.startswith(f"inventory_lens-{manifest['version']}-")
 
 
