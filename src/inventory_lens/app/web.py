@@ -397,8 +397,8 @@ def _open_workspace(state: AppState) -> Workspace | None:
 
 def _llm_state(state: AppState) -> dict[str, Any] | None:
     """The open Workspace's provider and model, whether its notice is acknowledged for that
-    vendor, whether that provider's key is set (None while the keys are locked), and whether
-    all three are done, which the chat needs."""
+    vendor, whether that provider's key is set (None while the key file is locked), and
+    whether all three are done, which the chat needs."""
     opened = _open_workspace(state)
     if opened is None:
         return None
@@ -408,7 +408,7 @@ def _llm_state(state: AppState) -> dict[str, Any] | None:
                 "status": None, "notice_acknowledged": False, "key_set": None,
                 "ready": False}
     provider, model = chosen
-    key_set: bool | None = None
+    key_set: bool | None = None if state.key_store.exists else False
     if state.key_store.unlocked:
         try:
             key_set = state.key_store.status().get(provider.id, False)

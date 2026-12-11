@@ -23,7 +23,8 @@ body { margin: 0; background: var(--bg); color: var(--text);
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 12px 20px;
   background: var(--surface); border-bottom: 1px solid var(--line); }
 header h1 { margin: 0; font-size: 18px; font-weight: 600; }
-#current { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; color: var(--muted); }
+#current { display: flex; align-items: center; gap: 8px; flex: 1 1 260px; min-width: 0; color: var(--muted); }
+#keys-open { flex-shrink: 0; white-space: nowrap; }
 #current strong { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #current button { flex-shrink: 0; white-space: nowrap; }
 .spacer { flex: 1; }
@@ -134,9 +135,11 @@ dialog form { display: grid; gap: 12px; padding: 18px; }
     <div id="keys-unlocked" hidden>
       <p class="muted" data-t="keys.unlocked"></p>
       <ul id="key-list"></ul>
-      <button type="button" id="keys-lock" data-t="keys.lock"></button>
     </div>
-    <p><button type="button" id="keys-back" data-t="keys.back"></button></p>
+    <div class="row">
+      <button type="button" id="keys-back" data-t="keys.back"></button>
+      <button type="button" id="keys-lock" data-t="keys.lock" hidden></button>
+    </div>
   </section>
   <section id="picker">
     <div class="card">
@@ -241,6 +244,7 @@ let llm = null;       // the open Workspace's provider, model, notice and key, o
 let minimum = 8;      // the shortest password the key file takes
 let dialog = null;    // the engine's dialog waiting for the Analyst
 let lastAnswer = null;
+let currentWorkspace = null;
 
 function t(key, values) {
   const text = DATA.strings[language][key] ?? DATA.strings.en[key] ?? key;
@@ -300,6 +304,7 @@ function drawKeys() {
   $("keys-create").hidden = state.file;
   $("keys-unlock").hidden = !state.file || state.unlocked;
   $("keys-unlocked").hidden = !state.unlocked;
+  $("keys-lock").hidden = !state.unlocked;
   const list = $("key-list");
   list.replaceChildren();
   if (!state.unlocked) return;
@@ -369,7 +374,8 @@ function takeKeys(result) {
 function showKeys(shown) {
   $("keys-panel").hidden = !shown;
   $("keys-open").hidden = shown;
-  if (shown) $("keys-panel").scrollIntoView({block: "start"});
+  if (shown) { $("picker").hidden = true; $("workspace").hidden = true; }
+  else showWorkspace(currentWorkspace);
 }
 
 function drawProviders() {
@@ -545,6 +551,8 @@ function drawFound() {
 
 function showWorkspace(workspace, choice) {
   if (choice !== undefined) { llm = choice; drawProviders(); drawSetup(); }
+  currentWorkspace = workspace;
+  if (!$("keys-panel").hidden) return;
   $("picker").hidden = !!workspace;
   $("workspace").hidden = !workspace;
   $("current").hidden = !workspace;
