@@ -103,6 +103,10 @@ ENGLISH: dict[str, str] = {
     "workspace.step_reached": "Step reached",
     "workspace.open": "Open",
     "workspace.not_a_workspace": "There is no Workspace at {path}.",
+    "workspace.launch_refused": (
+        "Inventory Lens was asked to open {path}, but there is no Workspace in that "
+        "folder, so nothing was opened. Choose a Workspace below."
+    ),
     "workspace.current": "Workspace",
     "workspace.change": "Change Workspace",
 
@@ -224,6 +228,7 @@ ENGLISH: dict[str, str] = {
     "dialog.cancel": "Cancel",
     "dialog.asked_chat": "Asked in the chat.",
     "dialog.asked_page": "Asked when you set up the LLM.",
+    "dialog.asked_weekly": "Asked when you set or removed the Weekly Check on the Data tab.",
     "dialog.gone": "That dialog is no longer open.",
     "error.engine": "Inventory Lens refused: {reason}",
 
@@ -313,6 +318,39 @@ ENGLISH: dict[str, str] = {
         "The Weekly Check runs engine {recorded_version}, and this is {running_version}. "
         "Setting the Weekly Check again, with your Confirmation, makes it run this one."
     ),
+    "data.weekly.intro": (
+        "Once a week, on Windows, the Weekly Check looks in the Export Folder for your "
+        "newer exports and measures them; nothing changes until you confirm. When it "
+        "finds something it notifies you, and if this app's Start-menu shortcut is there, "
+        "clicking the notification opens this Workspace here."
+    ),
+    "data.weekly.day": "Day",
+    "data.weekly.time": "Time",
+    "data.weekly.set": "Set the Weekly Check…",
+    "data.weekly.change": "Change the Weekly Check…",
+    "data.weekly.remove": "Remove the Weekly Check…",
+    "data.weekly.set_note": (
+        "Inventory Lens then shows you in a dialog below exactly what it will set or "
+        "remove; only your Confirmation there changes anything."
+    ),
+    "data.weekly.windows_only": "The Weekly Check can only be set on Windows.",
+    "data.weekly.answer_card": (
+        "Inventory Lens is waiting for your answer in the dialog below."
+    ),
+    "data.weekly.saved": "The Weekly Check is set.",
+    "data.weekly.removed": "The Weekly Check is removed.",
+    "data.weekly.declined": "Nothing changed: the Weekly Check was not confirmed.",
+    "data.weekly.busy": "Answer the dialog that is already open first.",
+    "data.weekly.folder_missing": "Give the Export Folder first.",
+    "data.weekly.task_found": "Scheduled task on this computer",
+    "data.weekly.task_missing": (
+        "The Weekly Check's scheduled task is not on this computer. Setting the Weekly "
+        "Check again, with your Confirmation, creates it."
+    ),
+    "data.weekly.history": "Weekly Checks so far",
+    "data.weekly.column.checked_at": "Checked at",
+    "data.weekly.column.files": "Files",
+    "data.weekly.column.notification": "Notification",
     "data.day.monday": "Monday",
     "data.day.tuesday": "Tuesday",
     "data.day.wednesday": "Wednesday",
@@ -567,6 +605,10 @@ VIETNAMESE: dict[str, str] = {
     "workspace.step_reached": "Bước đã đến",
     "workspace.open": "Mở",
     "workspace.not_a_workspace": "Không có Workspace nào tại {path}.",
+    "workspace.launch_refused": (
+        "Inventory Lens được yêu cầu mở {path}, nhưng thư mục đó không có Workspace nào, "
+        "nên không mở gì cả. Hãy chọn một Workspace bên dưới."
+    ),
     "workspace.current": "Workspace",
     "workspace.change": "Đổi Workspace",
 
@@ -690,6 +732,9 @@ VIETNAMESE: dict[str, str] = {
     "dialog.cancel": "Hủy",
     "dialog.asked_chat": "Được hỏi trong cuộc trò chuyện.",
     "dialog.asked_page": "Được hỏi khi bạn thiết lập LLM.",
+    "dialog.asked_weekly": (
+        "Được hỏi khi bạn thiết lập hoặc gỡ bỏ kiểm tra hằng tuần ở thẻ Dữ liệu."
+    ),
     "dialog.gone": "Hộp thoại đó không còn mở.",
     "error.engine": "Inventory Lens từ chối: {reason}",
 
@@ -781,6 +826,38 @@ VIETNAMESE: dict[str, str] = {
         "tại là {running_version}. Thiết lập lại kiểm tra hằng tuần, với xác nhận của bạn, "
         "sẽ cho nó chạy phiên bản này."
     ),
+    "data.weekly.intro": (
+        "Mỗi tuần một lần, trên Windows, kiểm tra hằng tuần tìm các tệp xuất mới hơn "
+        "trong thư mục nhận tệp xuất và đo chúng; không có gì thay đổi cho đến khi bạn "
+        "xác nhận. Khi tìm thấy tệp mới, nó sẽ thông báo cho bạn, và nếu có lối tắt của "
+        "ứng dụng này trong menu Start, bấm vào thông báo sẽ mở Workspace này tại đây."
+    ),
+    "data.weekly.day": "Ngày",
+    "data.weekly.time": "Giờ",
+    "data.weekly.set": "Thiết lập kiểm tra hằng tuần…",
+    "data.weekly.change": "Thay đổi kiểm tra hằng tuần…",
+    "data.weekly.remove": "Gỡ bỏ kiểm tra hằng tuần…",
+    "data.weekly.set_note": (
+        "Sau đó Inventory Lens sẽ cho bạn thấy chính xác những gì sẽ được thiết lập hoặc "
+        "gỡ bỏ trong một hộp thoại bên dưới; chỉ khi bạn xác nhận ở đó thì mới có thay "
+        "đổi."
+    ),
+    "data.weekly.windows_only": "Chỉ có thể thiết lập kiểm tra hằng tuần trên Windows.",
+    "data.weekly.answer_card": "Inventory Lens đang chờ bạn trả lời trong hộp thoại bên dưới.",
+    "data.weekly.saved": "Đã thiết lập kiểm tra hằng tuần.",
+    "data.weekly.removed": "Đã gỡ bỏ kiểm tra hằng tuần.",
+    "data.weekly.declined": "Không có gì thay đổi: kiểm tra hằng tuần chưa được xác nhận.",
+    "data.weekly.busy": "Hãy trả lời hộp thoại đang mở trước.",
+    "data.weekly.folder_missing": "Hãy nhập thư mục nhận tệp xuất trước.",
+    "data.weekly.task_found": "Tác vụ đã lên lịch trên máy này",
+    "data.weekly.task_missing": (
+        "Không tìm thấy tác vụ đã lên lịch của kiểm tra hằng tuần trên máy này. Thiết lập "
+        "lại kiểm tra hằng tuần, với xác nhận của bạn, sẽ tạo lại tác vụ đó."
+    ),
+    "data.weekly.history": "Các lần kiểm tra hằng tuần",
+    "data.weekly.column.checked_at": "Thời điểm kiểm tra",
+    "data.weekly.column.files": "Tệp",
+    "data.weekly.column.notification": "Thông báo",
     "data.day.monday": "Thứ Hai",
     "data.day.tuesday": "Thứ Ba",
     "data.day.wednesday": "Thứ Tư",

@@ -101,7 +101,9 @@ footer { text-align: center; color: var(--muted); font-size: 13px; padding: 16px
 .confirm-card textarea { width: 100%; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; }
 .confirm-card .field { margin: 0; }
 .cards { display: grid; gap: 12px; }
-#notice-cards:not(:empty) { margin-top: 10px; }
+#notice-cards:not(:empty), #weekly-cards:not(:empty) { margin-top: 10px; }
+#weekly-form { margin-top: 12px; }
+#weekly-form .row .field { flex: 0 1 200px; }
 .check { display: flex; gap: 8px; align-items: flex-start; }
 .check input { margin-top: 4px; }
 [hidden] { display: none !important; }
@@ -288,6 +290,28 @@ footer { text-align: center; color: var(--muted); font-size: 13px; padding: 16px
         <div id="pending-cards" class="cards"></div>
       </section>
       <section class="card"><h2 data-t="data.status.heading"></h2><div id="data-status"></div></section>
+      <section class="card" id="weekly">
+        <h2 data-t="data.weekly.heading"></h2>
+        <p class="muted" data-t="data.weekly.intro"></p>
+        <div id="data-weekly"></div>
+        <form id="weekly-form" hidden>
+          <div class="field">
+            <label for="weekly-folder" data-t="data.weekly.export_folder"></label>
+            <div class="row"><input id="weekly-folder" autocomplete="off" spellcheck="false">
+              <button type="button" id="weekly-browse" data-t="workspace.browse"></button></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="weekly-day" data-t="data.weekly.day"></label><select id="weekly-day"></select></div>
+            <div class="field"><label for="weekly-time" data-t="data.weekly.time"></label><input id="weekly-time" type="time" value="08:00" required></div>
+          </div>
+          <p class="muted" data-t="data.weekly.set_note"></p>
+          <div class="row">
+            <button type="submit" class="primary" id="weekly-set"></button>
+            <button type="button" id="weekly-remove" data-t="data.weekly.remove" hidden></button>
+          </div>
+        </form>
+        <div id="weekly-cards" class="cards"></div>
+      </section>
       <section class="card"><h2 data-t="data.landscape.heading"></h2><div id="data-landscape"></div></section>
       <section class="card"><h2 data-t="data.runs.heading"></h2><div id="data-runs"></div></section>
       <section class="card"><h2 data-t="data.comparison.heading"></h2><div id="data-comparison"></div></section>
@@ -571,7 +595,7 @@ function confirmCard(dialog, place) {
                         "aria-labelledby": heading},
     el("h3", {id: heading, text: t("dialog.heading")}),
     el("p", {class: "muted", text: t("dialog.note")}),
-    place === "pending" ? el("p", {class: "muted", text: t(dialog.origin === "chat" ? "dialog.asked_chat" : "dialog.asked_page")}) : null,
+    place === "pending" ? el("p", {class: "muted", text: t(dialog.origin === "chat" ? "dialog.asked_chat" : isWeekly(dialog) ? "dialog.asked_weekly" : "dialog.asked_page")}) : null,
     el("pre", {class: "confirm-message", text: dialog.message}),
     dialog.fields.map((field, index) => cardField(dialog, field, index, place)),
     el("div", {class: "row"}, button("accept", "dialog.accept", true),
@@ -588,6 +612,11 @@ function cardIn(place, dialog) {
 
 function chatDialogs() { return dialogs.filter((dialog) => dialog.origin === "chat"); }
 
+// The cards of the Weekly Check's own calls from the Data tab (set_weekly_check and
+// remove_weekly_check, run by the page itself), drawn in the Weekly Check section.
+const WEEKLY_CALLS = ["set_weekly_check", "remove_weekly_check"];
+const isWeekly = (dialog) => dialog.origin !== "chat" && WEEKLY_CALLS.includes(dialog.call);
+
 function drawCards() {
   const open = new Set(dialogs.map((dialog) => dialog.id));
   for (const [key, node] of cardNodes) {
@@ -597,7 +626,8 @@ function drawCards() {
   $("pending-cards").replaceChildren(...dialogs.map((dialog) => cardIn("pending", dialog)));
   $("pending-empty").hidden = dialogs.length > 0;
   const page = dialogs.filter((dialog) => dialog.origin !== "chat");
-  $("notice-cards").replaceChildren(...page.map((dialog) => cardIn("setup", dialog)));
+  $("notice-cards").replaceChildren(...page.filter((dialog) => !isWeekly(dialog)).map((dialog) => cardIn("setup", dialog)));
+  $("weekly-cards").replaceChildren(...dialogs.filter(isWeekly).map((dialog) => cardIn("weekly", dialog)));
   $("notice-show").hidden = !!(llm && llm.notice_acknowledged) || page.length > 0;
   const count = $("tab-data-count");
   count.hidden = !dialogs.length;
@@ -656,7 +686,29 @@ async function answerCard(id, action) {
   const content = action === "accept" ? cardContent(dialog) : {};
   lastAnswer = action;
   removeDialog(id);
-  engineStep(await call("dialog", {id, action, content}));
+  const result = await call("dialog", {id, action, content});
+  if (isWeekly(dialog)) weeklyStep(result); else engineStep(result);
+}
+
+// What the Weekly Check's call from the Data tab came back with: the engine's dialog, as a
+// card in the Weekly Check section, or the end of the call.
+function weeklyStep(result) {
+  if ("llm" in result) llm = result.llm;
+  if (result.dialog) { addDialog(result.dialog); say("data.weekly.answer_card"); return; }
+  if (result.answered) return;
+  if (result.error === "no_dialog") { say("dialog.gone"); return; }
+  if (result.error === "engine_busy") { say("data.weekly.busy"); return; }
+  if (result.error === "folder_missing") { say("data.weekly.folder_missing"); return; }
+  if (result.error === "no_workspace") { say("workspace.not_a_workspace", {path: ""}); return; }
+  if (result.error) {
+    const declined = lastAnswer === "decline" || lastAnswer === "cancel";
+    if (declined) say("data.weekly.declined"); else say("error.engine", {reason: result.reason || result.error});
+    return;
+  }
+  if (result.result) {
+    say(result.result.removed ? "data.weekly.removed" : "data.weekly.saved", {}, true);
+    attempt(loadData);
+  }
 }
 
 function drawLanguages() {
@@ -1160,6 +1212,8 @@ $("chat-settings").addEventListener("click", () => { showSetup = !showSetup; dra
 // counted here. Nothing on this tab confirms or changes anything (ADR-0006).
 
 let view = null;
+let weeklySupported = false;  // whether this computer can schedule the Weekly Check
+const WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 
 function resetData() {
   view = {loaded: false, loading: false, error: null, workspace: null, status: null, runs: [],
@@ -1167,7 +1221,7 @@ function resetData() {
           run: null, runId: null, runError: null, runLoading: false,
           items: null, itemsError: null, itemFilters: {},
           pair: null, comparison: null, comparisonError: null, comparisonLoading: false,
-          changes: null, changesError: null, changeFilters: null};
+          changes: null, changesError: null, changeFilters: null, weekly: null};
 }
 resetData();
 
@@ -1296,10 +1350,21 @@ async function loadData() {
     view.loading = false;
     drawData();
   }
-  const work = [loadLandscape()];
+  fillWeekly();
+  const work = [loadLandscape(), loadWeekly()];
   if (view.runId) work.push(loadRun(view.runId));
   if (view.pair) work.push(loadComparison());
   await Promise.all(work);
+}
+
+async function loadWeekly() {
+  try {
+    const result = await read("weekly-check");
+    view.weekly = result.error ? null : result.weekly_check;
+  } catch (error) {
+    view.weekly = null;
+  }
+  drawWeekly();
 }
 
 async function loadLandscape() {
@@ -1389,6 +1454,7 @@ async function loadChanges(filters, page) {
 
 function drawData() {
   drawStatus();
+  drawWeekly();
   drawLandscape();
   drawRuns();
   drawComparison();
@@ -1448,17 +1514,56 @@ function drawStatus() {
     }
   }
 
-  const weekly = status.weekly_check;
-  box.append(el("h3", {text: t("data.weekly.heading")}));
-  if (!weekly) { box.append(muted(t("data.weekly.none"))); return; }
-  const last = weekly.last_check;
-  box.append(facts([
-    [t("data.weekly.export_folder"), path(weekly.export_folder)],
-    [t("data.weekly.schedule"), t("data.weekly.when", {day: named("data.day.", weekly.day), time: weekly.time})],
-    [t("data.weekly.last_check"), last ? last.checked_at : t("data.weekly.never")],
-    ...(last ? [[t("data.weekly.outcome"), outcome(last)]] : []),
-  ]));
-  if (weekly.engine_version_differs) box.append(warning(t("data.weekly.version_differs", weekly)));
+}
+
+// The Weekly Check: as open_workspace gives it, every check so far as show_weekly_check
+// gives them, and the form that asks the engine to set, change or remove it (each through
+// the engine's dialog, a card below the form).
+function drawWeekly() {
+  const box = $("data-weekly");
+  box.replaceChildren();
+  $("weekly-form").hidden = true;
+  if (view.error || !view.status) return;
+  const weekly = view.status.weekly_check;
+  const shownCheck = view.weekly;
+  if (!weekly) box.append(muted(t("data.weekly.none")));
+  else {
+    const last = weekly.last_check;
+    const found = shownCheck ? shownCheck.scheduled_task_found : null;
+    box.append(facts([
+      [t("data.weekly.export_folder"), path(weekly.export_folder)],
+      [t("data.weekly.schedule"), t("data.weekly.when", {day: named("data.day.", weekly.day), time: weekly.time})],
+      [t("data.weekly.last_check"), last ? last.checked_at : t("data.weekly.never")],
+      ...(last ? [[t("data.weekly.outcome"), outcome(last)]] : []),
+      ...(found === null ? [] : [[t("data.weekly.task_found"), yesNo(found)]]),
+    ]));
+    if (weekly.engine_version_differs) box.append(warning(t("data.weekly.version_differs", weekly)));
+    if (found === false) box.append(warning(t("data.weekly.task_missing")));
+  }
+  const checks = shownCheck ? shownCheck.checks : [];
+  if (checks.length) {
+    box.append(el("h3", {text: t("data.weekly.history")}), table(
+      [t("data.weekly.column.checked_at"), t("data.weekly.outcome"), t("data.weekly.column.files"), t("data.weekly.column.notification")],
+      checks.slice().reverse().map((check) => [check.checked_at, outcome(check),
+        (check.files || []).map((file) => file.file + " (" + file.outcome + ")").join(", "),
+        check.notification || ""])));
+  }
+  if (!weeklySupported) { box.append(muted(t("data.weekly.windows_only"))); return; }
+  const day = $("weekly-day");
+  const chosen = day.value;
+  day.replaceChildren(...WEEK.map((code) => el("option", {value: code, text: named("data.day.", code)})));
+  day.value = chosen || "monday";
+  $("weekly-set").textContent = t(weekly ? "data.weekly.change" : "data.weekly.set");
+  $("weekly-remove").hidden = !weekly;
+  $("weekly-form").hidden = false;
+}
+
+// The form starts from the Weekly Check as set, or from Monday at 08:00.
+function fillWeekly() {
+  const weekly = view.status && view.status.weekly_check;
+  $("weekly-folder").value = weekly ? weekly.export_folder : "";
+  $("weekly-day").value = weekly ? weekly.day : "monday";
+  $("weekly-time").value = weekly ? weekly.time : "08:00";
 }
 
 function outcome(check) {
@@ -1669,6 +1774,27 @@ function drawChanges() {
 
 $("data-refresh").addEventListener("click", () => attempt(loadData));
 
+$("weekly-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  attempt(async () => {
+    lastAnswer = null;
+    say(null);
+    weeklyStep(await call("weekly-check-set", {export_folder: $("weekly-folder").value,
+                                                day: $("weekly-day").value, time: $("weekly-time").value}));
+  });
+});
+
+$("weekly-remove").addEventListener("click", () => attempt(async () => {
+  lastAnswer = null;
+  say(null);
+  weeklyStep(await call("weekly-check-remove"));
+}));
+
+$("weekly-browse").addEventListener("click", () => attempt(async () => {
+  const result = await call("pick-folder", {folder: $("weekly-folder").value});
+  if (result.folder) $("weekly-folder").value = result.folder;
+}));
+
 drawLanguages();
 drawText();
 attempt(async () => {
@@ -1677,6 +1803,8 @@ attempt(async () => {
   language = state.language;
   $("language").value = language;
   $("browse").hidden = !state.can_pick_folder;
+  $("weekly-browse").hidden = !state.can_pick_folder;
+  weeklySupported = !!state.weekly_check_supported;
   $("shortcut").hidden = !state.shortcut.offer;
   $("folder").value = state.folder;
   providers = state.providers;
@@ -1686,8 +1814,16 @@ attempt(async () => {
   dialogs = state.dialogs || [];
   drawProviders();
   drawText();
-  if (state.workspace) showWorkspace(state.workspace, state.llm);
-  else await look(state.folder);
+  // Started on a Workspace (`--workspace`, as the Weekly Check's notification starts the
+  // app): its Data tab first, where the measurements waiting are; the chat as usual.
+  const launch = state.launch;
+  if (state.workspace) {
+    showWorkspace(state.workspace, state.llm);
+    if (launch && launch.opened) selectTab("data");
+  } else {
+    await look(state.folder);
+    if (launch && !launch.opened) say("workspace.launch_refused", {path: launch.workspace});
+  }
 });
 </script>
 </body>

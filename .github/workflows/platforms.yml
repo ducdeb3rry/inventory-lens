@@ -7,7 +7,9 @@ name: Platforms
 # Check, as set_weekly_check does (tests/test_scheduled_task_windows.py). It also starts the
 # desktop app from the wheel, headless, the way the Analyst starts it (`uvx --from
 # "inventory-lens[app]==<v>" inventory-lens-app`, tests/test_app_packaging.py), and on Windows
-# creates, reads back and deletes a real app shortcut (tests/test_app_shortcut_windows.py).
+# creates, reads back and deletes a real app shortcut, writes from it the shortcut the Weekly
+# Check's notification opens the app on a Workspace with, and has Windows read that
+# notification's toast (tests/test_app_shortcut_windows.py).
 # Release runs it before publishing (workflow_call). The full Seam 1 suite on Windows is the
 # costly part of a private repository's Actions allowance, so it runs on release and by hand only.
 on:
@@ -19,6 +21,8 @@ on:
       - src/inventory_lens/server.py
       - src/inventory_lens/scheduling.py
       - src/inventory_lens/weekly_check.py
+      - src/inventory_lens/notifications.py
+      - src/inventory_lens/app_launch.py
       - src/inventory_lens/app/**
       - tests/test_plugin_packaging.py
       - tests/test_scheduled_task_windows.py
