@@ -2260,72 +2260,113 @@ def found_workspace(workspace: Workspace) -> dict[str, Any]:
             "workspace": str(workspace.root), "organization": None,
             "last_activity": workspace.last_activity, "data_sources": [],
             "progress": None, "step_reached": f"Unreadable: {error}",
+            "step_reached_code": [{"code": "unreadable", "values": {"problem": str(error)}}],
             "weekly_check": None, "data_updates_waiting": [], "new_exports_not_confirmed": [],
         }
+    parts = _step_parts(progress, stale=bool(plan and plan.get("stale")), update=update,
+                        waiting=waiting, not_confirmed=not_confirmed, weekly=weekly)
     return {
         "workspace": str(workspace.root),
         "organization": organization,
         "last_activity": workspace.last_activity,
         "data_sources": sources,
         "progress": progress,
-        "step_reached": _step_reached(progress, stale=bool(plan and plan.get("stale")),
-                                      update=update, waiting=waiting,
-                                      not_confirmed=not_confirmed, weekly=weekly),
+        "step_reached": ", ".join(text for _, _, text in parts),
+        "step_reached_code": step_reached_code(parts),
         "weekly_check": weekly,
         "data_updates_waiting": waiting,
         "new_exports_not_confirmed": not_confirmed,
     }
 
 
-def _step_reached(
+def step_reached_code(parts: list[tuple[str, dict[str, Any], str]]) -> list[dict[str, Any]]:
+    """The step reached as codes the desktop app can translate: one `{"code", "values"}`
+    per part of the English sentence, in its order. `values` holds what the part's text
+    names (counts, files, Data Sources)."""
+    return [{"code": code, "values": values} for code, values, _ in parts]
+
+
+# Every code the engine can report in `step_reached_code`; the app has a string for each.
+STEP_CODES = (
+    "unreadable",
+    "data_update_confirmed", *(f"to_do_again.{step}" for step in TO_DO_AGAIN),
+    "notice_not_acknowledged", "no_data_source", "field_mapping_not_confirmed",
+    "data_landscape_not_confirmed", "discovery_not_complete", "discovery_complete",
+    "segmentation_plan.draft", "segmentation_plan.confirmed", "segmentation_plan.other",
+    "stale_plan", "segmentation_runs", "waiting.weekly_check", "waiting.measure_data_update",
+    "exports_not_confirmed", "engine_version_differs",
+)
+
+
+def _step_parts(
     progress: dict[str, Any], *, stale: bool, update: dict[str, Any] | None = None,
     waiting: list[dict[str, Any]] | None = None,
     not_confirmed: list[dict[str, Any]] | None = None,
     weekly: dict[str, Any] | None = None,
-) -> str:
+) -> list[tuple[str, dict[str, Any], str]]:
+    """The step reached as parts: a code, the values its text names, and its English text.
+    The sentence `step_reached` is the texts joined; the codes are the same logic's."""
+    parts: list[tuple[str, dict[str, Any], str]] = []
     if update is not None:
         names = " and ".join(entry["data_source"] for entry in update["data_sources"])
         steps = [step["step"] for step in update["to_do_again"] if not step["done"]]
-        parts = [f"Data Update of {names} confirmed",
-                 *([TO_DO_AGAIN[steps[0]][1]] if steps else [])]
+        parts.append(("data_update_confirmed", {"data_sources": names},
+                      f"Data Update of {names} confirmed"))
+        if steps:
+            parts.append((f"to_do_again.{steps[0]}", {}, TO_DO_AGAIN[steps[0]][1]))
     elif not progress["notice_acknowledged"]:
-        parts = ["Workspace created, notice not yet acknowledged"]
+        parts.append(("notice_not_acknowledged", {},
+                      "Workspace created, notice not yet acknowledged"))
     elif not progress["data_sources_registered"]:
-        parts = ["Notice acknowledged, no Data Source registered yet"]
+        parts.append(("no_data_source", {}, "Notice acknowledged, no Data Source registered yet"))
     elif not progress["field_mapping_confirmed"]:
         count = progress["data_sources_registered"]
-        parts = [f"{count} Data Source{'s' if count != 1 else ''} registered, Field Mapping "
-                 "not yet confirmed"]
+        parts.append(("field_mapping_not_confirmed", {"count": count},
+                      f"{count} Data Source{'s' if count != 1 else ''} registered, Field "
+                      "Mapping not yet confirmed"))
     elif not progress["data_landscape_confirmed"]:
-        parts = ["Field Mapping confirmed, Data Landscape not yet confirmed"]
+        parts.append(("data_landscape_not_confirmed", {},
+                      "Field Mapping confirmed, Data Landscape not yet confirmed"))
     elif not progress["discovery_complete"]:
-        parts = ["Data Landscape confirmed, Discovery not yet complete"]
+        parts.append(("discovery_not_complete", {},
+                      "Data Landscape confirmed, Discovery not yet complete"))
     else:
-        parts = ["Discovery complete"]
+        parts.append(("discovery_complete", {}, "Discovery complete"))
         plan = progress["segmentation_plan"]
         if plan is not None:
-            parts.append({"draft": "Segmentation Plan drafted",
-                          "confirmed": "Segmentation Plan confirmed"}.get(
-                              plan, f"Segmentation Plan {plan}"))
+            text = {"draft": "Segmentation Plan drafted",
+                    "confirmed": "Segmentation Plan confirmed"}.get(
+                        plan, f"Segmentation Plan {plan}")
+            parts.append((f"segmentation_plan.{plan}" if plan in ("draft", "confirmed")
+                          else "segmentation_plan.other", {"status": plan}, text))
             if stale:
-                parts.append("a Stale Plan")
+                parts.append(("stale_plan", {}, "a Stale Plan"))
     runs = progress["segmentation_runs"]
     if runs:
-        parts.append(f"{runs} Segmentation Run{'s' if runs != 1 else ''}")
+        parts.append(("segmentation_runs", {"count": runs},
+                      f"{runs} Segmentation Run{'s' if runs != 1 else ''}"))
     for measured_by, how in ((MEASURED_BY_WEEKLY_CHECK, "measured by the Weekly Check"),
                              ("measure_data_update", "measured")):
         files = list(dict.fromkeys(entry["file"] for entry in waiting or []
                                    if entry["measured_by"] == measured_by))
         if files:
-            parts.append(f"{' and '.join(files)} {how}, waiting for Confirmation")
+            joined = " and ".join(files)
+            parts.append((f"waiting.{measured_by}", {"files": joined},
+                          f"{joined} {how}, waiting for Confirmation"))
     for exports in not_confirmed or []:
         if exports["more_than_one"]:
-            parts.append(f"{len(exports['files'])} new exports for {exports['data_source']} "
-                         "not yet confirmed")
+            count = len(exports["files"])
+            parts.append(("exports_not_confirmed",
+                          {"count": count, "data_source": exports["data_source"]},
+                          f"{count} new exports for {exports['data_source']} "
+                          "not yet confirmed"))
     if weekly is not None and weekly["engine_version_differs"]:
-        parts.append(f"the Weekly Check runs engine {weekly['recorded_version']}, this is "
-                     f"{weekly['running_version']}")
-    return ", ".join(parts)
+        parts.append(("engine_version_differs",
+                      {"recorded_version": weekly["recorded_version"],
+                       "running_version": weekly["running_version"]},
+                      f"the Weekly Check runs engine {weekly['recorded_version']}, this is "
+                      f"{weekly['running_version']}"))
+    return parts
 
 
 # --- Confirmation through the engine's dialogs (ADR-0006) -------------------------------------

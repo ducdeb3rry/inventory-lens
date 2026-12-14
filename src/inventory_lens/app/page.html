@@ -670,6 +670,21 @@ function drawLanguages() {
   select.value = language;
 }
 
+// A Workspace's step reached in the app's language, from the engine's step codes. A code the
+// app has no string for shows the engine's English text instead, for the whole sentence.
+function stepReached(workspace) {
+  const parts = workspace.step_reached_code;
+  if (!Array.isArray(parts) || parts.length === 0) return workspace.step_reached;
+  const texts = [];
+  for (const part of parts) {
+    const values = part.values || {};
+    const key = "step." + part.code + (values.count === 1 && ("step." + part.code + ".one") in DATA.strings.en ? ".one" : "");
+    if (!(key in DATA.strings.en)) return workspace.step_reached;
+    texts.push(t(key, values));
+  }
+  return texts.join(", ");
+}
+
 function entry(label, value) {
   const term = document.createElement("dt");
   term.textContent = t(label);
@@ -687,7 +702,7 @@ function drawFound() {
     const details = document.createElement("dl");
     details.append(
       ...entry("workspace.organization", workspace.organization || t("workspace.organization_unknown")),
-      ...entry("workspace.step_reached", workspace.step_reached),
+      ...entry("workspace.step_reached", stepReached(workspace)),
       ...entry("workspace.last_activity", workspace.last_activity || t("workspace.last_activity_none")),
     );
     const path = document.createElement("div");
@@ -717,7 +732,7 @@ function showWorkspace(workspace, choice) {
   $("current").hidden = !workspace;
   if (workspace) {
     $("current-name").textContent = workspace.organization || workspace.workspace;
-    $("current-name").title = workspace.workspace + " · " + workspace.step_reached;
+    $("current-name").title = workspace.workspace + " · " + stepReached(workspace);
   }
   chatChanged();
 }
@@ -1404,7 +1419,7 @@ function drawStatus() {
   const plan = status.segmentation_plan;
   box.append(facts([
     [t("workspace.organization"), found.organization || t("workspace.organization_unknown")],
-    [t("workspace.step_reached"), found.step_reached],
+    [t("workspace.step_reached"), stepReached(found)],
     [t("workspace.last_activity"), found.last_activity || t("workspace.last_activity_none")],
     [t("data.status.notice"), yesNo(status.notice_acknowledged)],
     [t("data.status.output_language"), status.output_language
