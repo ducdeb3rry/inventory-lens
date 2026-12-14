@@ -1,8 +1,8 @@
 """The text of the app's own screens, in English and Vietnamese, all of it in this file for
 review. Each key in VIETNAMESE translates the same key in ENGLISH. Workspace names, folder
 paths are shown as they are, and so is what the engine reports in its own words, except a
-Workspace's step reached, which the app translates from the engine's step codes (#101). Analyst, Workspace, Look-back Window, Lifecycle Class, New and Obsolete stay in
-English in Vietnamese text, as in the workbooks' Glossary Sheet.
+Workspace's step reached, which the app translates from the engine's step codes (#101). Analyst, Workspace, Field Mapping, Look-back Window, Lifecycle Class,
+New and Obsolete stay in English in Vietnamese text, as in the workbooks' Glossary Sheet.
 
 `{name}` marks a value the page fills in, and must appear in both languages."""
 
@@ -16,7 +16,8 @@ DEFAULT_LANGUAGE = "en"
 
 # Terms that stay in English in the Vietnamese text (CONTEXT.md, the issue's decisions).
 KEPT_IN_ENGLISH = (
-    "Analyst", "Workspace", "Look-back Window", "Lifecycle Class", "New", "Obsolete",
+    "Analyst", "Workspace", "Field Mapping", "Look-back Window", "Lifecycle Class", "New",
+    "Obsolete",
 )
 
 ENGLISH: dict[str, str] = {
@@ -829,7 +830,7 @@ VIETNAMESE: dict[str, str] = {
     "data.landscape.heading": "Tóm tắt bức tranh dữ liệu",
     "data.landscape.measuring": "Đang đo bức tranh dữ liệu…",
     "data.landscape.not_yet": (
-        "Chưa có tóm tắt bức tranh dữ liệu: cách ánh xạ các cột dữ liệu chưa được xác nhận."
+        "Chưa có tóm tắt bức tranh dữ liệu: Field Mapping chưa được xác nhận."
     ),
     "data.landscape.unavailable": "Hiện không thể đo bức tranh dữ liệu: {reason}",
     "data.landscape.parts": "Các phần của mô hình dữ liệu chuẩn",
@@ -989,7 +990,7 @@ VIETNAMESE: dict[str, str] = {
     "step.unreadable": "Không đọc được: {problem}",
     "step.data_update_confirmed": "Đã xác nhận cập nhật dữ liệu của {data_sources}",
     "step.to_do_again.profile_data_source": "Cần lập hồ sơ dữ liệu lại",
-    "step.to_do_again.confirm_field_mapping": "Cần xác nhận lại ánh xạ cột",
+    "step.to_do_again.confirm_field_mapping": "Cần xác nhận lại Field Mapping",
     "step.to_do_again.confirm_ved_classes": "Cần xác nhận nhóm VED của các mặt hàng mới",
     "step.to_do_again.confirm_data_landscape": "Cần xác nhận lại bức tranh dữ liệu",
     "step.to_do_again.complete_discovery": "Cần hoàn tất lại giai đoạn tìm hiểu dữ liệu",
@@ -998,13 +999,13 @@ VIETNAMESE: dict[str, str] = {
     "step.notice_not_acknowledged": "Đã tạo Workspace, chưa đồng ý với thông báo",
     "step.no_data_source": "Đã đồng ý với thông báo, chưa đăng ký nguồn dữ liệu nào",
     "step.field_mapping_not_confirmed": (
-        "Đã đăng ký {count} nguồn dữ liệu, chưa xác nhận ánh xạ cột"
+        "Đã đăng ký {count} nguồn dữ liệu, chưa xác nhận Field Mapping"
     ),
     "step.field_mapping_not_confirmed.one": (
-        "Đã đăng ký 1 nguồn dữ liệu, chưa xác nhận ánh xạ cột"
+        "Đã đăng ký 1 nguồn dữ liệu, chưa xác nhận Field Mapping"
     ),
     "step.data_landscape_not_confirmed": (
-        "Đã xác nhận ánh xạ cột, chưa xác nhận bức tranh dữ liệu"
+        "Đã xác nhận Field Mapping, chưa xác nhận bức tranh dữ liệu"
     ),
     "step.discovery_not_complete": (
         "Đã xác nhận bức tranh dữ liệu, chưa hoàn tất giai đoạn tìm hiểu dữ liệu"
