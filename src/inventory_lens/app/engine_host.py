@@ -1,17 +1,25 @@
 """The app as the engine's host: it runs engine tools and shows the engine's dialogs in the
-page, so the Analyst's answer goes from the page to the engine, never through an LLM
-(ADR-0006).
+page as Confirm cards, so the Analyst's answer goes from the page to the engine, never through
+an LLM (ADR-0006).
 
 The engine is started in-process for the Workspace's LLM vendor (`create_server(vendor)`), so
 its notice names that vendor. A tool call that asks for the Analyst's Confirmation pauses on
 the engine's dialog: the page is given the dialog exactly as the engine wrote it, and the call
-carries on only once the Analyst answers it there (accept, decline or close). The model never
+carries on only once the Analyst answers it there (accept, decline or cancel). The model never
 sees the dialog or the answer, only the tool's result.
 
-`Dialogs` holds the one dialog waiting for the Analyst, for every engine the app runs: the
+`Dialogs` holds every dialog the engine is waiting on now, for every engine the app runs: the
 one `EngineHost` starts for a call the page makes itself (asking for the notice, from the
-setup card) and the one the chat's agent loop talks to (agent.py). `EngineHost`'s engine
-logs nothing to `llm_log.jsonl`, since what it returns goes to the page, not to an LLM.
+setup card) and the one the chat's agent loop talks to (agent.py). The page shows each as a
+Confirm card, where it was asked and under Pending Confirmations, and it is answered once,
+by its id. `EngineHost`'s engine logs nothing to `llm_log.jsonl`, since what it returns goes
+to the page, not to an LLM.
+
+Both shapes of the engine's dialog reach `Dialogs.ask` the same way: the official MCP client
+answers protocol 2026-07-28's input-required results and the older `elicitation/create`
+requests through one elicitation callback. A dialog the card cannot show as the engine meant
+it (URL mode, or a field that is not a tick box or a line of text) is refused loudly with
+`UnknownDialog`: never shown half, and never answered as if the Analyst had closed it.
 """
 
 from __future__ import annotations
@@ -24,15 +32,57 @@ from typing import Any
 
 from mcp import Client
 from mcp.client.context import ClientRequestContext
-from mcp.types import ElicitRequestParams, ElicitResult
+from mcp.types import ElicitRequestFormParams, ElicitRequestParams, ElicitResult, ErrorData
 
 from inventory_lens import server as engine
 
 ACTIONS = ("accept", "decline", "cancel")
+# Where a dialog was asked: by the chat's engine, or by a call the page made itself.
+CHAT = "chat"
+PAGE = "page"
+FIELD_TYPES = ("boolean", "string")
+# The longest text the Analyst can give in a text field.
+MAX_TEXT = 20_000
+# The JSON-RPC error code for a dialog the app refuses to show (invalid params).
+INVALID_PARAMS = -32602
 
 
 def _text(result: Any) -> str:
     return " ".join(getattr(block, "text", "") for block in result.content)
+
+
+class UnknownDialog(Exception):
+    """A dialog the app cannot show as a Confirm card."""
+
+
+def form_of(params: ElicitRequestParams) -> tuple[str, dict[str, Any]]:
+    """The engine's message and its form's fields, or UnknownDialog when the dialog is not
+    one a Confirm card shows as the engine meant it: form mode, a message, and fields that
+    are each a tick box (boolean) or a line of text (string, with no list of choices)."""
+    if not isinstance(params, ElicitRequestFormParams):
+        raise UnknownDialog(f"the engine asked for a dialog in {getattr(params, 'mode', None)!r} "
+                            "mode; the app shows only form dialogs")
+    if not isinstance(params.message, str) or not params.message.strip():
+        raise UnknownDialog("the engine's dialog has no message")
+    raw = params.requested_schema
+    if not isinstance(raw, dict) or raw.get("type", "object") != "object" \
+            or not isinstance(raw.get("properties", {}), dict):
+        raise UnknownDialog("the engine's dialog has no form the app can show")
+    fields: dict[str, Any] = {}
+    for name, spec in (raw.get("properties") or {}).items():
+        spec = dict(spec) if isinstance(spec, dict) else None
+        if spec is None or spec.get("type") not in FIELD_TYPES or any(
+                key in spec for key in ("enum", "oneOf", "anyOf", "enumNames", "items")):
+            raise UnknownDialog(f"the engine's dialog has a field {name!r} that is neither a "
+                                "tick box nor a line of text")
+        fields[str(name)] = spec
+    return params.message, {**raw, "properties": fields}
+
+
+def refusal(error: UnknownDialog) -> ErrorData:
+    """What the engine is told when the app refuses its dialog."""
+    return ErrorData(code=INVALID_PARAMS, message=(
+        f"The Inventory Lens app cannot show this dialog: {error}. Nothing was confirmed."))
 
 
 @dataclass
@@ -41,9 +91,12 @@ class _Dialog:
     message: str
     schema: dict[str, Any]
     answer: asyncio.Future[ElicitResult]
+    origin: str
+    tool: str | None = None  # the chat's tool call that asked it, if any
 
     def shown(self) -> dict[str, Any]:
-        """The dialog as the page shows it: the engine's message and its form's fields."""
+        """The dialog as the page shows it: the engine's message exactly as it sent it, its
+        form's fields, where it was asked, and (in the chat) the tool call that asked it."""
         fields = []
         for name, spec in (self.schema.get("properties") or {}).items():
             spec = dict(spec)
@@ -51,7 +104,8 @@ class _Dialog:
                            "title": spec.get("title") or str(name),
                            "description": spec.get("description") or "",
                            "default": spec.get("default")})
-        return {"id": self.id, "message": self.message, "fields": fields}
+        return {"id": self.id, "message": self.message, "fields": fields,
+                "origin": self.origin, "tool": self.tool}
 
     def content(self, given: object) -> dict[str, Any]:
         """The Analyst's answers to the form's fields, typed as the form asks."""
@@ -63,7 +117,7 @@ class _Dialog:
             if kind == "boolean":
                 content[str(name)] = value is True
             elif value is not None:
-                content[str(name)] = str(value)
+                content[str(name)] = str(value)[:MAX_TEXT]
         return content
 
 
@@ -72,43 +126,45 @@ Shown = Callable[[dict[str, Any]], None]
 
 @dataclass
 class Dialogs:
-    """The engine's dialog waiting for the Analyst, if any: one at a time, whichever engine
-    the app runs asked for it."""
+    """The engine's dialogs waiting for the Analyst now, in the order they were asked,
+    whichever engine the app runs asked for them. Each is answered once, by its id, and
+    only while the engine is waiting on it."""
 
-    _dialog: _Dialog | None = None
+    _open: dict[str, _Dialog] = field(default_factory=dict)
     changed: asyncio.Event = field(default_factory=asyncio.Event)
 
-    def pending(self) -> dict[str, Any] | None:
-        """The dialog waiting for the Analyst, if any, as the page shows it."""
-        dialog = self._dialog
-        return dialog.shown() if dialog is not None and not dialog.answer.done() else None
+    def pending(self, origin: str | None = None) -> list[dict[str, Any]]:
+        """The dialogs waiting for the Analyst (those asked from `origin`, if given), as the
+        page shows them."""
+        return [dialog.shown() for dialog in self._open.values()
+                if not dialog.answer.done() and origin in (None, dialog.origin)]
 
-    async def ask(self, params: ElicitRequestParams,
-                  on_shown: Shown | None = None) -> ElicitResult:
-        """Show the engine's dialog to the Analyst and wait for their answer. Another dialog
-        already waiting is closed first (as if the Analyst closed it)."""
-        earlier = self._dialog
-        if earlier is not None and not earlier.answer.done():
-            earlier.answer.set_result(ElicitResult(action="cancel"))
+    def origin_of(self, dialog_id: object) -> str | None:
+        dialog = self._open.get(dialog_id) if isinstance(dialog_id, str) else None
+        return dialog.origin if dialog is not None and not dialog.answer.done() else None
+
+    async def ask(self, params: ElicitRequestParams, on_shown: Shown | None = None, *,
+                  origin: str = PAGE, tool: str | None = None) -> ElicitResult:
+        """Show the engine's dialog to the Analyst and wait for their answer. UnknownDialog
+        when it is not a dialog a Confirm card can show."""
+        message, schema = form_of(params)
         answer: asyncio.Future[ElicitResult] = asyncio.get_running_loop().create_future()
-        dialog = _Dialog(secrets.token_urlsafe(12), params.message,
-                         dict(getattr(params, "requested_schema", {}) or {}), answer)
-        self._dialog = dialog
+        dialog = _Dialog(secrets.token_urlsafe(12), message, schema, answer, origin, tool)
+        self._open[dialog.id] = dialog
         self.changed.set()
         if on_shown is not None:
             on_shown(dialog.shown())
         try:
             return await answer
         finally:
-            if self._dialog is dialog:
-                self._dialog = None
+            self._open.pop(dialog.id, None)
             self.changed.set()
 
     def answer(self, dialog_id: object, action: object, content: object) -> str | None:
         """The Analyst's answer to the dialog `dialog_id`, from the page: None once given to
         the engine, else why not (`no_dialog`, `bad_answer`)."""
-        dialog = self._dialog
-        if dialog is None or dialog.id != dialog_id or dialog.answer.done():
+        dialog = self._open.get(dialog_id) if isinstance(dialog_id, str) else None
+        if dialog is None or dialog.answer.done():
             return "no_dialog"
         if action not in ACTIONS:
             return "bad_answer"
@@ -119,11 +175,12 @@ class Dialogs:
             dialog.answer.set_result(ElicitResult(action=action))  # type: ignore[arg-type]
         return None
 
-    def close(self) -> None:
-        """Close the waiting dialog, as if the Analyst closed it."""
-        dialog = self._dialog
-        if dialog is not None and not dialog.answer.done():
-            dialog.answer.set_result(ElicitResult(action="cancel"))
+    def close(self, origin: str | None = None) -> None:
+        """Close the waiting dialogs (those asked from `origin`, if given), as if the
+        Analyst cancelled them."""
+        for dialog in list(self._open.values()):
+            if origin in (None, dialog.origin) and not dialog.answer.done():
+                dialog.answer.set_result(ElicitResult(action="cancel"))
 
 
 @dataclass
@@ -135,8 +192,9 @@ class EngineHost:
     _task: asyncio.Task[dict[str, Any]] | None = None
 
     def pending(self) -> dict[str, Any] | None:
-        """The dialog waiting for the Analyst, if any, as the page shows it."""
-        return self.dialogs.pending()
+        """The dialog the page's own call is waiting on, if any, as the page shows it."""
+        waiting = self.dialogs.pending(PAGE)
+        return waiting[0] if waiting else None
 
     @property
     def running(self) -> bool:
@@ -175,8 +233,11 @@ class EngineHost:
         return {"result": dict(result.structured_content or {})}
 
     async def _elicit(self, context: ClientRequestContext,
-                      params: ElicitRequestParams) -> ElicitResult:
-        return await self.dialogs.ask(params)
+                      params: ElicitRequestParams) -> ElicitResult | ErrorData:
+        try:
+            return await self.dialogs.ask(params, origin=PAGE)
+        except UnknownDialog as error:
+            return refusal(error)
 
     async def next(self) -> dict[str, Any]:
         """Where the page's call is: its dialog, once it asks one, or its end."""

@@ -94,10 +94,14 @@ footer { text-align: center; color: var(--muted); font-size: 13px; padding: 16px
 #key-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; }
 #key-list li { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg); }
 #key-list .head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
-dialog { border: 1px solid var(--line); border-radius: 10px; padding: 0; background: var(--surface); color: var(--text); width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
-dialog form { display: grid; gap: 12px; padding: 18px; }
-#dialog-message { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 50vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 12px; background: var(--bg); }
+.confirm-card { display: grid; gap: 10px; border: 1px solid var(--accent); border-left-width: 4px; border-radius: 8px; padding: 14px 16px; background: var(--surface); min-width: 0; }
+.confirm-card h3 { margin: 0; }
+.confirm-card p { margin: 0; }
+.confirm-message { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 50vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 12px; background: var(--bg); }
+.confirm-card textarea { width: 100%; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; }
+.confirm-card .field { margin: 0; }
+.cards { display: grid; gap: 12px; }
+#notice-cards:not(:empty) { margin-top: 10px; }
 .check { display: flex; gap: 8px; align-items: flex-start; }
 .check input { margin-top: 4px; }
 [hidden] { display: none !important; }
@@ -219,7 +223,7 @@ dialog form { display: grid; gap: 12px; padding: 18px; }
   <section id="workspace" hidden>
     <div role="tablist">
       <button type="button" role="tab" id="tab-chat" aria-controls="panel-chat" aria-selected="true" data-t="tab.chat"></button>
-      <button type="button" role="tab" id="tab-data" aria-controls="panel-data" aria-selected="false" data-t="tab.data"></button>
+      <button type="button" role="tab" id="tab-data" aria-controls="panel-data" aria-selected="false"><span data-t="tab.data"></span><span class="tag" id="tab-data-count" hidden></span></button>
     </div>
     <div role="tabpanel" id="panel-chat" aria-labelledby="tab-chat">
       <div class="card" id="setup">
@@ -245,6 +249,7 @@ dialog form { display: grid; gap: 12px; padding: 18px; }
           <li id="step-notice" hidden>
             <p id="notice-status"></p>
             <button type="button" class="primary" id="notice-show" data-t="setup.notice_show"></button>
+            <div id="notice-cards" class="cards"></div>
           </li>
         </ol>
         <p id="setup-ready" class="muted" hidden></p>
@@ -278,7 +283,9 @@ dialog form { display: grid; gap: 12px; padding: 18px; }
       </div>
       <section class="card" id="pending">
         <h2 data-t="data.pending.heading"></h2>
-        <p class="muted" data-t="data.pending.empty"></p>
+        <p class="muted" data-t="data.pending.intro"></p>
+        <p class="muted" id="pending-empty" data-t="data.pending.empty"></p>
+        <div id="pending-cards" class="cards"></div>
       </section>
       <section class="card"><h2 data-t="data.status.heading"></h2><div id="data-status"></div></section>
       <section class="card"><h2 data-t="data.landscape.heading"></h2><div id="data-landscape"></div></section>
@@ -287,19 +294,6 @@ dialog form { display: grid; gap: 12px; padding: 18px; }
     </div>
   </section>
 </main>
-<dialog id="engine-dialog" aria-labelledby="dialog-heading">
-  <form method="dialog" id="dialog-form">
-    <h2 id="dialog-heading" data-t="dialog.heading"></h2>
-    <p class="muted" data-t="dialog.note"></p>
-    <pre id="dialog-message"></pre>
-    <div id="dialog-fields"></div>
-    <div class="row">
-      <button type="submit" class="primary" id="dialog-accept" data-t="dialog.accept"></button>
-      <button type="button" id="dialog-decline" data-t="dialog.decline"></button>
-      <button type="button" id="dialog-close" data-t="dialog.close"></button>
-    </div>
-  </form>
-</dialog>
 <footer id="version"></footer>
 <script id="data" type="application/json">{{data}}</script>
 <script nonce="{{nonce}}">
@@ -316,7 +310,9 @@ let providers = [];
 let keys = null;      // {file, unlocked, set: {provider: bool} or null}
 let llm = null;       // the open Workspace's provider, model, notice and key, or null
 let minimum = 8;      // the shortest password the key file takes
-let dialog = null;    // the engine's dialog waiting for the Analyst
+let dialogs = [];     // the engine's dialogs waiting for the Analyst now, each a Confirm card
+const drafts = {};    // what the Analyst has entered on each card so far, by dialog id
+let cardNodes = new Map();  // each card drawn, by place and dialog id
 let lastAnswer = null;
 let currentWorkspace = null;
 
@@ -364,6 +360,9 @@ function drawText() {
   drawKeys();
   drawSetup();
   drawChat();
+  cardNodes.forEach((node) => node.remove());
+  cardNodes = new Map();
+  drawCards();
 }
 
 function providerOf(id) { return providers.find((p) => p.id === id) || null; }
@@ -503,7 +502,7 @@ function drawSetup() {
   $("key-status").textContent = t(keyState, {provider: provider.label});
   $("step-key").className = llm.key_set ? "done" : "todo";
   $("notice-status").textContent = t(llm.notice_acknowledged ? "setup.notice_done" : "setup.notice_needed", {vendor});
-  $("notice-show").hidden = llm.notice_acknowledged;
+  $("notice-show").hidden = llm.notice_acknowledged || dialogs.some((open) => open.origin !== "chat");
   $("step-notice").className = llm.notice_acknowledged ? "done" : "todo";
   $("setup-ready").textContent = model ? t("setup.ready", {model: model.label, vendor}) : "";
 }
@@ -515,64 +514,133 @@ function afterSetup() {
   drawChat();
 }
 
-function drawDialog() {
-  const box = $("engine-dialog");
-  if (!dialog) { if (box.open) box.close(); return; }
-  $("dialog-message").textContent = dialog.message;
-  const fields = $("dialog-fields");
-  fields.replaceChildren();
-  for (const field of dialog.fields) {
-    const id = "dialog-field-" + field.name;
-    const wrapper = document.createElement("div");
-    const label = document.createElement("label");
-    label.htmlFor = id;
-    const input = document.createElement("input");
-    input.id = id;
-    input.name = field.name;
-    if (field.type === "boolean") {
-      wrapper.className = "check";
-      input.type = "checkbox";
-      input.checked = field.default === true;
-      label.textContent = field.title;
-      wrapper.append(input, label);
-    } else {
-      wrapper.className = "field";
-      input.type = "text";
-      input.value = field.default ?? "";
-      label.textContent = field.title;
-      wrapper.append(label, input);
-    }
-    if (field.description) {
-      const help = document.createElement("span");
-      help.className = "muted";
-      help.textContent = field.description;
-      wrapper.append(help);
-    }
-    fields.append(wrapper);
-  }
-  if (!box.open) box.showModal();
+// --- Confirm cards -------------------------------------------------------------------------
+// Each dialog the engine is waiting on is shown as a Confirm card: the engine's message
+// exactly as it sent it, its form's fields, and Accept / Decline / Cancel. A chat's card is
+// drawn under the tool call that asked it, the notice's in the setup card, and every card
+// under Pending Confirmations on the Data tab. They are copies of one dialog: what the
+// Analyst enters on one shows on the others, and answering one closes them all. The answer
+// goes to the engine only (ADR-0006); the model never sees a card.
+
+function fieldValue(dialog, field) {
+  const draft = drafts[dialog.id] || {};
+  if (field.name in draft) return draft[field.name];
+  return field.type === "boolean" ? field.default === true : (field.default ?? "");
 }
 
-function dialogContent() {
+function cardContent(dialog) {
   const content = {};
-  for (const field of dialog.fields) {
-    const input = $("dialog-field-" + field.name);
-    content[field.name] = field.type === "boolean" ? input.checked : input.value;
-  }
+  for (const field of dialog.fields) content[field.name] = fieldValue(dialog, field);
   return content;
+}
+
+function cardField(dialog, field, index, place) {
+  const id = ["card", place, dialog.id, index].join("-");
+  const help = field.description ? el("span", {class: "muted", text: field.description}) : null;
+  const input = el(field.type === "boolean" ? "input" : "textarea", {id, name: field.name});
+  if (field.type === "boolean") {
+    input.type = "checkbox";
+    input.checked = fieldValue(dialog, field) === true;
+  } else {
+    input.rows = 3;
+    input.value = String(fieldValue(dialog, field));
+  }
+  input.addEventListener(field.type === "boolean" ? "change" : "input", () => {
+    const value = field.type === "boolean" ? input.checked : input.value;
+    (drafts[dialog.id] = drafts[dialog.id] || {})[field.name] = value;
+    for (const [key, node] of cardNodes) {
+      if (!key.endsWith("\u0000" + dialog.id)) continue;
+      const other = node.querySelector('[name="' + CSS.escape(field.name) + '"]');
+      if (!other || other === input) continue;
+      if (field.type === "boolean") other.checked = value; else other.value = value;
+    }
+  });
+  const label = el("label", {text: field.title});
+  label.htmlFor = id;
+  return field.type === "boolean"
+    ? el("div", {class: "check"}, input, el("span", {}, label, help ? el("br") : null, help))
+    : el("div", {class: "field"}, label, input, help);
+}
+
+function confirmCard(dialog, place) {
+  const heading = ["card", place, dialog.id, "heading"].join("-");
+  const button = (action, key, primary) => el("button", {
+    type: "button", class: primary ? "primary" : "", "data-action": action, text: t(key),
+    onclick: () => attempt(() => answerCard(dialog.id, action))});
+  return el("article", {class: "confirm-card", "data-dialog": dialog.id, "data-place": place,
+                        "aria-labelledby": heading},
+    el("h3", {id: heading, text: t("dialog.heading")}),
+    el("p", {class: "muted", text: t("dialog.note")}),
+    place === "pending" ? el("p", {class: "muted", text: t(dialog.origin === "chat" ? "dialog.asked_chat" : "dialog.asked_page")}) : null,
+    el("pre", {class: "confirm-message", text: dialog.message}),
+    dialog.fields.map((field, index) => cardField(dialog, field, index, place)),
+    el("div", {class: "row"}, button("accept", "dialog.accept", true),
+       button("decline", "dialog.decline"), button("cancel", "dialog.cancel")));
+}
+
+// The card for `dialog` in `place`, drawn once and kept, so that redrawing the chat around
+// it keeps what the Analyst entered.
+function cardIn(place, dialog) {
+  const key = place + "\u0000" + dialog.id;
+  if (!cardNodes.has(key)) cardNodes.set(key, confirmCard(dialog, place));
+  return cardNodes.get(key);
+}
+
+function chatDialogs() { return dialogs.filter((dialog) => dialog.origin === "chat"); }
+
+function drawCards() {
+  const open = new Set(dialogs.map((dialog) => dialog.id));
+  for (const [key, node] of cardNodes) {
+    if (!open.has(key.split("\u0000")[1])) { node.remove(); cardNodes.delete(key); }
+  }
+  for (const id of Object.keys(drafts)) if (!open.has(id)) delete drafts[id];
+  $("pending-cards").replaceChildren(...dialogs.map((dialog) => cardIn("pending", dialog)));
+  $("pending-empty").hidden = dialogs.length > 0;
+  const page = dialogs.filter((dialog) => dialog.origin !== "chat");
+  $("notice-cards").replaceChildren(...page.map((dialog) => cardIn("setup", dialog)));
+  $("notice-show").hidden = !!(llm && llm.notice_acknowledged) || page.length > 0;
+  const count = $("tab-data-count");
+  count.hidden = !dialogs.length;
+  count.textContent = String(dialogs.length);
+  placeChatCards();
+  drawChatStatus();
+}
+
+// Each chat card under the reply whose tool call asked it (at the end, if that reply is not
+// drawn).
+function placeChatCards() {
+  const log = $("chat-log");
+  for (const dialog of chatDialogs()) {
+    const card = cardIn("chat", dialog);
+    const chip = dialog.tool ? log.querySelector('[data-tool="' + CSS.escape(dialog.tool) + '"]') : null;
+    const reply = chip ? chip.closest(".bubble") : null;
+    if (reply) reply.after(card); else log.append(card);
+  }
+}
+
+function addDialog(dialog) {
+  if (!dialogs.some((open) => open.id === dialog.id)) dialogs.push(dialog);
+  drawCards();
+}
+
+function removeDialog(id) {
+  dialogs = dialogs.filter((open) => open.id !== id);
+  drawCards();
+}
+
+// The dialogs asked from `origin`, as the app holds them now.
+function takeDialogs(origin, list) {
+  dialogs = dialogs.filter((open) => open.origin !== origin).concat(list || []);
+  drawCards();
 }
 
 // What a call to the engine came back with: its next dialog, or the end of the call.
 function engineStep(result) {
   if ("llm" in result) llm = result.llm;
-  // The chat's dialog was answered: the chat goes on in its events, which may already have
-  // brought its next dialog.
-  if (result.answered) { afterSetup(); return; }
-  dialog = result.dialog || null;
-  drawDialog();
+  if (result.dialog) addDialog(result.dialog);
   if (result.error === "no_dialog") {
     say("dialog.gone");
-  } else if (!dialog && result.error) {
+  } else if (!result.answered && !result.dialog && result.error) {
     const declined = lastAnswer === "decline" || lastAnswer === "cancel";
     if (declined) say("setup.notice_declined", {vendor: chosenNames().vendor});
     else say("error.engine", {reason: result.error});
@@ -580,13 +648,14 @@ function engineStep(result) {
   afterSetup();
 }
 
-async function answerDialog(action) {
+// The Analyst's answer on a card: it closes the card everywhere at once, and goes to the
+// engine through the app's own call, once.
+async function answerCard(id, action) {
+  const dialog = dialogs.find((open) => open.id === id);
   if (!dialog) return;
-  const content = action === "accept" ? dialogContent() : {};
-  const id = dialog.id;
+  const content = action === "accept" ? cardContent(dialog) : {};
   lastAnswer = action;
-  dialog = null;
-  drawDialog();
+  removeDialog(id);
   engineStep(await call("dialog", {id, action, content}));
 }
 
@@ -792,25 +861,15 @@ $("notice-show").addEventListener("click", () => attempt(async () => {
   engineStep(await call("notice"));
 }));
 
-$("dialog-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  attempt(() => answerDialog("accept"));
-});
-$("dialog-decline").addEventListener("click", () => attempt(() => answerDialog("decline")));
-$("dialog-close").addEventListener("click", () => attempt(() => answerDialog("cancel")));
-$("engine-dialog").addEventListener("cancel", (event) => {
-  event.preventDefault();
-  attempt(() => answerDialog("cancel"));
-});
-
 $("tab-chat").addEventListener("click", () => selectTab("chat"));
 $("tab-data").addEventListener("click", () => selectTab("data"));
 
 // --- The Chat tab ----------------------------------------------------------------------------
 // The Workspace's model, over the engine's tools (agent.py). The page sends the Analyst's
 // message, then follows what happens as events: the reply's text as it streams, each tool
-// call and how it went, the engine's dialogs (shown in the same modal as the notice's, and
-// answered there, never by the model) and the session's estimated cost.
+// call and how it went, the engine's dialogs (each a Confirm card under the call that asked
+// it, answered there or under Pending Confirmations, never by the model) and the session's
+// estimated cost.
 
 let chat = null;        // the chat as the app holds it: {feed, cursor, busy, items, partial, cost, ...}
 let chatKey = null;     // which Workspace and model the chat drawn is for
@@ -935,6 +994,7 @@ function drawPartial() {
 function drawChatStatus() {
   const box = $("chat-status");
   let status = chatStatus;
+  if (!status && chatDialogs().length) status = {key: "chat.dialog_waiting", values: {}};
   if (!status && chat && chat.busy && !chat.partial) status = {key: "chat.working", values: {}};
   box.hidden = !status;
   box.className = status && status.failed ? "failed" : "muted";
@@ -969,6 +1029,7 @@ function drawChat() {
   const log = $("chat-log");
   const nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
   log.replaceChildren(...items.map(bubble));
+  placeChatCards();
   drawPartial();
   drawChatStatus();
   drawCost();
@@ -1001,7 +1062,7 @@ function takeChat(view) {
   chat = view;
   drawSetup();
   drawChat();
-  if (chat && chat.dialog && !dialog) { dialog = chat.dialog; drawDialog(); }
+  takeDialogs("chat", chat ? chat.dialogs : []);
   follow(++following);
 }
 
@@ -1040,10 +1101,11 @@ function applyEvent(event) {
     case "cost":
       chat.cost = event.cost; return true;
     case "dialog":
-      dialog = event.dialog; lastAnswer = null; drawDialog(); return false;
+      lastAnswer = null; addDialog(event.dialog); return false;
     case "dialog_closed":
-      if (dialog && dialog.id === event.id) { dialog = null; drawDialog(); }
-      return false;
+      removeDialog(event.id); return false;
+    case "dialog_refused":
+      chatStatus = {key: "chat.dialog_refused", values: {reason: event.reason}, failed: true}; return true;
     case "error":
       chatStatus = {key: CHAT_ERRORS[event.code] || CHAT_ERRORS.failed, values: {reason: event.reason}, failed: true};
       return true;
@@ -1621,10 +1683,9 @@ attempt(async () => {
   keys = state.keys;
   minimum = state.keys.minimum || minimum;
   llm = state.llm;
-  dialog = state.dialog;
+  dialogs = state.dialogs || [];
   drawProviders();
   drawText();
-  drawDialog();
   if (state.workspace) showWorkspace(state.workspace, state.llm);
   else await look(state.folder);
 });

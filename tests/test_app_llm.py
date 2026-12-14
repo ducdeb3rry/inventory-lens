@@ -208,7 +208,8 @@ def test_the_notice_naming_the_vendor_is_shown_in_the_engines_dialog(app: Runnin
     assert workspace in dialog["message"]
     assert [field["name"] for field in dialog["fields"]] == ["confirm"]
     assert dialog["fields"][0]["type"] == "boolean"
-    assert app.call("state")["dialog"] == dialog  # still there if the page is reloaded
+    assert app.call("state")["dialogs"] == [dialog]  # still there if the page is reloaded
+    assert dialog["origin"] == "page"
 
     answered = app.call("dialog", {"id": dialog["id"], "action": "accept",
                                    "content": {"confirm": True}})
@@ -217,7 +218,7 @@ def test_the_notice_naming_the_vendor_is_shown_in_the_engines_dialog(app: Runnin
     assert answered["llm"]["notice_acknowledged"] is True
     notice = _state_file(workspace)["notice"]
     assert (notice["vendor"], notice["confirmed_via"]) == ("Google", "elicitation")
-    assert app.call("state")["dialog"] is None
+    assert app.call("state")["dialogs"] == []
     # The app asked from its setup card, and nothing went to an LLM: the LLM log, the record
     # of what an LLM was sent, stays empty.
     assert not (Path(workspace) / "llm_log.jsonl").exists()

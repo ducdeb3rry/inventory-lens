@@ -40,6 +40,14 @@ ENGLISH: dict[str, str] = {
     "chat.send": "Send",
     "chat.stop": "Stop",
     "chat.working": "Inventory Lens is working…",
+    "chat.dialog_waiting": (
+        "A dialog is waiting for your answer below. Only you can answer it: the LLM cannot "
+        "see it or press it."
+    ),
+    "chat.dialog_refused": (
+        "Inventory Lens asked for a dialog this app cannot show, so nothing was confirmed: "
+        "{reason}"
+    ),
     "chat.retry": "{vendor} is busy. Trying again in {seconds} seconds…",
     "chat.stopped": "Stopped.",
     "chat.limit": (
@@ -213,7 +221,9 @@ ENGLISH: dict[str, str] = {
     ),
     "dialog.accept": "Accept",
     "dialog.decline": "Decline",
-    "dialog.close": "Close without answering",
+    "dialog.cancel": "Cancel",
+    "dialog.asked_chat": "Asked in the chat.",
+    "dialog.asked_page": "Asked when you set up the LLM.",
     "dialog.gone": "That dialog is no longer open.",
     "error.engine": "Inventory Lens refused: {reason}",
 
@@ -234,7 +244,11 @@ ENGLISH: dict[str, str] = {
     "data.next": "Next page",
 
     "data.pending.heading": "Pending Confirmations",
-    "data.pending.empty": "Confirmations waiting for you will be listed here in a later version.",
+    "data.pending.intro": (
+        "What Inventory Lens is waiting for you to confirm now. Answering a card here also "
+        "closes it in the chat."
+    ),
+    "data.pending.empty": "Nothing is waiting for your Confirmation.",
 
     "data.status.heading": "Workspace status",
     "data.status.notice": "Notice about what is sent to the LLM acknowledged",
@@ -486,6 +500,14 @@ VIETNAMESE: dict[str, str] = {
     "chat.send": "Gửi",
     "chat.stop": "Dừng",
     "chat.working": "Inventory Lens đang làm việc…",
+    "chat.dialog_waiting": (
+        "Một hộp thoại đang chờ bạn trả lời ở bên dưới. Chỉ bạn mới trả lời được: LLM không "
+        "thấy và không thể bấm vào hộp thoại này."
+    ),
+    "chat.dialog_refused": (
+        "Inventory Lens yêu cầu một hộp thoại mà ứng dụng không hiển thị được, nên không có "
+        "gì được xác nhận: {reason}"
+    ),
     "chat.retry": "{vendor} đang bận. Sẽ thử lại sau {seconds} giây…",
     "chat.stopped": "Đã dừng.",
     "chat.limit": (
@@ -665,7 +687,9 @@ VIETNAMESE: dict[str, str] = {
     ),
     "dialog.accept": "Chấp nhận",
     "dialog.decline": "Từ chối",
-    "dialog.close": "Đóng mà không trả lời",
+    "dialog.cancel": "Hủy",
+    "dialog.asked_chat": "Được hỏi trong cuộc trò chuyện.",
+    "dialog.asked_page": "Được hỏi khi bạn thiết lập LLM.",
     "dialog.gone": "Hộp thoại đó không còn mở.",
     "error.engine": "Inventory Lens từ chối: {reason}",
 
@@ -683,9 +707,11 @@ VIETNAMESE: dict[str, str] = {
     "data.next": "Trang sau",
 
     "data.pending.heading": "Nội dung đang chờ xác nhận",
-    "data.pending.empty": (
-        "Các nội dung đang chờ bạn xác nhận sẽ được liệt kê ở đây trong một phiên bản sau."
+    "data.pending.intro": (
+        "Những gì Inventory Lens đang chờ bạn xác nhận lúc này. Trả lời một thẻ ở đây cũng "
+        "đóng thẻ đó trong cuộc trò chuyện."
     ),
+    "data.pending.empty": "Không có nội dung nào đang chờ bạn xác nhận.",
 
     "data.status.heading": "Tình trạng Workspace",
     "data.status.notice": "Đã đồng ý với thông báo về những gì được gửi cho LLM",

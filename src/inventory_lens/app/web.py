@@ -41,7 +41,7 @@ from inventory_lens.app import providers
 from inventory_lens.app import settings as app_settings
 from inventory_lens.app import shortcut, strings
 from inventory_lens.app.agent import Chat
-from inventory_lens.app.engine_host import EngineHost
+from inventory_lens.app.engine_host import PAGE, EngineHost
 from inventory_lens.errors import EngineError
 from inventory_lens.workspace import NestedWorkspaceError, Workspace
 
@@ -221,7 +221,7 @@ def _state(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
         "providers": providers.listed(),
         "keys": _keys_state(state),
         "llm": _llm_state(state),
-        "dialog": state.host.pending(),
+        "dialogs": state.host.dialogs.pending(),
     }
 
 
@@ -547,10 +547,11 @@ async def _notice(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _dialog(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
-    """The Analyst's answer, in the page, to the engine's dialog: for the page's own call
-    (the notice), where that call is next; for the chat's, `answered`, and the chat goes on
-    in its events."""
-    if state.host.running:
+    """The Analyst's answer, on a Confirm card in the page, to the engine's dialog `id`: for
+    the page's own call (the notice), where that call is next; for the chat's, `answered`,
+    and the chat goes on in its events. Each dialog is answered once: an id that is not open
+    now is refused with `no_dialog`."""
+    if state.host.running and state.host.dialogs.origin_of(body.get("id")) == PAGE:
         step = await state.host.answer(body.get("id"), body.get("action"),
                                        body.get("content"))
         return {**step, "llm": _llm_state(state)}
