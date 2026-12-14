@@ -1,8 +1,9 @@
 """The text of the app's own screens, in English and Vietnamese, all of it in this file for
 review. Each key in VIETNAMESE translates the same key in ENGLISH. Workspace names, folder
 paths are shown as they are, and so is what the engine reports in its own words, except a
-Workspace's step reached, which the app translates from the engine's step codes (#101). Analyst, Workspace, Field Mapping, Look-back Window, Lifecycle Class,
-New and Obsolete stay in English in Vietnamese text, as in the workbooks' Glossary Sheet.
+Workspace's step reached, which the app translates from the engine's step codes (#101).
+Analyst, Workspace, Field Mapping, Look-back Window, Lifecycle Class, New and Obsolete stay
+in English in Vietnamese text, as in the workbooks' Glossary Sheet.
 
 `{name}` marks a value the page fills in, and must appear in both languages."""
 
