@@ -11,8 +11,10 @@ engine's tools, in the Chat tab.
   reply included, are run on the engine in order, and each result (an engine error too) is
   returned to the model with its call's id before the model is called again.
 - Confirmation (ADR-0006): when a tool asks for the Analyst's Confirmation, the engine's
-  dialog is shown in the page and answered there. The model never sees the dialog or the
-  answer, only the tool's result.
+  dialog is shown in the page as a Confirm card, under the tool call that asked it and under
+  Pending Confirmations, and answered there. The model never sees the card or its answer,
+  only the tool's result as the engine returns it. A dialog the card cannot show is refused
+  loudly: the chat says so, and nothing is confirmed.
 - The chat is kept in the Workspace (chat_history.py) after every message, so the Analyst
   can close the app and resume. Each call's estimated cost is added to the session's, shown
   in the page and never capped (prices.py).
@@ -35,11 +37,11 @@ from typing import Any
 
 from mcp import Client, MCPError, StdioServerParameters
 from mcp.client.context import ClientRequestContext
-from mcp.types import ElicitRequestParams, ElicitResult
+from mcp.types import ElicitRequestParams, ElicitResult, ErrorData
 
 from inventory_lens.app import llm, prices
 from inventory_lens.app.chat_history import ChatSession, latest, new_id
-from inventory_lens.app.engine_host import Dialogs
+from inventory_lens.app.engine_host import CHAT, Dialogs, UnknownDialog, refusal
 
 # At most this many model calls answer one message from the Analyst, so a model that keeps
 # calling tools without end is stopped. Not a spending cap: the Analyst carries on with a
@@ -121,7 +123,7 @@ def system_prompt(instructions: str, folder: Path, workspace: Path, language: st
 
 # --- the engine ----------------------------------------------------------------------------
 
-Elicit = Callable[[ElicitRequestParams], Awaitable[ElicitResult]]
+Elicit = Callable[[ElicitRequestParams], Awaitable[ElicitResult | ErrorData]]
 
 
 class EngineUnavailable(Exception):
@@ -175,7 +177,7 @@ class Engine:
             self._client = None
 
     async def _dialog(self, context: ClientRequestContext,
-                      params: ElicitRequestParams) -> ElicitResult:
+                      params: ElicitRequestParams) -> ElicitResult | ErrorData:
         return await self._elicit(params)
 
     @property
@@ -366,6 +368,7 @@ class Turn:
     feed: Feed
     save: Callable[[], Awaitable[None]]
     partial: list[str] = field(default_factory=list)
+    running: str | None = None  # the id of the tool call running on the engine
 
     @property
     def tools(self) -> list[dict[str, Any]]:
@@ -417,7 +420,11 @@ class Turn:
             result, is_error = (f"The arguments for {name} were not a JSON object, so the "
                                 "tool was not called. Send them as a JSON object."), True
         else:
-            result, is_error = await self.engine.call(name, arguments)
+            self.running = call_id
+            try:
+                result, is_error = await self.engine.call(name, arguments)
+            finally:
+                self.running = None
         state = "error" if is_error else "done"
         self.session.add_message({"role": "tool", "tool_call_id": call_id, "content": result},
                                  tool_state=state)
@@ -490,7 +497,7 @@ class Chat:
                 "started_at": session.started_at if session is not None else None,
                 "items": shown_session(session) if session is not None else [],
                 "partial": "".join(turn.partial) if turn is not None and self.busy else "",
-                "cost": shown_cost(session), "dialog": self.dialogs.pending()}
+                "cost": shown_cost(session), "dialogs": self.dialogs.pending(CHAT)}
 
     async def send(self, workspace: Path, provider: str, vendor: str, model: str,
                    litellm_name: str, key: str, text: str, language: str) -> None:
@@ -511,17 +518,27 @@ class Chat:
         self._engine = engine
         return engine
 
-    async def _dialog(self, params: ElicitRequestParams) -> ElicitResult:
+    async def _dialog(self, params: ElicitRequestParams) -> ElicitResult | ErrorData:
+        """The chat's engine asks for the Analyst's Confirmation: the page shows the dialog
+        as a Confirm card under the tool call that asked it, and the answer goes back to the
+        engine only. A dialog the card cannot show is refused, and the chat says so."""
         shown: dict[str, Any] = {}
+        feed = self.feed
+        turn = self._turn
 
         def on_shown(dialog: dict[str, Any]) -> None:
             shown.update(dialog)
-            self.feed.emit("dialog", dialog=dialog)
+            feed.emit("dialog", dialog=dialog)
 
         try:
-            return await self.dialogs.ask(params, on_shown)
+            return await self.dialogs.ask(params, on_shown, origin=CHAT,
+                                          tool=turn.running if turn is not None else None)
+        except UnknownDialog as error:
+            feed.emit("dialog_refused", reason=str(error))
+            return refusal(error)
         finally:
-            self.feed.emit("dialog_closed", id=shown.get("id"))
+            if shown:
+                feed.emit("dialog_closed", id=shown["id"])
 
     async def _answer(self, session: ChatSession, vendor: str, model: str,
                       litellm_name: str, key: str, text: str, language: str) -> None:
@@ -541,7 +558,7 @@ class Chat:
             self._turn = turn
             await turn.run(text)
         except asyncio.CancelledError:
-            self.dialogs.close()
+            self.dialogs.close(CHAT)
             await _close_unanswered(turn, NOT_RUN, "not_run")
             feed.emit("stopped")
         except llm.ProviderError as error:

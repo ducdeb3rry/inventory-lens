@@ -452,7 +452,8 @@ def test_a_confirmation_is_asked_in_the_page_and_the_model_sees_only_the_result(
 
     def analyst(dialog: dict[str, Any]) -> dict[str, Any]:
         shown.append(dialog)
-        assert app.call("state")["dialog"] == dialog  # a reloaded page shows it too
+        assert app.call("state")["dialogs"] == [dialog]  # a reloaded page shows it too
+        assert app.call("chat")["chat"]["dialogs"] == [dialog]
         return {"action": "accept", "content": {"confirm": True}}
 
     events = until_idle(app, send(app, "Yes, confirm the mapping.")["chat"], answer=analyst)
@@ -468,7 +469,7 @@ def test_a_confirmation_is_asked_in_the_page_and_the_model_sees_only_the_result(
     for request in model.requests:
         assert dialog["message"] not in json.dumps(request)
         assert dialog["id"] not in json.dumps(request)
-    assert app.call("state")["dialog"] is None
+    assert app.call("state")["dialogs"] == []
 
 
 def test_a_declined_confirmation_reaches_the_model_as_a_refusal_and_changes_nothing(
@@ -499,7 +500,7 @@ def test_stop_ends_the_reply_and_closes_an_open_dialog(app: Running) -> None:
     use_model(app, model)
     view = send(app, "Confirm it")["chat"]
     cursor, deadline = view["cursor"], time.monotonic() + 30
-    while app.call("state")["dialog"] is None:
+    while not app.call("state")["dialogs"]:
         assert time.monotonic() < deadline, "no dialog was shown"
         time.sleep(0.1)
 
@@ -507,7 +508,7 @@ def test_stop_ends_the_reply_and_closes_an_open_dialog(app: Running) -> None:
 
     shown = app.call("chat")["chat"]
     assert shown["busy"] is False
-    assert app.call("state")["dialog"] is None
+    assert app.call("state")["dialogs"] == []
     assert [t["state"] for t in shown["items"][-1]["tools"]] == ["not_run", "not_run"]
     events = app.call("chat-events", {"feed": view["feed"], "after": cursor})["events"]
     assert "stopped" in [e["type"] for e in events]
