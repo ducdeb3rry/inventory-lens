@@ -18,8 +18,10 @@ registered Data Source, so nothing is measured twice, also when the same attachm
 saved again under another name. A file modified within `SETTLING_WINDOW` before the check
 started may still be being written by the mail rule: it is neither read nor measured, is
 recorded as not measured and so is looked at again next time. A notification that cannot be shown never fails the
-Weekly Check: why is recorded instead. It runs on any system; only scheduling it needs
-Windows.
+Weekly Check: why is recorded instead. When the Analyst has the desktop app (its Start-menu
+shortcut), clicking the notification opens the app on this Workspace (`app_launch`); else it
+opens nothing, as for an Analyst who uses only the plugin. It runs on any system; only
+scheduling it needs Windows.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from inventory_lens import data_sources, notifications
+from inventory_lens import app_launch, data_sources, notifications
 from inventory_lens.errors import EngineError
 from inventory_lens.server import measure_export
 from inventory_lens.workspace import Workspace, now
@@ -102,7 +104,7 @@ def check(workspace: Workspace) -> dict[str, Any]:
     entry.update(outcome=MEASURED if measured else NOTHING_MEASURED if files else NOTHING_NEW,
                  files=files)
     if measured:
-        entry["notification"] = _notify(workspace, measured)
+        entry.update(_notify(workspace, measured))
     workspace.record_weekly_check_run(entry)
     return entry
 
@@ -178,18 +180,25 @@ def _measure(workspace: Workspace, path: Path, fingerprint: str) -> list[dict[st
     return found
 
 
-def _notify(workspace: Workspace, measured: list[dict[str, Any]]) -> str:
+def _notify(workspace: Workspace, measured: list[dict[str, Any]]) -> dict[str, Any]:
+    """Notify the Analyst, and say how it went: `notification` (shown, not shown or failed,
+    with why) and whether clicking it opens the desktop app on this Workspace
+    (`notification_opens_app`, and when not, why: `notification_opens_nothing`)."""
     files = ", ".join(dict.fromkeys(found["file"] for found in measured))
     who = f" ({workspace.organization})" if workspace.organization else ""
     body = (f"The Weekly Check measured {files} for the Workspace at {workspace.root}{who}. "
             "Open it in Inventory Lens to look at the measurements and decide.")
+    opening = app_launch.prepare(workspace.root)
+    said: dict[str, Any] = {"notification_opens_app": opening.link is not None}
+    if opening.link is None:
+        said["notification_opens_nothing"] = opening.reason
     try:
-        notifications.notify("Inventory Lens: new data waiting", body)
+        notifications.notify("Inventory Lens: new data waiting", body, opening.link)
     except notifications.NotShown as reason:
-        return f"not shown: {reason}"
+        return {"notification": f"not shown: {reason}", **said}
     except Exception as error:  # a failed notification never fails the Weekly Check
-        return f"failed: {error}"
-    return "shown"
+        return {"notification": f"failed: {error}", **said}
+    return {"notification": "shown", **said}
 
 
 def _summary(workspace: Workspace, entry: dict[str, Any]) -> str:

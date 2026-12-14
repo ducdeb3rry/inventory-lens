@@ -6,6 +6,11 @@ the engine's dependencies on the systems that never show it. The toast is shown 
 PowerShell's own application ID, so it needs no registration. Its text is handed to the
 script in environment variables and escaped there, never written into the script.
 
+When the desktop app is available (`inventory_lens.app_launch`), the toast also opens it on
+the Workspace: clicking the toast, or its "Open in Inventory Lens" button, starts the
+shortcut whose path it is given, by a "protocol" activation of that path. Without one, the
+toast opens nothing, as it always has.
+
 A notification that cannot be shown raises; the Weekly Check records why and carries on.
 """
 
@@ -15,9 +20,12 @@ import base64
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 TITLE_VARIABLE = "INVENTORY_LENS_NOTIFICATION_TITLE"
 BODY_VARIABLE = "INVENTORY_LENS_NOTIFICATION_BODY"
+OPENS_VARIABLE = "INVENTORY_LENS_NOTIFICATION_OPENS"
+OPEN_BUTTON = "Open in Inventory Lens"
 # Windows PowerShell's application ID, under which a script may show a toast.
 APP_ID = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
 
@@ -26,8 +34,15 @@ SCRIPT = f"""$ErrorActionPreference = 'Stop'
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 $title = [System.Security.SecurityElement]::Escape($env:{TITLE_VARIABLE})
 $body = [System.Security.SecurityElement]::Escape($env:{BODY_VARIABLE})
+$launch = ''
+$actions = ''
+if ($env:{OPENS_VARIABLE}) {{
+  $opens = [System.Security.SecurityElement]::Escape($env:{OPENS_VARIABLE})
+  $launch = " activationType=`"protocol`" launch=`"$opens`""
+  $actions = "<actions><action content=`"{OPEN_BUTTON}`" activationType=`"protocol`" arguments=`"$opens`" /></actions>"
+}}
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml("<toast><visual><binding template=`"ToastGeneric`"><text>$title</text><text>$body</text></binding></visual></toast>")
+$xml.LoadXml("<toast$launch><visual><binding template=`"ToastGeneric`"><text>$title</text><text>$body</text></binding></visual>$actions</toast>")
 $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{APP_ID}').Show($toast)
 """
@@ -50,14 +65,17 @@ def run(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str
                           check=False, timeout=60)
 
 
-def notify(title: str, body: str) -> None:
+def notify(title: str, body: str, opens: Path | None = None) -> None:
     """Show the Analyst a desktop notification, or raise NotificationError saying why it
-    could not be shown."""
+    could not be shown. Clicking it starts the shortcut at `opens`, when given."""
     if not on_windows():
         raise NotShown("desktop notifications are shown on Windows only")
     encoded = base64.b64encode(SCRIPT.encode("utf-16-le")).decode("ascii")
     argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
     env = {**os.environ, TITLE_VARIABLE: title, BODY_VARIABLE: body}
+    env.pop(OPENS_VARIABLE, None)
+    if opens is not None:
+        env[OPENS_VARIABLE] = str(opens)
     try:
         result = run(argv, env)
     except (OSError, subprocess.SubprocessError) as error:

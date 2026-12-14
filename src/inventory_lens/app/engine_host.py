@@ -93,10 +93,13 @@ class _Dialog:
     answer: asyncio.Future[ElicitResult]
     origin: str
     tool: str | None = None  # the chat's tool call that asked it, if any
+    call: str | None = None  # the engine tool the page's own call runs, if any
 
     def shown(self) -> dict[str, Any]:
         """The dialog as the page shows it: the engine's message exactly as it sent it, its
-        form's fields, where it was asked, and (in the chat) the tool call that asked it."""
+        form's fields, where it was asked, in the chat the tool call that asked it, and for
+        the page's own call the engine tool it runs (`call`), so that the card is drawn
+        where the Analyst asked for it."""
         fields = []
         for name, spec in (self.schema.get("properties") or {}).items():
             spec = dict(spec)
@@ -105,7 +108,7 @@ class _Dialog:
                            "description": spec.get("description") or "",
                            "default": spec.get("default")})
         return {"id": self.id, "message": self.message, "fields": fields,
-                "origin": self.origin, "tool": self.tool}
+                "origin": self.origin, "tool": self.tool, "call": self.call}
 
     def content(self, given: object) -> dict[str, Any]:
         """The Analyst's answers to the form's fields, typed as the form asks."""
@@ -144,12 +147,13 @@ class Dialogs:
         return dialog.origin if dialog is not None and not dialog.answer.done() else None
 
     async def ask(self, params: ElicitRequestParams, on_shown: Shown | None = None, *,
-                  origin: str = PAGE, tool: str | None = None) -> ElicitResult:
+                  origin: str = PAGE, tool: str | None = None,
+                  call: str | None = None) -> ElicitResult:
         """Show the engine's dialog to the Analyst and wait for their answer. UnknownDialog
         when it is not a dialog a Confirm card can show."""
         message, schema = form_of(params)
         answer: asyncio.Future[ElicitResult] = asyncio.get_running_loop().create_future()
-        dialog = _Dialog(secrets.token_urlsafe(12), message, schema, answer, origin, tool)
+        dialog = _Dialog(secrets.token_urlsafe(12), message, schema, answer, origin, tool, call)
         self._open[dialog.id] = dialog
         self.changed.set()
         if on_shown is not None:
@@ -190,6 +194,7 @@ class EngineHost:
 
     dialogs: Dialogs = field(default_factory=Dialogs)
     _task: asyncio.Task[dict[str, Any]] | None = None
+    _tool: str | None = None
 
     def pending(self) -> dict[str, Any] | None:
         """The dialog the page's own call is waiting on, if any, as the page shows it."""
@@ -200,11 +205,17 @@ class EngineHost:
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
 
+    @property
+    def tool(self) -> str | None:
+        """The engine tool the page's call runs now, if one is running."""
+        return self._tool if self.running else None
+
     async def run(self, tool: str, arguments: dict[str, Any], vendor: str | None) -> dict[str, Any]:
         """Start `tool` on an engine for `vendor`, and return once it asks the Analyst
         something (`dialog`) or is done (`result` or `error`). While a call is running, this
         returns where that call is instead of starting another."""
         if self._task is None or self._task.done():
+            self._tool = tool
             self._task = asyncio.get_running_loop().create_task(
                 self._call(tool, arguments, vendor))
         return await self.next()
@@ -235,7 +246,7 @@ class EngineHost:
     async def _elicit(self, context: ClientRequestContext,
                       params: ElicitRequestParams) -> ElicitResult | ErrorData:
         try:
-            return await self.dialogs.ask(params, origin=PAGE)
+            return await self.dialogs.ask(params, origin=PAGE, call=self._tool)
         except UnknownDialog as error:
             return refusal(error)
 
