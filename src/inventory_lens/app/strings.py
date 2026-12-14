@@ -1,8 +1,9 @@
 """The text of the app's own screens, in English and Vietnamese, all of it in this file for
 review. Each key in VIETNAMESE translates the same key in ENGLISH. Workspace names, folder
-paths and what the engine reports (such as a Workspace's step reached, issue #101) are shown
-as they are. Analyst, Workspace, Look-back Window, Lifecycle Class, New and Obsolete stay in
-English in Vietnamese text, as in the workbooks' Glossary Sheet.
+paths are shown as they are, and so is what the engine reports in its own words, except a
+Workspace's step reached, which the app translates from the engine's step codes (#101).
+Analyst, Workspace, Field Mapping, Look-back Window, Lifecycle Class, New and Obsolete stay
+in English in Vietnamese text, as in the workbooks' Glossary Sheet.
 
 `{name}` marks a value the page fills in, and must appear in both languages."""
 
@@ -16,7 +17,8 @@ DEFAULT_LANGUAGE = "en"
 
 # Terms that stay in English in the Vietnamese text (CONTEXT.md, the issue's decisions).
 KEPT_IN_ENGLISH = (
-    "Analyst", "Workspace", "Look-back Window", "Lifecycle Class", "New", "Obsolete",
+    "Analyst", "Workspace", "Field Mapping", "Look-back Window", "Lifecycle Class", "New",
+    "Obsolete",
 )
 
 ENGLISH: dict[str, str] = {
@@ -515,6 +517,43 @@ ENGLISH: dict[str, str] = {
     "data.change.changed": "changed",
     "data.change.new": "new in the later run",
     "data.change.gone": "gone from the later run",
+
+    # A Workspace's step reached, by the code the engine reports (#101). The engine's own
+    # English sentence is shown for a code the app does not know.
+    "step.unreadable": "Unreadable: {problem}",
+    "step.data_update_confirmed": "Data Update of {data_sources} confirmed",
+    "step.to_do_again.profile_data_source": "Profiling to do again",
+    "step.to_do_again.confirm_field_mapping": "Field Mapping to confirm again",
+    "step.to_do_again.confirm_ved_classes": "VED classes of new Items to confirm",
+    "step.to_do_again.confirm_data_landscape": "Data Landscape to confirm again",
+    "step.to_do_again.complete_discovery": "Discovery to complete again",
+    "step.to_do_again.draft_segmentation_plan": "Segmentation Plan to draft again",
+    "step.to_do_again.confirm_segmentation_plan": "Segmentation Plan to confirm again",
+    "step.notice_not_acknowledged": "Workspace created, notice not yet acknowledged",
+    "step.no_data_source": "Notice acknowledged, no Data Source registered yet",
+    "step.field_mapping_not_confirmed": (
+        "{count} Data Sources registered, Field Mapping not yet confirmed"
+    ),
+    "step.field_mapping_not_confirmed.one": (
+        "1 Data Source registered, Field Mapping not yet confirmed"
+    ),
+    "step.data_landscape_not_confirmed": (
+        "Field Mapping confirmed, Data Landscape not yet confirmed"
+    ),
+    "step.discovery_not_complete": "Data Landscape confirmed, Discovery not yet complete",
+    "step.discovery_complete": "Discovery complete",
+    "step.segmentation_plan.draft": "Segmentation Plan drafted",
+    "step.segmentation_plan.confirmed": "Segmentation Plan confirmed",
+    "step.segmentation_plan.other": "Segmentation Plan {status}",
+    "step.stale_plan": "a Stale Plan",
+    "step.segmentation_runs": "{count} Segmentation Runs",
+    "step.segmentation_runs.one": "1 Segmentation Run",
+    "step.waiting.weekly_check": "{files} measured by the Weekly Check, waiting for Confirmation",
+    "step.waiting.measure_data_update": "{files} measured, waiting for Confirmation",
+    "step.exports_not_confirmed": "{count} new exports for {data_source} not yet confirmed",
+    "step.engine_version_differs": (
+        "the Weekly Check runs engine {recorded_version}, this is {running_version}"
+    ),
 }
 
 VIETNAMESE: dict[str, str] = {
@@ -869,7 +908,7 @@ VIETNAMESE: dict[str, str] = {
     "data.landscape.heading": "Tóm tắt bức tranh dữ liệu",
     "data.landscape.measuring": "Đang đo bức tranh dữ liệu…",
     "data.landscape.not_yet": (
-        "Chưa có tóm tắt bức tranh dữ liệu: cách ánh xạ các cột dữ liệu chưa được xác nhận."
+        "Chưa có tóm tắt bức tranh dữ liệu: Field Mapping chưa được xác nhận."
     ),
     "data.landscape.unavailable": "Hiện không thể đo bức tranh dữ liệu: {reason}",
     "data.landscape.parts": "Các phần của mô hình dữ liệu chuẩn",
@@ -1024,6 +1063,46 @@ VIETNAMESE: dict[str, str] = {
     "data.change.changed": "đổi nhóm",
     "data.change.new": "mới ở lần chạy sau",
     "data.change.gone": "không còn ở lần chạy sau",
+
+    # Step reached (#101).
+    "step.unreadable": "Không đọc được: {problem}",
+    "step.data_update_confirmed": "Đã xác nhận cập nhật dữ liệu của {data_sources}",
+    "step.to_do_again.profile_data_source": "Cần lập hồ sơ dữ liệu lại",
+    "step.to_do_again.confirm_field_mapping": "Cần xác nhận lại Field Mapping",
+    "step.to_do_again.confirm_ved_classes": "Cần xác nhận nhóm VED của các mặt hàng mới",
+    "step.to_do_again.confirm_data_landscape": "Cần xác nhận lại bức tranh dữ liệu",
+    "step.to_do_again.complete_discovery": "Cần hoàn tất lại giai đoạn tìm hiểu dữ liệu",
+    "step.to_do_again.draft_segmentation_plan": "Cần soạn lại kế hoạch phân nhóm",
+    "step.to_do_again.confirm_segmentation_plan": "Cần xác nhận lại kế hoạch phân nhóm",
+    "step.notice_not_acknowledged": "Đã tạo Workspace, chưa đồng ý với thông báo",
+    "step.no_data_source": "Đã đồng ý với thông báo, chưa đăng ký nguồn dữ liệu nào",
+    "step.field_mapping_not_confirmed": (
+        "Đã đăng ký {count} nguồn dữ liệu, chưa xác nhận Field Mapping"
+    ),
+    "step.field_mapping_not_confirmed.one": (
+        "Đã đăng ký 1 nguồn dữ liệu, chưa xác nhận Field Mapping"
+    ),
+    "step.data_landscape_not_confirmed": (
+        "Đã xác nhận Field Mapping, chưa xác nhận bức tranh dữ liệu"
+    ),
+    "step.discovery_not_complete": (
+        "Đã xác nhận bức tranh dữ liệu, chưa hoàn tất giai đoạn tìm hiểu dữ liệu"
+    ),
+    "step.discovery_complete": "Đã hoàn tất giai đoạn tìm hiểu dữ liệu",
+    "step.segmentation_plan.draft": "đã soạn kế hoạch phân nhóm",
+    "step.segmentation_plan.confirmed": "đã xác nhận kế hoạch phân nhóm",
+    "step.segmentation_plan.other": "kế hoạch phân nhóm: {status}",
+    "step.stale_plan": "kế hoạch đã lỗi thời",
+    "step.segmentation_runs": "{count} lần chạy phân nhóm",
+    "step.segmentation_runs.one": "1 lần chạy phân nhóm",
+    "step.waiting.weekly_check": (
+        "{files} do lần kiểm tra hằng tuần đo, đang chờ xác nhận"
+    ),
+    "step.waiting.measure_data_update": "{files} đã được đo, đang chờ xác nhận",
+    "step.exports_not_confirmed": "{count} tệp xuất mới của {data_source} chưa được xác nhận",
+    "step.engine_version_differs": (
+        "lần kiểm tra hằng tuần chạy engine {recorded_version}, hiện tại là {running_version}"
+    ),
 }
 
 TABLES: dict[str, dict[str, str]] = {"en": ENGLISH, "vi": VIETNAMESE}
