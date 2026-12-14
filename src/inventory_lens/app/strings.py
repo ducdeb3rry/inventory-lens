@@ -28,6 +28,52 @@ ENGLISH: dict[str, str] = {
     "tab.chat": "Chat",
     "tab.data": "Data",
     "chat.empty": "The chat with Inventory Lens will appear here.",
+    "chat.using": "Chat with {model} from {vendor}.",
+    "chat.settings": "LLM settings…",
+    "chat.new": "New conversation",
+    "chat.start": (
+        "Write your first message to start. Inventory Lens opens this Workspace and carries "
+        "on from where it is."
+    ),
+    "chat.resumed": "Conversation started {started}, kept in this Workspace.",
+    "chat.placeholder": "Write to Inventory Lens…",
+    "chat.send": "Send",
+    "chat.stop": "Stop",
+    "chat.working": "Inventory Lens is working…",
+    "chat.retry": "{vendor} is busy. Trying again in {seconds} seconds…",
+    "chat.stopped": "Stopped.",
+    "chat.limit": (
+        "Inventory Lens made {calls} calls for this message and stopped there. Send a message "
+        "to carry on."
+    ),
+    "chat.cost": "Estimated cost of this conversation: US${usd} ({calls} calls to {vendor}).",
+    "chat.cost_note": (
+        "Estimated from {vendor}'s list prices; your bill may differ. There is no spending "
+        "limit."
+    ),
+    "chat.cost_unpriced": "{count} calls have no known price and are not counted.",
+    "chat.tool.running": "Running {name}",
+    "chat.tool.done": "Ran {name}",
+    "chat.tool.error": "{name} was refused",
+    "chat.tool.not_run": "{name} was not run",
+    "chat.error.key": "{vendor} refused the API key. Check it under API keys. ({reason})",
+    "chat.error.quota": "{vendor} says a quota for this key is used up: {reason}",
+    "chat.error.busy": (
+        "{vendor} is still busy after several tries. Send your message again in a moment. "
+        "({reason})"
+    ),
+    "chat.error.connection": (
+        "Could not reach {vendor}. Check your internet connection and send your message "
+        "again. ({reason})"
+    ),
+    "chat.error.refused": "{vendor} refused the request: {reason}",
+    "chat.error.engine": (
+        "Inventory Lens stopped in the middle of its work: {reason}. Send your message again "
+        "to restart it."
+    ),
+    "chat.error.failed": "Something went wrong: {reason}",
+    "chat.error.chat_busy": "Inventory Lens is still answering. Wait, or stop it first.",
+    "chat.error.not_ready": "Finish the steps above before chatting.",
 
     "workspace.heading": "Open a Workspace",
     "workspace.intro": (
@@ -428,6 +474,54 @@ VIETNAMESE: dict[str, str] = {
     "tab.chat": "Trò chuyện",
     "tab.data": "Dữ liệu",
     "chat.empty": "Cuộc trò chuyện với Inventory Lens sẽ hiển thị ở đây.",
+    "chat.using": "Trò chuyện với {model} của {vendor}.",
+    "chat.settings": "Cài đặt LLM…",
+    "chat.new": "Cuộc trò chuyện mới",
+    "chat.start": (
+        "Hãy viết tin nhắn đầu tiên để bắt đầu. Inventory Lens sẽ mở Workspace này và tiếp "
+        "tục từ chỗ đang dừng."
+    ),
+    "chat.resumed": "Cuộc trò chuyện bắt đầu lúc {started}, được lưu trong Workspace này.",
+    "chat.placeholder": "Nhắn cho Inventory Lens…",
+    "chat.send": "Gửi",
+    "chat.stop": "Dừng",
+    "chat.working": "Inventory Lens đang làm việc…",
+    "chat.retry": "{vendor} đang bận. Sẽ thử lại sau {seconds} giây…",
+    "chat.stopped": "Đã dừng.",
+    "chat.limit": (
+        "Inventory Lens đã thực hiện {calls} lượt gọi cho tin nhắn này và dừng ở đó. Hãy gửi "
+        "tin nhắn để tiếp tục."
+    ),
+    "chat.cost": (
+        "Chi phí ước tính của cuộc trò chuyện này: {usd} USD ({calls} lượt gọi đến {vendor})."
+    ),
+    "chat.cost_note": (
+        "Ước tính theo bảng giá niêm yết của {vendor}; hóa đơn thực tế có thể khác. Không có "
+        "giới hạn chi tiêu."
+    ),
+    "chat.cost_unpriced": "{count} lượt gọi chưa có giá nên không được tính.",
+    "chat.tool.running": "Đang chạy {name}",
+    "chat.tool.done": "Đã chạy {name}",
+    "chat.tool.error": "{name} bị từ chối",
+    "chat.tool.not_run": "{name} không được chạy",
+    "chat.error.key": (
+        "{vendor} từ chối khóa API. Hãy kiểm tra trong mục Khóa API. ({reason})"
+    ),
+    "chat.error.quota": "{vendor} cho biết hạn mức của khóa này đã dùng hết: {reason}",
+    "chat.error.busy": (
+        "{vendor} vẫn bận sau nhiều lần thử. Hãy gửi lại tin nhắn sau ít phút. ({reason})"
+    ),
+    "chat.error.connection": (
+        "Không kết nối được với {vendor}. Hãy kiểm tra kết nối internet và gửi lại tin nhắn. "
+        "({reason})"
+    ),
+    "chat.error.refused": "{vendor} từ chối yêu cầu: {reason}",
+    "chat.error.engine": (
+        "Inventory Lens đã dừng giữa chừng: {reason}. Hãy gửi lại tin nhắn để khởi động lại."
+    ),
+    "chat.error.failed": "Đã có lỗi: {reason}",
+    "chat.error.chat_busy": "Inventory Lens vẫn đang trả lời. Hãy chờ, hoặc dừng trước.",
+    "chat.error.not_ready": "Hãy hoàn tất các bước ở trên trước khi trò chuyện.",
 
     "workspace.heading": "Mở Workspace",
     "workspace.intro": (

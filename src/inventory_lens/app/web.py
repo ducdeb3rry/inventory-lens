@@ -40,6 +40,7 @@ from inventory_lens.app import keys as key_store
 from inventory_lens.app import providers
 from inventory_lens.app import settings as app_settings
 from inventory_lens.app import shortcut, strings
+from inventory_lens.app.agent import Chat
 from inventory_lens.app.engine_host import EngineHost
 from inventory_lens.errors import EngineError
 from inventory_lens.workspace import NestedWorkspaceError, Workspace
@@ -121,8 +122,9 @@ class Guard:
 @dataclass
 class AppState:
     """What one launch of the app holds: its token and port, the Analyst's settings, their
-    key file (unlocked once per launch), the Workspace open in it, and the engine tool it
-    runs as host. `pick_folder` shows a folder dialog when there is a window."""
+    key file (unlocked once per launch), the Workspace open in it, the engine tool it runs
+    as host for the page, and the chat. `pick_folder` shows a folder dialog when there is a
+    window."""
 
     token: str
     port: int
@@ -135,8 +137,12 @@ class AppState:
     on_quit: Callable[[], None] | None = field(default=None, repr=False)
     keys: key_store.KeyStore | None = field(default=None, repr=False)
     host: EngineHost = field(default_factory=EngineHost, repr=False)
+    chat: Chat | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
+        if self.chat is None:
+            # One dialog at a time, whether the page's own call or the chat's asked for it.
+            self.chat = Chat(self.host.dialogs, self.version)
         if self.keys is None:
             folder = (self.settings_path.parent if self.settings_path is not None
                       else app_settings.folder())
@@ -146,6 +152,11 @@ class AppState:
     def key_store(self) -> key_store.KeyStore:
         assert self.keys is not None
         return self.keys
+
+    @property
+    def the_chat(self) -> Chat:
+        assert self.chat is not None
+        return self.chat
 
     @property
     def url(self) -> str:
@@ -233,7 +244,13 @@ def _find(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
             "suggested": str(Path(found["folder"]) / "inventory-lens")}
 
 
-def _open(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+async def _leave(state: AppState, workspace: str | None) -> None:
+    """Stop the chat of the Workspace open before, when another one (or none) is opened."""
+    if workspace != state.workspace:
+        await state.the_chat.reset()
+
+
+async def _open(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
     path = str(body.get("workspace") or "").strip()
     try:
         opened = _workspace(path) if path else None
@@ -241,16 +258,18 @@ def _open(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
         opened = None
     if opened is None:
         return {"error": "not_a_workspace", "path": path}
+    await _leave(state, opened["workspace"])
     state.workspace = opened["workspace"]
     return {"workspace": opened, "llm": _llm_state(state)}
 
 
-def _close(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
+async def _close(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
+    await _leave(state, None)
     state.workspace = None
     return {"workspace": None}
 
 
-def _create(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+async def _create(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
     """Create a Workspace: only ever called from the form where the Analyst asks for one,
     with the organization in their words (SKILL step 1)."""
     path = str(body.get("workspace") or "").strip()
@@ -261,6 +280,7 @@ def _create(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
         return {"error": "organization_missing"}
     existing = Workspace.find(path)
     if existing is not None:
+        await _leave(state, str(existing.root))
         state.workspace = str(existing.root)
         return {"workspace": engine.found_workspace(existing), "created": False,
                 "llm": _llm_state(state)}
@@ -268,6 +288,7 @@ def _create(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
         created = Workspace.create(path, organization)
     except NestedWorkspaceError as error:
         return {"error": "nested", "path": str(error.existing)}
+    await _leave(state, str(created.root))
     state.workspace = str(created.root)
     return {"workspace": engine.found_workspace(created), "created": True,
             "llm": _llm_state(state)}
@@ -489,7 +510,7 @@ def _llm_state(state: AppState) -> dict[str, Any] | None:
             "ready": acknowledged and key_set is True}
 
 
-def _llm(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+async def _llm(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
     """The Analyst's choice of provider and model for the open Workspace: only ever from the
     page, never from the engine's tools, so no LLM can change it. A new vendor means the
     notice is asked again, naming it."""
@@ -501,6 +522,9 @@ def _llm(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
     if chosen is None or model is None:
         return {"error": "bad_request"}
     before = providers.choice(opened.llm_choice)
+    if before is None or (before[0].id, before[1].id) != (chosen.id, model.id):
+        # A session belongs to one provider and model: stop it; a new one starts.
+        await state.the_chat.reset()
     opened.record_llm_choice(chosen.id, model.id)
     vendor_changed = before is not None and before[0].vendor != chosen.vendor
     return {"llm": _llm_state(state), "vendor_changed": vendor_changed}
@@ -523,9 +547,103 @@ async def _notice(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _dialog(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
-    """The Analyst's answer, in the page, to the engine's dialog."""
-    step = await state.host.answer(body.get("id"), body.get("action"), body.get("content"))
-    return {**step, "llm": _llm_state(state)}
+    """The Analyst's answer, in the page, to the engine's dialog: for the page's own call
+    (the notice), where that call is next; for the chat's, `answered`, and the chat goes on
+    in its events."""
+    if state.host.running:
+        step = await state.host.answer(body.get("id"), body.get("action"),
+                                       body.get("content"))
+        return {**step, "llm": _llm_state(state)}
+    refused = state.host.dialogs.answer(body.get("id"), body.get("action"),
+                                        body.get("content"))
+    if refused is not None:
+        return {"error": refused, "llm": _llm_state(state)}
+    return {"answered": True, "llm": _llm_state(state)}
+
+
+# --- the chat (agent.py): the Workspace's model over the engine's tools ---------------------
+
+# How long the page's call for new chat events waits for one before answering with none.
+EVENTS_WAIT = 25.0
+
+
+def _chat_choice(state: AppState) -> tuple[Workspace, providers.Provider,
+                                           providers.Model] | None:
+    opened = _open_workspace(state)
+    chosen = providers.choice(opened.llm_choice) if opened is not None else None
+    if opened is None or chosen is None:
+        return None
+    return opened, chosen[0], chosen[1]
+
+
+def _chat_view(state: AppState) -> dict[str, Any]:
+    found = _chat_choice(state)
+    if found is None:
+        return state.the_chat.view(None, None, None)
+    opened, provider, model = found
+    return state.the_chat.view(opened.root, provider.id, model.id)
+
+
+async def _chat(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
+    """The open Workspace's chat, as the page draws it: its latest session with the chosen
+    model (resumed from the Workspace), and where to follow its events."""
+    return {"chat": _chat_view(state), "llm": _llm_state(state)}
+
+
+async def _chat_send(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+    """The Analyst's message: the chat starts answering it, and the page follows."""
+    text = str(body.get("text") or "").strip()
+    found = _chat_choice(state)
+    llm = _llm_state(state)
+    if found is None or llm is None:
+        return {"error": "no_workspace" if state.workspace is None else "not_ready",
+                "llm": llm}
+    if not text:
+        return {"error": "message_empty"}
+    if not llm["ready"]:
+        return {"error": "keys_locked" if llm["key_set"] is None else "not_ready", "llm": llm}
+    if state.the_chat.busy:
+        return {"error": "chat_busy"}
+    opened, provider, model = found
+    try:
+        key = state.key_store.get(provider.id)
+    except key_store.KeyStoreError as error:
+        return _keys_failure(error)
+    if not key:
+        return {"error": "not_ready", "llm": llm}
+    await state.the_chat.send(opened.root, provider.id, provider.vendor, model.id,
+                              model.litellm_model, key, text, state.settings.language)
+    return {"chat": _chat_view(state)}
+
+
+async def _chat_events(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+    """The chat's events after `after`, waiting a while for one. `reset` when the chat the
+    page follows (`feed`) is no longer the one held: the page draws the chat again."""
+    chat = state.the_chat
+    feed = chat.feed
+    if body.get("feed") != feed.id:
+        return {"reset": True}
+    after = body.get("after")
+    after = after if isinstance(after, int) and not isinstance(after, bool) else 0
+    events = await feed.after(after, EVENTS_WAIT)
+    if chat.feed is not feed:
+        return {"reset": True}
+    return {"events": events, "busy": chat.busy}
+
+
+async def _chat_stop(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
+    await state.the_chat.stop()
+    return {"stopped": True}
+
+
+async def _chat_new(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
+    """A new session for the open Workspace; the one before stays in its `chat/` folder."""
+    found = _chat_choice(state)
+    if found is None:
+        return {"error": "not_ready"}
+    opened, provider, model = found
+    await state.the_chat.new_session(opened.root, provider.id, model.id)
+    return {"chat": _chat_view(state)}
 
 
 CALLS: dict[str, Handler] = {
@@ -552,6 +670,11 @@ CALLS: dict[str, Handler] = {
     "llm": _llm,
     "notice": _notice,
     "dialog": _dialog,
+    "chat": _chat,
+    "chat-send": _chat_send,
+    "chat-events": _chat_events,
+    "chat-stop": _chat_stop,
+    "chat-new": _chat_new,
 }
 
 

@@ -50,22 +50,30 @@ INSTRUCTIONS = (
 
 class EngineServer(MCPServer[Any]):
     """The engine's MCP server, for a host that sends tool results to `vendor` (None when
-    the host gives none, as the Claude Code plugin does)."""
+    the host gives none, as the Claude Code plugin does). `llm_log` says whether its
+    responses go to an LLM, and so are appended to the Workspace's LLM log."""
 
-    def __init__(self, vendor: str | None) -> None:
+    def __init__(self, vendor: str | None, llm_log: bool = True) -> None:
         super().__init__(
             "inventory-lens", instructions=INSTRUCTIONS,
             version=importlib.metadata.version("inventory-lens"),
         )
         self.vendor = vendor
+        self.llm_log = llm_log
 
 
-def create_server(vendor: str | None = None) -> MCPServer:
+def create_server(vendor: str | None = None, *, llm_log: bool = True) -> MCPServer:
     """The engine's MCP server. A host that sends every tool result to one LLM vendor it
     knows, such as Inventory Lens's own app, gives that vendor's name: the one-time notice
     then names it, and is acknowledged for it (see notice.py). Without one, the engine is
-    exactly the plugin's."""
-    server = EngineServer(vendor)
+    exactly the plugin's.
+
+    Every response is appended to the Workspace's LLM log, the record of what was sent to
+    the LLM. A host calling a tool on its own account, whose response goes to no LLM (the
+    app asking for the notice from its setup card), passes `llm_log=False`, so the log holds
+    only what an LLM was sent. The plugin never does."""
+    server = EngineServer(vendor, llm_log)
+    log = _log if llm_log else _no_log
 
     def tool(fn: ToolFn) -> ToolFn:
         """Register `fn` as an MCP tool. Engine errors reach the LLM as tool errors, and
@@ -79,13 +87,13 @@ def create_server(vendor: str | None = None) -> MCPServer:
                 with notice.serving(vendor):
                     response = fn(**arguments)
             except EngineError as error:
-                _log(fn.__name__, given, str(error), is_error=True)
+                log(fn.__name__, given, str(error), is_error=True)
                 raise ToolError(str(error)) from error
             except Exception:
                 # The host shows the LLM only a generic failure for unexpected errors.
-                _log(fn.__name__, given, f"Error executing tool {fn.__name__}", is_error=True)
+                log(fn.__name__, given, f"Error executing tool {fn.__name__}", is_error=True)
                 raise
-            _log(fn.__name__, given, response, is_error=False)
+            log(fn.__name__, given, response, is_error=False)
             return response
 
         server.tool()(wrapper)
@@ -2357,18 +2365,31 @@ def _dialog(tool_name: str) -> Callable[[DialogFn], DialogFn]:
             except EngineError as error:
                 given = {key: value for key, value in arguments.items()
                          if value is not None and not isinstance(value, Context)}
-                _log(tool_name, given, str(error), is_error=True)
+                if _logs(arguments):
+                    _log(tool_name, given, str(error), is_error=True)
                 raise ToolError(str(error)) from error
         return wrapper  # type: ignore[return-value]
     return decorate
 
 
-def _vendor(arguments: dict[str, Any]) -> str | None:
-    """The vendor of the host a dialog is for, from the server its context names."""
+def _server(arguments: dict[str, Any]) -> EngineServer | None:
+    """The engine server a dialog is for, from the context among its arguments."""
     for value in arguments.values():
         if isinstance(value, Context) and isinstance(value.mcp_server, EngineServer):
-            return value.mcp_server.vendor
+            return value.mcp_server
     return None
+
+
+def _vendor(arguments: dict[str, Any]) -> str | None:
+    """The vendor of the host a dialog is for, from the server its context names."""
+    server = _server(arguments)
+    return server.vendor if server is not None else None
+
+
+def _logs(arguments: dict[str, Any]) -> bool:
+    """Whether the server a dialog is for appends its responses to the LLM log."""
+    server = _server(arguments)
+    return server.llm_log if server is not None else True
 
 
 @_dialog("acknowledge_notice")
@@ -2680,6 +2701,12 @@ def _log(
     workspace = Workspace.find(str(arguments["workspace"]))
     if workspace is not None:
         workspace.log_response(tool, arguments, response, is_error)
+
+
+def _no_log(
+    tool: str, arguments: dict[str, Any], response: dict[str, Any] | str, *, is_error: bool
+) -> None:
+    """For a server whose responses go to no LLM: nothing is logged."""
 
 
 def main() -> None:

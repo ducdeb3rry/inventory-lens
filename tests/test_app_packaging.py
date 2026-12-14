@@ -13,10 +13,12 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from mcp import Client, StdioServerParameters
 
 pytestmark = pytest.mark.packaging
 
@@ -46,6 +48,31 @@ def _post(url: str, origin: str, token: str | None) -> tuple[int, str]:
             return response.status, response.read().decode()
     except urllib.error.HTTPError as error:
         return error.code, error.read().decode()
+
+
+def test_the_wheel_carries_the_one_skill_md_both_hosts_use(wheel: Path) -> None:
+    with zipfile.ZipFile(wheel) as archive:
+        packaged = archive.read("inventory_lens/app/discovery/SKILL.md")
+    assert packaged == (ROOT / "skills" / "discovery" / "SKILL.md").read_bytes()
+
+
+@pytest.mark.anyio
+async def test_the_chats_engine_starts_from_the_wheel_for_the_workspaces_vendor(
+        wheel: Path, tmp_path: Path) -> None:
+    """The chat starts the engine with the app's own Python, for the Workspace's vendor: here
+    from the app's installed wheel, as on the Analyst's computer."""
+    server = StdioServerParameters(
+        command="uvx", args=["--from", f"inventory-lens[app] @ {wheel.as_uri()}", "python",
+                             "-m", "inventory_lens.app.engine_process", "--vendor", "Google"],
+        env=dict(os.environ))
+    async with Client(server) as client:
+        listed = await client.list_tools()
+        opened = await client.call_tool("open_workspace", {
+            "workspace": str(tmp_path / "inventory-lens"), "create": True,
+            "organization": "Platform check"})
+    assert len(listed.tools) == 39
+    assert not opened.is_error, opened
+    assert "sent to Google," in json.dumps(opened.structured_content)
 
 
 def test_the_wheels_app_starts_headless_and_answers(wheel: Path, tmp_path: Path) -> None:

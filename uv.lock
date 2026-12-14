@@ -1100,6 +1100,7 @@ dependencies = [
 [package.optional-dependencies]
 app = [
     { name = "cryptography" },
+    { name = "litellm" },
     { name = "pywebview" },
 ]
 
@@ -1107,7 +1108,6 @@ app = [
 dev = [
     { name = "claude-agent-sdk" },
     { name = "inventory-lens", extra = ["app"] },
-    { name = "litellm" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "types-openpyxl" },
@@ -1118,6 +1118,7 @@ dev = [
 requires-dist = [
     { name = "cryptography", marker = "extra == 'app'", specifier = ">=50.0.2" },
     { name = "duckdb", specifier = ">=2.0,<3" },
+    { name = "litellm", marker = "extra == 'app'", specifier = "==1.110.2" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "openpyxl", specifier = ">=3.1,<4" },
     { name = "pywebview", marker = "extra == 'app'", specifier = "==6.2.1" },
@@ -1129,7 +1130,6 @@ provides-extras = ["app"]
 dev = [
     { name = "claude-agent-sdk", specifier = "==0.2.189" },
     { name = "inventory-lens", extras = ["app"] },
-    { name = "litellm", specifier = "==1.110.2" },
     { name = "mypy", specifier = ">=1.11" },
     { name = "pytest", specifier = ">=8" },
     { name = "types-openpyxl", specifier = ">=3.1.5.20261017" },
