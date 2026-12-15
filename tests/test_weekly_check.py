@@ -87,18 +87,24 @@ def not_windows(monkeypatch: pytest.MonkeyPatch) -> TaskScheduler:
 @dataclass
 class Notifier:
     shown: list[tuple[str, str]] = field(default_factory=list)
+    # The shortcut each notification opens when clicked, if any (the desktop app, #95).
+    opens: list[Path | None] = field(default_factory=list)
     fails: bool = False
 
-    def __call__(self, title: str, body: str) -> None:
+    def __call__(self, title: str, body: str, opens: Path | None = None) -> None:
         if self.fails:
             raise notifications.NotificationError("the toast could not be shown")
         self.shown.append((title, body))
+        self.opens.append(opens)
 
 
 @pytest.fixture
-def notifier(monkeypatch: pytest.MonkeyPatch) -> Notifier:
+def notifier(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Notifier:
+    """The desktop notification, recorded instead of shown. The Analyst's application-data
+    folder, where the app's shortcuts are, is an empty one of the test's own."""
     recorder = Notifier()
     monkeypatch.setattr(notifications, "notify", recorder)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
     return recorder
 
 

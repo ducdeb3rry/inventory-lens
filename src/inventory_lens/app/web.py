@@ -34,7 +34,7 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, R
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from inventory_lens import reading
+from inventory_lens import reading, scheduling
 from inventory_lens import server as engine
 from inventory_lens.app import keys as key_store
 from inventory_lens.app import providers
@@ -133,6 +133,8 @@ class AppState:
     start_folder: str
     settings_path: Path | None = None
     workspace: str | None = None
+    # What `--workspace` asked to open, and whether it was opened (main.py), or None.
+    launch: dict[str, Any] | None = None
     pick_folder: Callable[[str], str | None] | None = None
     on_quit: Callable[[], None] | None = field(default=None, repr=False)
     keys: key_store.KeyStore | None = field(default=None, repr=False)
@@ -222,6 +224,8 @@ def _state(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
         "keys": _keys_state(state),
         "llm": _llm_state(state),
         "dialogs": state.host.dialogs.pending(),
+        "launch": state.launch,
+        "weekly_check_supported": scheduling.on_windows(),
     }
 
 
@@ -387,6 +391,56 @@ def _comparison(workspace: str, body: dict[str, Any]) -> dict[str, Any]:
         page=_page_number(body),
     )}
 
+# --- The Weekly Check, shown, set and removed from the Data tab (issue #95) ----------------
+#
+# Showing reads what show_weekly_check returns, through `reading`. Setting and removing run
+# the engine's own tools, set_weekly_check and remove_weekly_check, with the app as their
+# host: each asks the Analyst in the engine's dialog, shown as a Confirm card, and only their
+# accepting it changes anything (ADR-0006). The app never writes the schedule itself.
+
+
+def _weekly_check(workspace: str, _: dict[str, Any]) -> dict[str, Any]:
+    return {"weekly_check": reading.weekly_check(workspace)}
+
+
+async def _page_call(state: AppState, opened: Workspace, tool: str,
+                     arguments: dict[str, Any]) -> dict[str, Any]:
+    """Run the engine's `tool` for the page, for the open Workspace's vendor (as its chat's
+    engine is started), and return where it is: its dialog, or its end. Refused while the
+    page's call for another tool is waiting on its dialog."""
+    if state.host.running and state.host.tool != tool:
+        return {"error": "engine_busy"}
+    chosen = providers.choice(opened.llm_choice)
+    return await state.host.run(tool, arguments, chosen[0].vendor if chosen else None)
+
+
+async def _weekly_check_set(state: AppState, body: dict[str, Any]) -> dict[str, Any]:
+    """Ask the engine to set the open Workspace's Weekly Check, with the Export Folder, day
+    and time the Analyst gave in the Data tab: set_weekly_check, whose dialog is a card."""
+    opened = _open_workspace(state)
+    if opened is None:
+        return {"error": "no_workspace"}
+    folder = _text(body, "export_folder")
+    if folder is None:
+        return {"error": "folder_missing"}
+    arguments: dict[str, Any] = {"workspace": str(opened.root), "export_folder": folder}
+    for key in ("day", "time"):
+        value = _text(body, key)
+        if value is not None:
+            arguments[key] = value
+    return await _page_call(state, opened, "set_weekly_check", arguments)
+
+
+async def _weekly_check_remove(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
+    """Ask the engine to remove the open Workspace's Weekly Check: remove_weekly_check,
+    whose dialog is a card."""
+    opened = _open_workspace(state)
+    if opened is None:
+        return {"error": "no_workspace"}
+    return await _page_call(state, opened, "remove_weekly_check",
+                            {"workspace": str(opened.root)})
+
+
 # --- API keys (keys.py): the page is only ever told whether each provider's key is set ---
 
 
@@ -541,8 +595,8 @@ async def _notice(state: AppState, _: dict[str, Any]) -> dict[str, Any]:
         return {"error": "no_provider"}
     if opened.notice_acknowledged_for(chosen[0].vendor):
         return {"llm": _llm_state(state)}
-    step = await state.host.run("acknowledge_notice", {"workspace": str(opened.root)},
-                                chosen[0].vendor)
+    step = await _page_call(state, opened, "acknowledge_notice",
+                            {"workspace": str(opened.root)})
     return {**step, "llm": _llm_state(state)}
 
 
@@ -662,6 +716,9 @@ CALLS: dict[str, Handler] = {
     "run": _reading(_run),
     "items": _reading(_items),
     "comparison": _reading(_comparison),
+    "weekly-check": _reading(_weekly_check),
+    "weekly-check-set": _weekly_check_set,
+    "weekly-check-remove": _weekly_check_remove,
     "keys-create": _keys_create,
     "keys-unlock": _keys_unlock,
     "keys-set": _keys_set,

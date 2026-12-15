@@ -523,17 +523,7 @@ def create_server(vendor: str | None = None, *, llm_log: bool = True) -> MCPServ
         Task Scheduler on this computer (null when none is set or not on Windows), every
         Weekly Check so far in `checks`, oldest first, and the `data_updates_waiting`.
         Changes nothing."""
-        opened = Workspace.existing(workspace)
-        setting = opened.weekly_check
-        return {
-            "workspace": str(opened.root),
-            "weekly_check": _weekly_check(opened),
-            "scheduled_task_found": (scheduling.exists(setting["scheduled_task"])
-                                     if setting is not None and scheduling.on_windows()
-                                     else None),
-            "checks": opened.weekly_check_runs(),
-            "data_updates_waiting": _waiting(opened),
-        }
+        return weekly_check_shown(Workspace.existing(workspace))
 
     @tool
     def remove_weekly_check(
@@ -1708,6 +1698,20 @@ def _waiting(workspace: Workspace) -> list[dict[str, Any]]:
          **{key: value for key, value in measured.items() if key not in internal}}
         for name, measured in workspace.data_update_measurements().items()
     ]
+
+
+def weekly_check_shown(workspace: Workspace) -> dict[str, Any]:
+    """What show_weekly_check returns for `workspace`. Changes nothing."""
+    setting = workspace.weekly_check
+    return {
+        "workspace": str(workspace.root),
+        "weekly_check": _weekly_check(workspace),
+        "scheduled_task_found": (scheduling.exists(setting["scheduled_task"])
+                                 if setting is not None and scheduling.on_windows()
+                                 else None),
+        "checks": workspace.weekly_check_runs(),
+        "data_updates_waiting": _waiting(workspace),
+    }
 
 
 def _weekly_check(workspace: Workspace) -> dict[str, Any] | None:

@@ -143,6 +143,12 @@ Each week the Weekly Check looks for files in the Export Folder it has not seen 
 
 Ask Claude to show the Weekly Check (it also checks that the scheduled task is still there), to change the folder, day or time, or to remove it; changing and removing open the dialog too. After you upgrade the plugin, the scheduled task keeps running the version it was set with until you set it again: Claude tells you both versions when they differ and offers to set it again with the same folder, day and time, and nothing changes until you confirm it in the dialog.
 
+#### With the Inventory Lens app
+
+In the Inventory Lens desktop app, the Weekly Check has its own section on the **Data** tab. It shows the Export Folder, the day and time, whether the scheduled task is still on this computer, and every Weekly Check so far. You can set it there (the Export Folder, the day and the time), change it or remove it. The engine then shows its dialog as a card in that section, and also under **Pending Confirmations**. Only your ticking **Confirm** and accepting it changes anything. If you decline or cancel, nothing changes. You can also ask in the chat, as with Claude.
+
+If you agreed to the app's Start-menu shortcut, clicking the Weekly Check's notification, or its **Open in Inventory Lens** button, opens the app on that Workspace. The Data tab comes first and shows the measurements waiting. In the chat, the app's LLM explains them and proposes what to do, and nothing is updated until you confirm it. The notification starts the same app version as the Start-menu shortcut, through a second shortcut that the Weekly Check writes in the app's settings folder (`%APPDATA%\Inventory Lens\Open`), one for each Workspace. If the app's shortcut is missing (you use only the plugin, or you said no to the shortcut), the notification opens nothing, as before. The app only ever opens an existing Workspace this way: it never creates one, and it confirms nothing by itself.
+
 The Segmentation Level sets what is ranked together: Items warehouse-wide (the default, with the Class Summary broken down by Client), Items within each Client, or Stocking Points (each Item at each Site, which needs Movements that name their Site).
 
 The starting values come from the versioned [Defaults](src/inventory_lens/defaults/base.yaml); each one cites a source or says it is a convention (see [the research](docs/research/3pl-defaults.md)).
@@ -165,7 +171,7 @@ Everything is in your Workspace folder (by default `inventory-lens/` in the fold
 | File | Holds |
 | --- | --- |
 | `workspace.yaml` | Format version, the organization it is for (when you named it), whether the notice was acknowledged, whether Discovery is complete, any Data Update in progress, and the Weekly Check you set: its Export Folder, day, time and scheduled task |
-| `weekly_check.yaml` | What each Weekly Check did and when: each new file it found in the Export Folder, measured (and against which Data Sources), unmatched (with its columns) or not measured (with the reason), and whether the notification was shown |
+| `weekly_check.yaml` | What each Weekly Check did and when: each new file it found in the Export Folder, measured (and against which Data Sources), unmatched (with its columns) or not measured (with the reason), whether the notification was shown, and whether clicking it opens the app (and if not, why) |
 | `data_sources.yaml` | Registered Data Sources with their fingerprints |
 | `snapshots/<name>/` | What each mapped Data Source held when the Field Mapping was confirmed, to measure a newer export against: `snapshot.yaml` (its file, fingerprint, rows, columns, and per part of the Canonical Model its Clients and first and last dates) and `<part>.items.csv.gz` (its Items, one Client and item code per row; `<part>.locations.csv.gz` for Locations) |
 | `data_updates.yaml` | Each Data Update you confirmed: the Data Source, the file it replaced and the file it reads now, with the measurements |

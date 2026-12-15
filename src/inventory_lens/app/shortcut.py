@@ -13,46 +13,23 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
-from inventory_lens import scheduling
+from inventory_lens import app_launch, scheduling
 
-LINK_NAME = "Inventory Lens.lnk"
-COMMAND = "inventory-lens-app"
-EXTRA = "app"
-# WScript.Shell's window styles: 7 starts the program minimized.
-MINIMIZED = 7
+LINK_NAME = app_launch.LINK_NAME
+COMMAND = app_launch.COMMAND
+EXTRA = app_launch.EXTRA
+MINIMIZED = app_launch.MINIMIZED
 
 # The shortcut's values reach PowerShell as environment variables, never inside the script,
-# so no path or version can change what the script does.
-CREATE_SCRIPT = (
-    "$ErrorActionPreference = 'Stop'; "
-    "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:INVENTORY_LENS_LINK); "
-    "$link.TargetPath = $env:INVENTORY_LENS_TARGET; "
-    "$link.Arguments = $env:INVENTORY_LENS_ARGUMENTS; "
-    "$link.WorkingDirectory = $env:INVENTORY_LENS_START_IN; "
-    "$link.Description = 'Inventory Lens'; "
-    f"$link.WindowStyle = {MINIMIZED}; "
-    "$link.Save()"
-)
-READ_SCRIPT = (
-    "$ErrorActionPreference = 'Stop'; "
-    "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:INVENTORY_LENS_LINK); "
-    "$link.TargetPath; $link.Arguments; $link.WorkingDirectory; $link.WindowStyle"
-)
-
-
-class ShortcutError(Exception):
-    """A shortcut that could not be created, with what Windows said."""
-
-
-@dataclass(frozen=True)
-class Shortcut:
-    target: str
-    arguments: str
-    start_in: str
-    window_style: int
+# so no path or version can change what the script does. The scripts are the engine's, which
+# also writes the shortcut the Weekly Check's notification opens the app with
+# (`inventory_lens.app_launch`).
+CREATE_SCRIPT = app_launch.CREATE_SCRIPT
+READ_SCRIPT = app_launch.READ_SCRIPT
+ShortcutError = app_launch.ShortcutError
+Shortcut = app_launch.Shortcut
 
 
 def on_windows() -> bool:
@@ -66,12 +43,11 @@ def supported() -> bool:
 
 def start_menu() -> Path:
     """The Analyst's own Start-menu Programs folder."""
-    base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+    return app_launch.start_menu()
 
 
 def link_path() -> Path:
-    return start_menu() / LINK_NAME
+    return app_launch.link_path()
 
 
 def exists(link: Path | None = None) -> bool:
@@ -80,7 +56,7 @@ def exists(link: Path | None = None) -> bool:
 
 def command(version: str, launcher: str) -> tuple[str, list[str]]:
     """The program the shortcut runs and its arguments: the app at `version`."""
-    return launcher, ["--from", f"{scheduling.PACKAGE}[{EXTRA}]=={version}", COMMAND]
+    return app_launch.command(version, launcher)
 
 
 def run(argv: list[str], values: dict[str, str]) -> subprocess.CompletedProcess[str]:

@@ -44,6 +44,12 @@ def workspace(workspace: str, vendor: str | None = None) -> dict[str, Any]:
         return server.workspace_status(_opened(workspace))
 
 
+def weekly_check(workspace: str) -> dict[str, Any]:
+    """What show_weekly_check returns: the Weekly Check, whether its scheduled task is found
+    on this computer, every Weekly Check so far and the measurements waiting."""
+    return server.weekly_check_shown(_opened(workspace))
+
+
 def data_landscape_summary(workspace: str) -> dict[str, Any]:
     """What summarize_data_landscape returns: the Data Landscape Summary measured now through
     the confirmed Field Mapping, every Discrepancy and whether the Data Landscape is
