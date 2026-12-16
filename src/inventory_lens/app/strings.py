@@ -2,8 +2,10 @@
 review. Each key in VIETNAMESE translates the same key in ENGLISH. Workspace names, folder
 paths are shown as they are, and so is what the engine reports in its own words, except a
 Workspace's step reached, which the app translates from the engine's step codes (#101).
-Analyst, Workspace, Field Mapping, Look-back Window, Lifecycle Class, New and Obsolete stay
-in English in Vietnamese text, as in the workbooks' Glossary Sheet.
+Analyst, Workspace, Field Mapping, Look-back Window, Lifecycle Class, Data Source, Data
+Landscape, New and Obsolete stay in English in Vietnamese text, as in the workbooks' Glossary
+Sheet. Plurals stay as they are ("các Data Source"), and the Data Landscape Summary keeps its
+whole English name.
 
 `{name}` marks a value the page fills in, and must appear in both languages."""
 
@@ -18,7 +20,7 @@ DEFAULT_LANGUAGE = "en"
 # Terms that stay in English in the Vietnamese text (CONTEXT.md, the issue's decisions).
 KEPT_IN_ENGLISH = (
     "Analyst", "Workspace", "Field Mapping", "Look-back Window", "Lifecycle Class", "New",
-    "Obsolete",
+    "Obsolete", "Data Source", "Data Landscape",
 )
 
 ENGLISH: dict[str, str] = {
@@ -800,7 +802,7 @@ VIETNAMESE: dict[str, str] = {
     "data.status.heading": "Tình trạng Workspace",
     "data.status.notice": "Đã đồng ý với thông báo về những gì được gửi cho LLM",
     "data.status.output_language": "Ngôn ngữ của tệp kết quả",
-    "data.status.landscape_confirmed": "Bức tranh dữ liệu đã được xác nhận",
+    "data.status.landscape_confirmed": "Data Landscape đã được xác nhận",
     "data.status.discovery_complete": "Đã hoàn tất giai đoạn tìm hiểu dữ liệu",
     "data.status.plan": "Kế hoạch phân nhóm",
     "data.output_language.english": "Tiếng Anh",
@@ -905,12 +907,12 @@ VIETNAMESE: dict[str, str] = {
     "data.day.saturday": "Thứ Bảy",
     "data.day.sunday": "Chủ Nhật",
 
-    "data.landscape.heading": "Tóm tắt bức tranh dữ liệu",
-    "data.landscape.measuring": "Đang đo bức tranh dữ liệu…",
+    "data.landscape.heading": "Data Landscape Summary",
+    "data.landscape.measuring": "Đang đo Data Landscape…",
     "data.landscape.not_yet": (
-        "Chưa có tóm tắt bức tranh dữ liệu: Field Mapping chưa được xác nhận."
+        "Chưa có Data Landscape Summary: Field Mapping chưa được xác nhận."
     ),
-    "data.landscape.unavailable": "Hiện không thể đo bức tranh dữ liệu: {reason}",
+    "data.landscape.unavailable": "Hiện không thể đo Data Landscape: {reason}",
     "data.landscape.parts": "Các phần của mô hình dữ liệu chuẩn",
     "data.landscape.measures": "Các chỉ số đo được",
     "data.landscape.discrepancies": "Điểm chênh lệch",
@@ -940,7 +942,7 @@ VIETNAMESE: dict[str, str] = {
     "data.discrepancy.open": "chưa giải quyết",
     "data.discrepancy.resolved": "đã giải quyết",
 
-    "data.column.data_source": "Nguồn dữ liệu",
+    "data.column.data_source": "Data Source",
     "data.column.file": "Tệp",
     "data.column.measured_by": "Được đo bởi",
     "data.column.measured_at": "Thời điểm đo",
@@ -1033,21 +1035,21 @@ VIETNAMESE: dict[str, str] = {
     ),
     "data.comparison.not_comparable": "Không thể so sánh hai lần chạy này: {reason}",
     "data.comparison.reading.identical": (
-        "Kế hoạch và các nguồn dữ liệu đều không khác nhau giữa hai lần chạy."
+        "Kế hoạch và các Data Source đều không khác nhau giữa hai lần chạy."
     ),
     "data.comparison.reading.plan_only": (
         "Chỉ kế hoạch khác nhau: mọi thay đổi nhóm bên dưới đều do thay đổi trong kế hoạch, "
         "không phải do dữ liệu."
     ),
     "data.comparison.reading.data_only": (
-        "Chỉ các nguồn dữ liệu khác nhau: kế hoạch vẫn như cũ."
+        "Chỉ các Data Source khác nhau: kế hoạch vẫn như cũ."
     ),
     "data.comparison.reading.plan_and_data": (
-        "Cả kế hoạch và các nguồn dữ liệu đều khác nhau: Inventory Lens không thể biết mỗi "
+        "Cả kế hoạch và các Data Source đều khác nhau: Inventory Lens không thể biết mỗi "
         "bên gây ra bao nhiêu phần của một thay đổi nhóm."
     ),
     "data.comparison.plan_changes": "Thay đổi trong kế hoạch",
-    "data.comparison.data_changes": "Nguồn dữ liệu có khác biệt",
+    "data.comparison.data_changes": "Các Data Source có khác biệt",
     "data.comparison.in_both": "Có trong cả hai lần chạy",
     "data.comparison.new_in_later": "Mới ở lần chạy sau",
     "data.comparison.gone_from_earlier": "Không còn ở lần chạy sau",
@@ -1070,23 +1072,23 @@ VIETNAMESE: dict[str, str] = {
     "step.to_do_again.profile_data_source": "Cần lập hồ sơ dữ liệu lại",
     "step.to_do_again.confirm_field_mapping": "Cần xác nhận lại Field Mapping",
     "step.to_do_again.confirm_ved_classes": "Cần xác nhận nhóm VED của các mặt hàng mới",
-    "step.to_do_again.confirm_data_landscape": "Cần xác nhận lại bức tranh dữ liệu",
+    "step.to_do_again.confirm_data_landscape": "Cần xác nhận lại Data Landscape",
     "step.to_do_again.complete_discovery": "Cần hoàn tất lại giai đoạn tìm hiểu dữ liệu",
     "step.to_do_again.draft_segmentation_plan": "Cần soạn lại kế hoạch phân nhóm",
     "step.to_do_again.confirm_segmentation_plan": "Cần xác nhận lại kế hoạch phân nhóm",
     "step.notice_not_acknowledged": "Đã tạo Workspace, chưa đồng ý với thông báo",
-    "step.no_data_source": "Đã đồng ý với thông báo, chưa đăng ký nguồn dữ liệu nào",
+    "step.no_data_source": "Đã đồng ý với thông báo, chưa đăng ký Data Source nào",
     "step.field_mapping_not_confirmed": (
-        "Đã đăng ký {count} nguồn dữ liệu, chưa xác nhận Field Mapping"
+        "Đã đăng ký {count} Data Source, chưa xác nhận Field Mapping"
     ),
     "step.field_mapping_not_confirmed.one": (
-        "Đã đăng ký 1 nguồn dữ liệu, chưa xác nhận Field Mapping"
+        "Đã đăng ký 1 Data Source, chưa xác nhận Field Mapping"
     ),
     "step.data_landscape_not_confirmed": (
-        "Đã xác nhận Field Mapping, chưa xác nhận bức tranh dữ liệu"
+        "Đã xác nhận Field Mapping, chưa xác nhận Data Landscape"
     ),
     "step.discovery_not_complete": (
-        "Đã xác nhận bức tranh dữ liệu, chưa hoàn tất giai đoạn tìm hiểu dữ liệu"
+        "Đã xác nhận Data Landscape, chưa hoàn tất giai đoạn tìm hiểu dữ liệu"
     ),
     "step.discovery_complete": "Đã hoàn tất giai đoạn tìm hiểu dữ liệu",
     "step.segmentation_plan.draft": "đã soạn kế hoạch phân nhóm",
